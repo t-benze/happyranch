@@ -4430,6 +4430,30 @@ Another eligible event with the same task fingerprint cannot replace it.
 These comparisons leave the accounting key unchanged. A tagged child
 delivery still requires its own exact dispatch proof.
 
+With no mail or control wake, a completed ordinary chain or fanout can
+also owe the manager a retry. Verify the current result and corresponding
+orchestration step, the spent notification and its delivery, finished
+memberships and positive outer settlement. For a chain, follow each
+advance from the delegation to its exact next child and compare each
+report, including the final verdict. A cleared chain alone proves no
+outcome. Verdict mismatch and failed insertion keep their original wake.
+If startup selects a consumed child after the chain has already cleared,
+only the final leg of a currently proved, paid chain can supply that
+chain's wake. An earlier leg cannot substitute for it. The original
+clear winner and a tagged plain delegation keep their own paths.
+For a fanout, bind the ordered spawn to the retained children and check
+each terminal report. Admission joins and clears those IDs atomically.
+
+Discovery can request fresh consideration only after a matching pure
+capacity refusal following the final report, with no competing custody.
+It never infers a first publication or repeats a chain transition.
+The existing publisher rechecks the same obligation and release before
+put or coalescence. A pending untagged item can serve that current
+obligation without establishing its insertion history. An incompatible
+item, reservation, failed worker or stopping queue leaves release due.
+The worker checks again at take and admission. Three charges leave only
+the conditional failure write available.
+
 For an ordinary return to a delegated wait-set owner, select at most 257
 candidate rowids once per observation, then read each in rowid order with
 the layout's strict field projection. Keep the live-child index and separate

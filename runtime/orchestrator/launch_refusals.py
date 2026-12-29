@@ -147,9 +147,12 @@ def validate_preparation_cause(value: Any) -> dict:
 
 def _logical_owner(invocation) -> str:
     from runtime.orchestrator.task_pause import fingerprint
-    identity = {"fingerprint": fingerprint(invocation.task), "agent": invocation.agent,
-                "owner": invocation.owner,
-                "generation": invocation.metadata.get("authority_v2_generation")}
+    return _owner_key(fingerprint(invocation.task), invocation.agent, invocation.owner,
+                      invocation.metadata.get("authority_v2_generation"))
+
+
+def _owner_key(snapshot: dict, agent: str, owner: str, generation: str | None) -> str:
+    identity = {"fingerprint": snapshot, "agent": agent, "owner": owner, "generation": generation}
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -165,24 +168,33 @@ class RefusalHistoryUnavailable(RuntimeError):
     pass
 
 
+def _manager_owner(invocation: Any) -> bool:
+    return (invocation.event_owner is not None or invocation.join_owner is not None
+            or 'ordinary_return' in invocation.metadata)
+
+
 def _bounded_owner(invocation: Any) -> bool:
     return invocation.owner == 'ordinary' and (
-        invocation.event_owner is not None or 'ordinary_return' in invocation.metadata
+        _manager_owner(invocation)
         or invocation.task.status == TaskStatus.PENDING and invocation.task.task_type == 'subtask')
 
 
 def _history(invocation: Any, owner: str) -> list[dict]:
-    """Latest three only. A clipped saturated suffix cannot authorize another price."""
+    """Return up to three matches, examining only this task's history in reverse."""
+    rows = invocation.orch._db.execute(
+        "SELECT CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=8192 "
+        "THEN payload END,agent=? FROM audit_log INDEXED BY idx_audit_log_task_id "
+        "WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 3",
+        (invocation.agent, invocation.task.id, _ACTION)).fetchall()
+    return _decode_history(rows, owner, _bounded_owner(invocation))
+
+
+def _decode_history(rows: list, owner: str, bounded: bool) -> list[dict]:
     import re
     from runtime.models import decode_authority_policy_v2_json
     from runtime.workflows.coding_start_history import same
 
-    rows = invocation.orch._db.execute(
-        "SELECT CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=8192 "
-        "THEN payload END,agent=? FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 3",
-        (invocation.agent, invocation.task.id, _ACTION)).fetchall()
     try:
-        bounded = _bounded_owner(invocation)
         decode = decode_authority_policy_v2_json if bounded else json.loads
         history = [decode(row[0]) for row in rows]
         if any(not isinstance(row, dict) or row.get("kind") not in {"started", "refused"}
@@ -249,7 +261,7 @@ def _refusal_owner(invocation, prepared, expected=None):
     from runtime.orchestrator.task_pause import DeferredRootPause
     with ExitStack() as stack:
         manager = None
-        if ('ordinary_return' in invocation.metadata or invocation.event_owner is not None) and not invocation.admitted:
+        if _manager_owner(invocation) and not invocation.admitted:
             try:
                 manager = stack.enter_context(invocation._manager_view())
             except DeferredRootPause:
@@ -270,7 +282,7 @@ def _refusal_owner(invocation, prepared, expected=None):
 
 
 def _ordinary_custody(invocation: Any, row: dict, prepared: bool) -> bool:
-    """Untagged events and pending workers have no tagged child dispatch."""
+    """Untagged events, joins and pending workers have no tagged child dispatch."""
     from runtime.orchestrator.task_pause import fingerprint
     orch, store, key = invocation.orch, invocation.store, invocation.task.id
     if invocation.event_owner is not None:
@@ -343,7 +355,7 @@ def _current(invocation, *, refusal: bool = False, manager=None, prepared=False)
             return False
         if "authority_v2_generation" in entry["owner_identity"]:
             _authenticate_deferred_v2(store, entry)
-    elif refusal and ('ordinary_return' in invocation.metadata or invocation.event_owner is not None):
+    elif refusal and _manager_owner(invocation):
         if (manager is None or invocation.owner != 'ordinary' or invocation.launch_observed
                 or invocation.attempt_committed or invocation.commit_unknown
                 or prepared != invocation.prepare_complete or invocation.agent != task.assigned_agent
@@ -509,7 +521,8 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
                     or payload["disposition"] != "bounded_admission" or db.in_transaction):
                 raise RuntimeError("launch_refusal_persistence_unavailable")
             receipt = db.execute(
-                "SELECT payload FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1",
+                "SELECT payload FROM audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1",
                 (invocation.task.id, _ACTION)).fetchone()
             if receipt is None or json.loads(receipt[0]) != payload:
                 raise RuntimeError("launch_refusal_persistence_unavailable")

@@ -107,6 +107,9 @@ class _AttachmentNotificationQueue:
         self.task_puts: list[Future] = []
         self.thread_queue = _AttachmentThreadQueue(thread_queue)
 
+    def join_queue(self) -> TaskQueue:
+        return self._queue
+
     def enqueue(self, *args: object, **kwargs: object) -> None:
         self._queue._publish_on_loop(
             self._loop, lambda: self._queue.enqueue(*args, **kwargs), self.task_puts,
@@ -210,6 +213,36 @@ class TaskQueue:
         with self._admission_lock:
             return self._pending_deliveries[slug, task_id, None] > 0
 
+    def join_queue(self) -> TaskQueue:
+        return self
+
+    def join_available(self, org: OrgState, task_id: str, budget: Any, *, reserved: bool) -> bool:
+        """Loop-only. Dequeue frees a slot, but never retires native work."""
+        if self._publication_loop is not asyncio.get_running_loop() or org.orchestrator._queue is not self:
+            return False
+        key = org.slug, task_id
+        with self._admission_lock:
+            if (self._stopping or org._runner_admission_closed or org._startup_publication_held
+                    or (key in self._admission_reservations) != reserved):
+                return False
+            if reserved:
+                if self._pending_counts[key]:
+                    return False
+            elif not self._pending_deliveries[*key, None]:
+                return False
+            # No copy, external call, wait or DB operation in this scan.
+            # Compare both registrations even after a failed worker's task_done.
+            size = len(self._native_work) + len(org._native_task_users)
+            if size > budget.traversal_limit - budget.traversed:
+                return False
+            budget.work(size)
+            for work in self._native_work:
+                if work.item[0] == org.slug and (work.attachment is not org
+                        or work not in org._native_task_users or work.item[1] == task_id):
+                    return False
+            return all(work in self._native_work and work.attachment is org and work.item[0] == org.slug
+                       for work in org._native_task_users)
+
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Bind raw publication; DB-aware native publishers keep their own work."""
         if (self._publication_loop is not None and self._publication_loop is not loop
@@ -246,6 +279,10 @@ class TaskQueue:
 
     def publish_recovery(self, receipt_lock: Any, publish: Callable[[], bool]) -> bool:
         """Enter the receipt fence on the bound loop, never wait inside it."""
+        return self.on_publication_loop(publish, receipt_lock)
+
+    def on_publication_loop(self, publish: Callable[[], bool], receipt_lock: Any = None) -> bool:
+        """Dispatch before taking any receipt, roster or DB lock."""
         loop = self._publication_loop
         try:
             current = asyncio.get_running_loop()
@@ -254,6 +291,8 @@ class TaskQueue:
         if loop is None:
             return publish()
         if current is loop:
+            if receipt_lock is None:
+                return publish()
             if not receipt_lock.acquire(blocking=False):
                 return False
             try:
@@ -265,7 +304,7 @@ class TaskQueue:
         def deliver() -> None:
             if result.cancelled():
                 return
-            if not receipt_lock.acquire(blocking=False):
+            if receipt_lock is not None and not receipt_lock.acquire(blocking=False):
                 loop.call_later(0.01, deliver)
                 return
             try:
@@ -275,7 +314,8 @@ class TaskQueue:
                     except BaseException as exc:
                         result.set_exception(exc)
             finally:
-                receipt_lock.release()
+                if receipt_lock is not None:
+                    receipt_lock.release()
 
         loop.call_soon_threadsafe(deliver)
         try:

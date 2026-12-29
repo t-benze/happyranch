@@ -98,27 +98,46 @@ OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancell
 SourceFinalOnly == sourceDone => genuineDone /\ ordinary = 0 /\ Active = {}
 Spec == Init /\ handoff = "idle" /\ [][Next /\ UNCHANGED handoff]_<<vars,handoff>>
 
-\* Independent refinement of one ordinary obligation with a consumed
-\* recovery. A roster miss leaves selection to the same receipt on boot.
+\* One consumed receipt. The two paid cases start after a complete join,
+\* one pre-reservation debit and positive proof of retirement on boot.
 JoinInit == handoff \in {
     [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
-     sibling |-> s, advanced |-> 0, claims |-> 0, stale |-> FALSE] :
-    k \in {"then","mismatch","rollback","fanout"}, b \in BOOLEAN, s \in BOOLEAN}
+     sibling |-> s, advanced |-> 0, claims |-> 0, stale |-> FALSE,
+     validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
+     ticks |-> {}, paid |-> k \in {"paidThen","paidFanout"},
+     pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0] :
+    k \in {"then","final","mismatch","rollback","fanout","paidThen","paidFanout"},
+    b \in BOOLEAN, s \in BOOLEAN}
 BootRetry == /\ handoff.busy /\ handoff.phase = "select"
              /\ handoff' = [handoff EXCEPT !.busy = FALSE]
+JoinDrain == /\ ~handoff.busy /\ ~handoff.drained
+         /\ handoff' = [handoff EXCEPT !.drained = TRUE]
+Validate == /\ handoff.validation = "pending"
+            /\ \E result \in {"success","invalid","exhausted"} :
+                   handoff' = [handoff EXCEPT !.validation = result]
+Wire == /\ ~handoff.wired
+        /\ handoff' = [handoff EXCEPT !.wired = TRUE]
+JoinReady == handoff.validation = "success" /\ handoff.wired
 Select == /\ ~handoff.busy /\ handoff.phase = "select" /\ handoff.current
-          /\ handoff' = [handoff EXCEPT !.phase = "effect"]
-\* Independent winner between selection and CAS, or rollback and clear.
-Displace == /\ handoff.current /\ handoff.phase \in {"effect","clear","wake"}
+          /\ handoff.drained /\ JoinReady
+          /\ handoff' = [handoff EXCEPT !.phase = "effect", !.selected = @+1]
+\* A heartbeat after selection or commit changes timestamps only.
+Tick == /\ handoff.phase \in {"effect","clear","legPut","wake"}
+        /\ handoff.phase \notin handoff.ticks
+        /\ handoff' = [handoff EXCEPT !.ticks = @ \cup {handoff.phase}]
+Displace == /\ handoff.current /\ handoff.phase # "done"
             /\ handoff' = [handoff EXCEPT !.current = FALSE]
 Effect(fence) ==
     /\ handoff.phase = "effect" /\ (handoff.current \/ ~fence)
     /\ handoff' = [handoff EXCEPT
          !.stale = ~handoff.current,
          !.advanced = IF handoff.kind = "then" THEN @+1 ELSE @,
-         !.phase = CASE handoff.kind = "then" -> "nextLeg"
+         !.phase = CASE handoff.kind = "then" -> "legPut"
                      [] handoff.kind = "fanout" -> "siblings"
+                     [] handoff.kind \in {"paidThen","paidFanout"} -> "wake"
                      [] OTHER -> "clear"]
+PutLeg(fence) == /\ handoff.phase = "legPut" /\ (handoff.current \/ ~fence)
+                 /\ handoff' = [handoff EXCEPT !.phase = "nextLeg", !.stale = ~handoff.current]
 LandLeg == /\ handoff.phase = "nextLeg"
            /\ handoff' = [handoff EXCEPT !.phase = "clear"]
 LandSibling == /\ handoff.kind = "fanout" /\ ~handoff.sibling
@@ -127,24 +146,44 @@ ReadyToWake(fence) ==
     /\ handoff.phase = "clear" \/ (handoff.phase = "siblings" /\ handoff.sibling)
     /\ handoff.current \/ ~fence
     /\ handoff' = [handoff EXCEPT !.phase = "wake", !.stale = ~handoff.current]
-JoinClaim(fence) == /\ handoff.phase = "wake" /\ (handoff.current \/ ~fence)
+\* Either publisher may arrive first. A reservation is never pending.
+JoinPut(paid, fence) ==
+    /\ JoinReady /\ (handoff.current \/ ~fence) /\ handoff.phase # "done"
+    /\ IF paid THEN handoff.paid ELSE handoff.phase = "wake"
+    /\ handoff' = [handoff EXCEPT !.stale = ~handoff.current,
+                    !.puts = IF handoff.pending THEN @ ELSE @+1, !.pending = TRUE,
+                    !.paid = IF paid THEN FALSE ELSE @,
+                    !.phase = IF paid THEN @ ELSE "published"]
+JoinTake == /\ handoff.pending /\ ~handoff.taken
+            /\ handoff' = [handoff EXCEPT !.pending = FALSE, !.taken = handoff.phase # "done"]
+JoinClaim(fence) == /\ handoff.taken /\ (handoff.current \/ ~fence)
                     /\ handoff' = [handoff EXCEPT !.phase = "done", !.claims = @+1,
-                                    !.stale = ~handoff.current]
-Serve(fence) == BootRetry \/ Select \/ Effect(fence) \/ LandLeg \/ LandSibling
-                \/ ReadyToWake(fence) \/ JoinClaim(fence)
+                                    !.taken = FALSE, !.stale = ~handoff.current]
+Serve(fence) == BootRetry \/ Validate \/ Wire \/ JoinDrain \/ Select \/ Effect(fence)
+                \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ ReadyToWake(fence)
+                \/ JoinPut(TRUE,fence) \/ JoinPut(FALSE,fence) \/ JoinTake
+                \/ (handoff.phase # "done" /\ JoinClaim(fence))
 JoinSpec ==
     /\ Init /\ JoinInit
-    /\ [][(Serve(TRUE) \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
+    /\ [][(Serve(TRUE) \/ Tick \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
     /\ WF_handoff(Serve(TRUE))
 UncheckedJoin ==
     /\ Init /\ JoinInit
-    /\ [][(Serve(FALSE) \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
+    /\ [][(Serve(FALSE) \/ Tick \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
     /\ WF_handoff(Serve(FALSE))
 JoinOwner ==
     /\ ~handoff.stale /\ handoff.advanced \in 0..1 /\ handoff.claims \in 0..1
     /\ (handoff.advanced = 1 => handoff.kind = "then")
-    /\ (handoff.phase \in {"wake","done"} =>
+    /\ (handoff.phase \in {"wake","published","done"} =>
         /\ (handoff.kind = "then" => handoff.advanced = 1)
         /\ (handoff.kind = "fanout" => handoff.sibling))
-JoinProgress == <>(~handoff.current \/ handoff.claims = 1)
+JoinPublication ==
+    /\ handoff.selected \in 0..1
+    /\ (handoff.selected = 1 => JoinReady /\ handoff.drained)
+    /\ (handoff.puts > 0 => JoinReady)
+    /\ (handoff.claims = 1 => handoff.puts > 0)
+    /\ IF handoff.kind \in {"paidThen","paidFanout"} THEN handoff.puts \in 0..2
+       ELSE handoff.puts \in 0..handoff.selected
+JoinProgress == <>(~handoff.current \/ handoff.validation \in {"invalid","exhausted"}
+                    \/ handoff.claims = 1)
 =============================================================================

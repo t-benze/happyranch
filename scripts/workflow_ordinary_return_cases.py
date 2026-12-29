@@ -50,7 +50,8 @@ OUTCOMES = dict(develop='produced', review='APPROVE', qa='PASS', finalize='merge
 
 
 LOST_CHAIN = ('recovered-cas', 'recovered-clear')
-RECOVERED_THEN = ('recovered-then', 'recovered-rollback', 'recovered-mismatch', *LOST_CHAIN)
+VALIDATION_LOSERS = ('invalid', 'exhaust', 'attachment', 'receipt', 'join', 'lost-settlement', 'failed-drain')
+RECOVERED_THEN = ('recovered-then', 'recovered-final', 'recovered-rollback', 'recovered-mismatch', *LOST_CHAIN)
 RECOVERED_FANOUT = ('recovered-first', 'recovered-last')
 RECOVERED_JOINS = (*RECOVERED_THEN, *RECOVERED_FANOUT)
 PRECLAIM = ('preclaim-provider', 'preclaim-busy', 'preclaim-selection', 'preclaim-legacy')
@@ -62,6 +63,10 @@ HELD_EVENTS = ('unread-held', 'control-held')
 LOST_EVENTS = (*HELD_EVENTS, 'unread-barrier')
 LATE_EVENT = 'late-unread'
 JOIN_EVENT = 'unread-join-prepared'
+PAID_BOOT = ('join-pending', 'join-taken')
+JOIN_BOOT = (*PAID_BOOT, 'join-double', 'join-rival')
+LIVE_RELEASE = ('join-sweep', 'join-resume', 'join-debt', 'join-rehold')
+JOIN_RELEASE = (*PAID_BOOT, *LIVE_RELEASE)
 UNTAGGED_REFUSALS = (*LOST_EVENTS, JOIN_EVENT, 'control-cancel', 'unread-capacity', 'unread-prepared', 'control-capacity', 'control-prepared',
                      'unread-mixed', 'control-mixed', 'unread-paused', 'control-paused')
 ATTRIBUTE_CASES = ('attribute-edit', 'empty-edit')
@@ -96,7 +101,8 @@ with guardian_test_scope():
 """
     flags = ['--pr2-classic'] if shell['pr2_classic'] else []
     failures = []
-    groups = [(name,) for name in (*RECOVERY_CASES, 'linked')] if usage else [('ordinary', 'reopen')]
+    groups = [(name, 'reopen:none:done:legacy-resume') if name == 'resume' else (name,)
+              for name in (*RECOVERY_CASES, 'linked')] if usage else [('ordinary', 'reopen')]
     if opportunity:
         groups = []
         if opportunity == 'ordinary_validation':
@@ -125,6 +131,31 @@ with guardian_test_scope():
             groups.append(('periodic:busy:escalate:preclaim-held', 'reopen:busy:escalate:preclaim-held'))
             for case in ('recovered-then', 'recovered-last'):
                 groups.append(tuple(f'{name}:busy:done:{case}' for name in ('lose', 'boot', 'reopen')))
+                groups.append((f'intact:unpaid:done:{case}',))
+                groups.append((f'intact:prior-unpaid:done:{case}',))
+                for refusal in (*LIVE_RELEASE, 'join-prepared', 'join-mixed', 'join-capacity',
+                                'join-paused', 'join-denied-paused', 'join-readback'):
+                    if refusal == 'join-readback':
+                        groups.append((f'intact:{refusal}:done:{case}',))
+                        continue
+                    groups.append(tuple(f'{name}:{refusal}:done:{case}' for name in ('intact', 'reopen')))
+                for order in ('early', 'late', 'ready-first', 'race', 'jobs', *VALIDATION_LOSERS):
+                    phases = ('lose', 'boot') if order in VALIDATION_LOSERS else ('lose', 'boot', 'reopen')
+                    groups.append(tuple(f'{name}:validate-{order}:done:{case}' for name in phases))
+                groups.append(tuple(f'{phase}:join-unknown:done:{case}' for phase in ('intact', 'reopen')))
+            # A retired debit still needs a delivery before the idle reopen.
+            # An earlier leg must lose even when the paid item has left the queue.
+            for case in ('recovered-then', 'recovered-final', 'recovered-last'):
+                for collision in (PAID_BOOT if case == 'recovered-then' else JOIN_BOOT):
+                    phases = ('intact', 'boot', 'reopen')
+                    groups.append(tuple(f'{phase}:{collision}:done:{case}' for phase in phases))
+            for verdict in ('match', 'mismatch'):
+                groups.append(tuple(f'{phase}:last-{verdict}:done:recovered-then' for phase in ('intact', 'reopen')))
+            for case, tick in (('recovered-then', 'before'), ('recovered-then', 'put'),
+                               ('recovered-mismatch', 'put'), ('recovered-final', 'put'),
+                               ('recovered-last', 'put'),
+                               ('recovered-last', 'parent')):
+                groups.append(tuple(f'{name}:tick-{tick}:done:{case}' for name in ('intact', 'reopen')))
             for failure in ('blocked-child', 'executor-child'):
                 for phases, loss in ((('intact',), 'none'), (('periodic',), 'drop'), (('lose', 'boot'), 'fault')):
                     groups.append(tuple(f'{name}:{loss}:escalate:{failure}' for name in (*phases, 'reopen')))
@@ -195,7 +226,8 @@ with guardian_test_scope():
                     '--sequential=ordinary_usage' if usage else '--sequential=ordinary_return'],
                     input=shell['schema_source'], text=True, env=env)
                 print('EXIT ordinary return', phase, result.returncode, flush=True)
-                if phase.endswith(':unread-barrier'):
+                if (phase.endswith(':unread-barrier') or ':join-readback:' in phase
+                        or phase.startswith(('intact:join-unknown:', 'boot:join-rival:'))):
                     _barrier_reaped(Path(scratch))
                 if result.returncode:
                     failures.append((phase, result.returncode))
@@ -476,6 +508,11 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                 if f.scenario == 'recovered-mismatch':
                     body['decision']['expect_verdict'] = 'APPROVE'
                 body['decision']['then'] = [dict(agent='s3_alt', prompt='Continue the recovered work')]
+                if f.scenario == 'recovered-then' and (f.loss.startswith(('last-', 'join-')) or f.loss == 'unpaid'):
+                    body['decision']['then'][0]['expect_verdict'] = 'APPROVE'
+                if f.scenario == 'recovered-final':
+                    body['decision']['agent'] = 's3_alt'
+                    body['decision']['then'][0]['agent'] = WORKER
             if f.scenario in ('spent', 'attribute-edit'):
                 body['decision']['attributes'] = {'label': 'private'}
             if f.scenario == 'legacy':
@@ -514,6 +551,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         assert agent == 's3_alt' and task.parent_task_id == f.parent
         assert f.children[0] in prompt and 'Private return' in prompt
         action = 'next-leg'
+        if f.loss.startswith(('last-', 'join-')) or f.loss == 'unpaid':
+            body['verdict'] = 'REQUEST_CHANGES' if f.loss == 'last-mismatch' else 'APPROVE'
     elif task_id in f.children:
         assert agent == WORKER and task.parent_task_id == f.parent
         action = 'child'
@@ -2183,6 +2222,74 @@ def _scale_report(f: Any) -> None:
 
 
 
+def _heartbeat(f: Any, key: str) -> None:
+    """Commit a real dispatcher tick in the gap, outside the consumed-owner fence."""
+    from runtime.daemon.dispatcher import Dispatcher
+
+    def image() -> tuple:
+        with closing(_reader(f)) as peer:
+            peer.row_factory = sqlite3.Row
+            peer.execute('BEGIN').close()
+            task = dict(peer.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone())
+            recovery, = peer.execute('SELECT * FROM task_completion_recoveries WHERE task_id=?', (f.children[0],))
+            assert recovery['state'] == 'callback_consumed'
+            report, = peer.execute('SELECT * FROM task_results WHERE id=?', (recovery['accepted_result_id'],))
+            return task, tuple(recovery), tuple(report)
+
+    assert not f.db._lock._is_owned() and not f.queue._admission_lock._is_owned()
+    before, *receipt = image()
+    Dispatcher(f.state).heartbeat(f.org.slug, key, attachment=f.org)
+    after, *current = image()
+    changed = {name for name in before if before[name] != after[name]}
+    assert changed == {'last_heartbeat', 'updated_at'} and receipt == current, changed
+    print('TICK', f.mode, key, sorted(changed), 'same consumed receipt and result', flush=True)
+
+
+def _displaced_publications(f: Any, publish: Any, lock: Any, effect: Any) -> None:
+    """Challenge the actual bound-loop predicate after the committed effect."""
+    db = f.db
+    read = db.get_task
+    child, = f.children
+    parent = read(f.parent)
+    cuts = [(child, dict(current_session_id=f.previous)), (child, dict(parent_task_id=None)),
+            (child, dict(note='replaced')), (f.parent, dict(revision_count=parent.revision_count + 1)),
+            (f.parent, dict(cancelled_at=datetime.now(timezone.utc)))]
+    if parent.active_chain:
+        cuts.extend([(f.parent, dict(active_chain=None)),
+                     (json.loads(parent.active_chain)['current_child_id'], dict(parent_task_id=None))])
+    if parent.active_fanout:
+        cuts.append((f.parent, dict(active_fanout=None)))
+    before = _watermark(f), list(f.puts), parent
+    observed = []
+
+    def reject():
+        assert publish(lock, effect) is False
+        assert before == (_watermark(f), f.puts, read(f.parent))
+
+    for key, changes in cuts:
+        def other(task_id):
+            task = read(task_id)
+            if task_id == key:
+                assert lock._is_owned()
+                observed.append((key, tuple(changes)))
+                return task.model_copy(update=changes)
+            return task
+
+        count = len(observed)
+        with patch.object(db, 'get_task', other):
+            reject()
+        assert len(observed) > count
+    report = run_step._child_landed_terminal_report(f.org.orchestrator, read(child))
+    with patch.object(run_step, '_child_landed_terminal_report',
+                      return_value=report.model_copy(update={'output_summary': 'replaced'})) as replaced:
+        reject()
+        assert replaced.called
+    with patch.object(db, 'get_callback_result_id', return_value=-1) as displaced:
+        reject()
+        assert displaced.called
+    print('JOIN postcommit vetoes, no undo or put', f.mode, observed, 'report and id', flush=True)
+
+
 def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
     from dataclasses import replace
     from runtime.orchestrator import workflow_continuation as bridge
@@ -2196,7 +2303,23 @@ def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
 
     def outside(*args, **kwargs):
         assert not f.db._lock._is_owned() and not roster_threads
-        return prepare(*args, **kwargs)
+        inputs = prepare(*args, **kwargs)
+        if getattr(active, 'inside', False) and f.loss == 'tick-before':
+            _heartbeat(f, f.children[0])
+        return inputs
+
+    # The validation worker may apply the receipt after handoff returns.
+    # Later ordinary reads acquire their own roster and can load the manager
+    # themselves. Only the nested receipt reads must carry it explicitly.
+    apply_join = run_step._apply_recovered_join
+
+    def applying(*args, **kwargs):
+        assert not getattr(active, 'inside', False)
+        active.inside = True
+        try:
+            return apply_join(*args, **kwargs)
+        finally:
+            active.inside = False
 
     def nested(db, value, task, **kwargs):
         if getattr(active, 'inside', False) and task and task['id'] == f.parent:
@@ -2209,9 +2332,19 @@ def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
     def on_loop(lock, effect):
         assert not roster_threads and lock is f.db._lock and not lock._is_owned()
         assert not f.queue._admission_lock._is_owned()
+        if f.loss in ('tick-put', 'tick-parent'):
+            _heartbeat(f, f.parent if f.loss == 'tick-parent' else f.children[0])
         before = len(f.puts)
+        if f.loss == 'tick-put':
+            _displaced_publications(f, publish, lock, effect)
         answer = publish(lock, effect)
-        assert answer and len(f.puts) == before + 1
+        if f.loss.startswith('tick-') and not answer:
+            f.errors.append(AssertionError(('missing committed join publication', f.mode, answer)))
+            return answer
+        pending = f.phase == 'boot' and f.loss == 'join-pending'
+        assert answer and len(f.puts) == before + int(not pending), ('missing committed join publication', f.mode, answer)
+        if pending:
+            assert f.queue.untagged_pending('scratch', f.parent) and before == 1
         f.join_effects.extend(f.puts[before:])
         return answer
 
@@ -2220,6 +2353,15 @@ def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
         assert effect.child == receipt['task_id'] == f.children[0] and effect.parent == f.parent
         assert f.consumptions or f.phase == 'boot'
         if f.phase == 'lose':
+            return handoff(db, effect=effect, **receipt)
+        if f.phase == 'boot' and f.loss in JOIN_BOOT:
+            # The terminal then-leg already cleared its chain in the first
+            # process. This receipt has no remaining leg or clear to repeat.
+            assert effect.selected == (f.previous, 3, None, f.db.get_task(f.parent).active_fanout)
+            assert not db._coding_startup_validation.reason
+            return handoff(db, effect=effect, **receipt)
+        if f.validation_order and (db._coding_startup_validation.reason or f.validation_order == 'race'):
+            assert not f.puts and not f.join_reads and not f.join_effects
             return handoff(db, effect=effect, **receipt)
         with closing(_reader(f)) as peer:
             actual, = peer.execute('SELECT task_id,agent,recovery_session_id,accepted_result_id,state '
@@ -2234,11 +2376,26 @@ def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
                       replace(effect, episode=('other', *effect.episode[1:]))):
             assert not handoff(db, effect=stale, **receipt)
         assert before == (_watermark(f), f.puts, f.child_wake.call_count)
-        active.inside = True
-        try:
-            result = handoff(db, effect=effect, **receipt)
-        finally:
-            active.inside = False
+        result = handoff(db, effect=effect, **receipt)
+        if f.scenario == 'recovered-then' and f.loss in ('unpaid', 'prior-unpaid', 'join-sweep'):
+            def earlier_member():
+                # Replay only the handoff predicate, using startup's real
+                # selection after the next child has finished and cleared.
+                row, = db.get_consumed_task_completion_recovery_owners()
+                assert row['task_id'] == effect.child != f.next_leg
+                selected = tuple(row[k] for k in ('parent_sid', 'parent_step', 'parent_chain', 'parent_fanout'))
+                assert selected == (f.previous, 3, None, None)
+                before = _watermark(f), list(f.puts)
+                handoff(db, effect=replace(effect, selected=selected), **receipt)
+                assert before == (_watermark(f), f.puts), ('earlier leg published after clear', f.mode)
+                assert f.stale_members == [effect.child] and f.recovery_locks == ['select', 'refused']
+                print('JOIN earlier leg cannot publish after clear', f.mode, effect.child, f.next_leg, flush=True)
+
+            f.earlier_member = earlier_member
+        if f.loss.startswith('tick-') and (not result or len(f.join_effects) != 1):
+            # Report on the observing side after the native callable retires.
+            f.errors.append(AssertionError(('heartbeat displaced receipt', f.mode, result)))
+            return result
         assert f.join_reads and len({row[0] for row in f.join_reads}) == 1
         assert any(effect.child in keys for _, keys in f.join_reads)
         if f.scenario in RECOVERED_THEN:
@@ -2248,6 +2405,7 @@ def _observe_join(stack: ExitStack, f: Any, roster_threads: set) -> None:
         print('JOIN exact receipt', actual, 'stale losers', f.join_reads, f.join_effects, flush=True)
         return result
 
+    stack.enter_context(patch.object(run_step, '_apply_recovered_join', applying))
     stack.enter_context(patch.object(run_step, '_prepare_chain_inputs', outside))
     stack.enter_context(patch.object(bridge, '_observed_disposition', nested))
     stack.enter_context(patch.object(f.queue, 'publish_recovery', on_loop))
@@ -2268,7 +2426,7 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         _observe_stage_queries(stack, f)
     if f.phase == 'volume':
         _observe_volume(stack, f)
-    if f.phase == 'mail' or f.scenario in UNTAGGED_REFUSALS:
+    if f.phase == 'mail' or f.scenario in UNTAGGED_REFUSALS or f.loss in ('join-prepared', 'join-sweep'):
         _observe_mail_reads(stack, f)
     if f.scenario in RECOVERED_THEN and f.phase in ('intact', 'boot'):
         advance_chain = f.db.try_advance_chain
@@ -2285,9 +2443,24 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
                     'SELECT * FROM task_attachments ORDER BY rowid',
                     "SELECT id FROM audit_log WHERE action='chain_auto_advance' ORDER BY id"))
 
+        def veto_policy(writer, args, kwargs, lost):
+            before = image()
+            pair = f.db.get_reviewer_agents_pair()
+            displaced = pair | {'reviewer_agents': '["s3_alt"]' if pair.get('reviewer_agents') != '["s3_alt"]' else '[]'}
+            with patch.object(f.db, 'get_reviewer_agents_pair', return_value=displaced) as changed:
+                assert writer(*args, **kwargs) is lost
+                assert changed.called
+            assert not f.conn.in_transaction and image() == before and f.db.get_reviewer_agents_pair() == pair
+            print('JOIN stale policy veto', writer.__name__, f.mode, flush=True)
+
         def try_advance(*args, **kwargs):
+            if f.scenario == 'recovered-final' and not f.consumptions:
+                assert kwargs['recovery_current'] is None and f.phase == 'intact'
+                return advance_chain(*args, **kwargs)
             assert f.db._lock._is_owned() and not f.conn.in_transaction
             assert (f.consumptions or f.phase == 'boot') and kwargs['recovery_current']()
+            if f.loss == 'tick-before':
+                veto_policy(advance_chain, args, kwargs, None)
             if f.scenario in ('recovered-rollback', 'recovered-clear'):
                 before = image()
                 denied = []
@@ -2320,6 +2493,8 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         clear_chain = f.db.try_clear_chain
 
         def clear(*args, **kwargs):
+            if f.loss == 'tick-put' and kwargs.get('recovery_current'):
+                veto_policy(clear_chain, args, kwargs, False)
             result = clear_chain(*args, **kwargs)
             f.clears.append(result)
             return result
@@ -2332,6 +2507,7 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         # released before the real queue put.
         roster = workflow_continuation._source_roster
         f.recovery_locks = []
+        f.stale_members = []
         roster_threads = set()
         if f.scenario in RECOVERED_JOINS:
             _observe_join(stack, f, roster_threads)
@@ -2356,7 +2532,13 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
             if kwargs.get('child_id') in f.children and task_id == f.parent:
                 assert f.db._lock._is_owned() and threading.get_ident() in roster_threads and kwargs.get('manager') is not None
                 f.recovery_locks.append('select')
-            return delivery(bridge, task_id, **kwargs)
+            try:
+                return delivery(bridge, task_id, **kwargs)
+            except ValueError as exc:
+                if getattr(exc, 'code', None) == 'ordinary_stale_child':
+                    f.stale_members.append(kwargs['child_id'])
+                    f.recovery_locks.append('refused')
+                raise
 
         publish = f.queue.enqueue_if_absent
 
@@ -2364,6 +2546,11 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
             if f.recovery_locks == ['select'] and task_id == f.parent:
                 assert not roster_threads and f.db._lock._is_owned()
                 f.recovery_locks.append('put')
+            elif f.recovery_locks == ['select', 'refused'] and task_id == f.parent:
+                # The stale receipt ended at selection. The independent paid
+                # sweep reserves before acquiring its own publication locks.
+                assert f.loss == 'join-sweep' and not roster_threads and not f.db._lock._is_owned()
+                f.recovery_locks.append('sweep')
             return publish(slug, task_id, **kwargs)
 
         stack.enter_context(patch.object(workflow_continuation, '_source_roster', observed))
@@ -2529,7 +2716,21 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
         return changed
 
     stack.enter_context(patch.object(f.db, 'consume_accepted_completed_task_completion_recovery', observe_recovery))
-    if f.mode not in (*RECOVERY_CASES, 'linked'):
+    if f.mode == 'resume':
+        fence = f.db.handoff_consumed_task_completion_recovery_parent_effect
+
+        def tick_before_legacy(**kwargs: Any) -> bool:
+            assert classify_task(f.db, f.parent, org_slug=f.org.slug).kind == 'legacy'
+            _heartbeat(f, kwargs['task_id'])
+            before = len(f.puts)
+            result = fence(**kwargs)
+            if not result or f.puts[before:] != [f.parent]:
+                f.errors.append(AssertionError('legacy tick lost parent wake'))
+            return result
+
+        stack.enter_context(patch.object(f.db, 'handoff_consumed_task_completion_recovery_parent_effect',
+                                         tick_before_legacy))
+    if f.mode == 'resume' or f.mode not in (*RECOVERY_CASES, 'linked'):
         _observe_return(stack, f)
 
     async def gated_get() -> tuple:
@@ -2866,7 +3067,7 @@ async def _retained_done(f: Any, sid: str) -> None:
     assert len(f.closures) == 1 and reason == 'prior_audit_closure_incomplete'
     assert before == actual == after and len(actual) == 65 and sum(size for _, size in actual) <= 262144
     # A losing worker may retire after the winner with an empty batch.
-    transition, = (f.winning_batch if f.phase == 'collision' else f.batch.call_args).args[1]
+    transition, = (f.winning_batch if f.phase == 'collision' or f.loss == 'join-taken' else f.batch.call_args).args[1]
     assert transition.attempted and transition.writer == '_complete'
     assert transition.before['status'] == 'in_progress' and transition.after['status'] == 'completed'
     for row in (transition.before, transition.after):
@@ -3192,6 +3393,15 @@ async def _recovered_then(shell: dict, f: Any, child: str) -> None:
         assert parked[:4] == ('in_progress', 'delegated', f.step, f.previous)
         advances = [json.loads(raw) for raw, in c.execute("SELECT payload FROM audit_log WHERE task_id=? "
                     "AND action='chain_auto_advance'", (f.parent,))]
+        if f.scenario == 'recovered-final':
+            advance, = advances
+            assert advance['spawned_child_id'] == child and advance['leg_index'] == 1
+            assert f.db.get_task(advance['triggering_child_id']).assigned_agent == 's3_alt'
+            assert not f.advance_results and f.clears == [True] and parked[4] is None
+            assert f.recovery_locks == ['select', 'put'] and f.join_effects == [f.parent]
+            assert shell['s6queue'](f) == [f.parent] and f.queue.untagged_pending('scratch', f.parent)
+            print('JOIN recovered final leg, matched clear', child, f.mode, flush=True)
+            return
         if f.scenario != 'recovered-then':
             assert f.clears == [True] and f.recovery_locks == ['select', 'put']
             assert f.join_effects == [f.parent]
@@ -3219,6 +3429,14 @@ async def _recovered_then(shell: dict, f: Any, child: str) -> None:
     await _advance(f, 'next-leg')
     assert f.db.get_task(f.next_leg).status == 'completed' and f.clears == [True]
     assert f.db.get_task(f.parent).active_chain is None
+    if f.loss.startswith(('last-', 'join-')) or f.loss == 'unpaid':
+        expected = 'REQUEST_CHANGES' if f.loss == 'last-mismatch' else 'APPROVE'
+        assert chain['legs'][0]['expect_verdict'] == 'APPROVE'
+        with closing(_reader(f)) as peer:
+            assert peer.execute('SELECT r.verdict FROM task_results r JOIN tasks t ON t.id=r.task_id '
+                                'AND t.current_session_id=r.session_id AND t.assigned_agent=r.agent '
+                                'WHERE t.id=?', (f.next_leg,)).fetchall() == [(expected,)]
+        print('JOIN terminal leg expected APPROVE, landed', expected, flush=True)
     assert shell['s6queue'](f) == [f.parent] and f.queue.untagged_pending('scratch', f.parent)
 
 
@@ -3565,6 +3783,95 @@ def _saturated_image(f: Any) -> list:
     return [stat.st_dev, stat.st_ino, list(status), [list(row) for row in rows]]
 
 
+def _observe_refusal_range(stack: ExitStack, f: Any, key: str, reads: list) -> None:
+    """Capture completed production reads, including the independent post-COMMIT readback."""
+    from dataclasses import replace
+    from runtime.orchestrator import launch_refusals
+
+    action = 'task_native_launch_boundary'
+    with closing(sqlite3.connect(f.db_path, timeout=0)) as peer, peer:
+        assert 'A' < key < 'Z'
+        # The first worker allowance seeks a genuinely absent task key.
+        # Later reads must step over newer actions on that task.
+        noise = [(key, 'noise')] * 5 if reads or key == f.parent else []
+        with closing(peer.executemany(
+                "INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES(?,'foreign',?,'{}','now')",
+                [(other, action) for other in ('A', 'Z') for _ in range(512)] + noise)) as cursor:
+            assert cursor.rowcount == 1024 + len(noise)
+    execute = f.db.execute
+    fail = launch_refusals.fail_refusal
+    failing = False
+
+    def failure(*args: Any, **kwargs: Any) -> bool:
+        nonlocal failing
+        failing = True
+        try:
+            return fail(*args, **kwargs)
+        finally:
+            failing = False
+
+    def capture(sql: str, parameters: Any = ()) -> Any:
+        result = execute(sql, parameters)
+        if not isinstance(parameters, (tuple, list)) or tuple(parameters[-2:]) != (key, action):
+            return result
+        assert f.db._lock._is_owned()
+        gate = ('readback' if len(parameters) == 2 else 'failure' if failing
+                else 'allowance' if f.conn.in_transaction else 'debit')
+        rows = result.fetchall()
+        with closing(_reader(f)) as peer:
+            ordered = peer.execute('SELECT id,action,payload,agent FROM audit_log WHERE task_id=? ORDER BY id DESC',
+                                   (key,)).fetchall()
+        reads.append((gate, sql, tuple(parameters), f.conn.in_transaction, list(map(tuple, rows)), ordered))
+        return replace(result, _rows=iter(rows))
+
+    stack.enter_context(patch.object(f.db, 'execute', capture))
+    stack.enter_context(patch.object(launch_refusals, 'fail_refusal', failure))
+
+
+def _check_refusal_range(f: Any, key: str, reads: list) -> None:
+    """Prove the task range independently of LIMIT, which counts matches only."""
+    action = 'task_native_launch_boundary'
+    assert {r[0] for r in reads} == {'allowance', 'debit', 'readback', 'failure'}
+    assert [sum(r[1] == action for r in rows) for gate, *_, rows in reads if gate == 'allowance'] == (
+        [0, 1, 2] if key != f.parent else [3, 4, 5])
+    with closing(_reader(f)) as peer:
+        roots = dict(peer.execute('SELECT rootpage,name FROM sqlite_schema WHERE rootpage>0'))
+        action_column, = [r[0] for r in peer.execute('PRAGMA table_info(audit_log)') if r[1] == 'action']
+        if key != f.parent:
+            assert reads[0][0] == 'allowance' and reads[0][-1] == []
+        for gate, sql, args, writing, returned, ordered in reads:
+            assert writing == (gate == 'allowance')
+            limit = 1 if gate == 'readback' else 3
+            matches = [(i, row) for i, row in enumerate(ordered, 1) if row[1] == action][:limit]
+            expected = [(row[2],) if limit == 1 else (row[2], row[3] == args[0]) for _, row in matches]
+            assert returned == expected
+            plan = [r[3] for r in peer.execute('EXPLAIN QUERY PLAN ' + sql, args)]
+            program = peer.execute('EXPLAIN ' + sql, args).fetchall()
+            opened = {r[2]: roots[r[3]] for r in program if r[1] == 'OpenRead'}
+            print('RANGE', key, gate, 'matches', [r[1][0] for r in matches], 'returned', len(returned),
+                  'task prefix', matches[-1][0] if len(matches) == limit else len(ordered), plan, flush=True)
+            assert len(plan) == 1 and 'SEARCH' in plan[0] and 'idx_audit_log_task_id' in plan[0], (gate, plan)
+            assert set(opened.values()) == {'audit_log', 'idx_audit_log_task_id'}
+            index, = [cursor for cursor, name in opened.items() if name == 'idx_audit_log_task_id']
+            register, = [r[3] for r in program if r[1] == 'Variable' and r[2] == args.index(key) + 1]
+            seek, = [r for r in program if r[1] == 'SeekLE' and r[2] == index]
+            stop, = [r for r in program if r[1] == 'IdxLT' and r[2] == index]
+            prev, = [r for r in program if r[1] == 'Prev' and r[2] == index]
+            assert seek[4] == stop[4] == register and seek[5] == stop[5] == '1'
+            assert seek[0] < stop[0] == prev[3] < prev[0] < stop[3] == seek[3]
+            assert not any(r[1] in ('Rewind', 'Last', 'Next', 'OpenEphemeral', 'OpenAutoindex', 'SorterOpen')
+                           for r in program)
+            test, = [r for r in program if r[1] == 'Ne' and r[3] == prev[0]]
+            result, = [r for r in program if r[1] == 'ResultRow']
+            decrement, = [r for r in program if r[1] == 'DecrJumpZero']
+            assert stop[0] < test[0] < result[0] < decrement[0] < prev[0] < decrement[3]
+            action_arg, = [r[3] for r in program if r[1] == 'Variable' and r[2] == args.index(action) + 1]
+            column, = [r for r in program if r[1] == 'Column' and opened[r[2]] == 'audit_log'
+                       and r[3] == action_column and stop[0] < r[0] < test[0]]
+            assert {test[2], test[4]} == {column[4], action_arg}
+            assert any(r[1:4] == ('Integer', limit, decrement[2]) for r in program)
+
+
 def _writer_suffix(f, owner, logical, read, gate):
     """Probe only the three visible payloads in the actual deciding writer."""
     from runtime.orchestrator.launch_refusals import RefusalHistoryUnavailable
@@ -3575,6 +3882,7 @@ def _writer_suffix(f, owner, logical, read, gate):
     actual = [json.loads(raw) for _, raw in reversed(rows)]
     assert [p['count'] for p in actual] == [1, 2, 3]
     for label, counts in (('saturated', [2, 3, 3]), ('clipped', [3, 3, 3]), ('gap', [1, 3, 3]),
+                          ('wrong-actor', None), ('oversize', None),
                           ('alias', None), ('cause', None), ('partial', None), ('bad-start', None),
                           ('reset', None), ('other-owner', None)):
         f.conn.execute('SAVEPOINT visible_history').close()
@@ -3596,12 +3904,18 @@ def _writer_suffix(f, owner, logical, read, gate):
                         del changed[-1][key_to_remove]
             for p, (row_id, _) in zip(changed, reversed(rows), strict=True):
                 value = json.dumps(p) if label != 'partial' else '{'
+                if label == 'oversize' and row_id == rows[0][0]:
+                    value = value.ljust(8193)
+                    assert len(value.encode()) == 8193 and json.loads(value) == p
                 f.conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (value, row_id)).close()
+            if label == 'wrong-actor':
+                with closing(f.conn.execute("UPDATE audit_log SET agent='other' WHERE id=?", (rows[0][0],))) as cur:
+                    assert cur.rowcount == 1
             writes = f.conn.total_changes
             try:
                 result = read(owner, logical)
             except RefusalHistoryUnavailable:
-                assert label in ('gap', 'alias', 'cause', 'partial', 'bad-start'), label
+                assert label in ('gap', 'alias', 'cause', 'partial', 'bad-start', 'wrong-actor', 'oversize'), label
             else:
                 if label in ('reset', 'other-owner'):
                     assert not result
@@ -3612,7 +3926,586 @@ def _writer_suffix(f, owner, logical, read, gate):
             f.conn.execute('ROLLBACK TO visible_history').close()
             f.conn.execute('RELEASE visible_history').close()
     assert read(owner, logical) == actual[::-1]
-    print('SPENT latest three', gate, '2,3,3 3,3,3 gap alias cause partial bad-start reset other-owner', flush=True)
+    print('SPENT latest three', gate, '2,3,3 3,3,3 gap alias cause partial bad-start reset other-owner',
+          'wrong-actor oversize', flush=True)
+
+
+async def _join_resume(f, generation, *, acknowledged, intercept=None):
+    """Observe the actual request, release intent before discovery and matching acknowledgement."""
+    from runtime.orchestrator import task_pause
+    discover = task_pause.discover_root_pause_work
+    observed = []
+
+    def control():
+        with closing(_reader(f)) as peer:
+            return peer.execute('SELECT held,generation,release_pending_generation FROM task_pause_controls '
+                                'WHERE root_task_id=?', (f.parent,)).fetchone()
+
+    async def direct(org, queue, root_id, current):
+        assert org is f.org and queue is f.queue and root_id == f.parent and current == generation + 2
+        assert control() == (0, current, current)
+        observed.append(current)
+        if intercept is not None:
+            return await intercept(discover, current)
+        return await discover(org, queue, root_id, current)
+
+    with patch.object(task_pause, 'discover_root_pause_work', direct):
+        for i, action in enumerate(('pause', 'resume')):
+            reply = await f.client.post(API + '/' + f.parent + '/' + action, headers=f.auth,
+                                        json=dict(expected_generation=generation + i))
+            assert reply.status_code == 200 and reply.json()['changed'] is True, reply.status_code
+            projection = reply.json()['pause']
+            assert projection['generation'] == generation + i + 1 and projection['held'] == (i == 0)
+            if not i:
+                assert control() == (1, generation + 1, None) and not observed
+    assert observed == [generation + 2]
+    assert control() == (0, generation + 2, None if acknowledged else generation + 2)
+    with closing(_reader(f)) as peer:
+        assert peer.execute("SELECT action FROM audit_log WHERE task_id=? AND action IN "
+                            "('task_paused','task_resumed') ORDER BY id DESC LIMIT 2", (f.parent,)).fetchall() == [
+                                ('task_resumed',), ('task_paused',)]
+    print('JOIN real Resume', f.mode, control(), 'pending', f.queue.untagged_pending('scratch', f.parent), flush=True)
+
+
+async def _prior_wait_charge(f: Any) -> None:
+    from runtime.infrastructure.task_pause_controls import JournalCapacity
+
+    # The control after consuming the notice has its own real allowance.
+    # Restore capacity, let that control reach the actual delegate, then
+    # lose the later original wake after tracked removal.
+    store = f.db._task_pause_store
+    price = store.price_uncommitted
+    denied = []
+
+    def full(row, **kwargs):
+        if row['journal']['entries']:
+            entry, = row['journal']['entries']
+            assert entry['task_id'] == f.parent and entry['fingerprint']['count'] == 2
+            denied.append(entry['id'])
+            raise JournalCapacity
+        return price(row, **kwargs)
+
+    purpose = _event_identity(f)
+    assert purpose[1] == 2 and purpose[3] and not purpose[4]
+    del f.step, f.previous
+    before = _watermark(f)
+    with patch.object(store, 'price_uncommitted', full):
+        await _without_callback(f, f.parent)
+    await _drained(f)
+    with closing(_reader(f)) as peer:
+        f.wait_charge, = peer.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND "
+            "action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused'", (f.parent,))
+    charge = json.loads(f.wait_charge[1])
+    assert denied == [charge['invocation_id']] and charge['count'] == 1 and before == _watermark(f)
+    await sweep_sequential(f.org, f.queue, publish=True)
+    assert list(f.queue._queue._queue) == [('scratch', f.parent, None)]
+    print('JOIN earlier control paid', f.mode, f.wait_charge[0], flush=True)
+
+
+async def _unpaid_join(f):
+    assert list(f.queue._queue._queue) == [('scratch', f.parent, None)]
+    before = _watermark(f), _attempts(f)
+    await _advance(f, 'loss', drop=True)
+    await _drained(f)
+    _no_entry(f, *before)
+    with closing(_reader(f)) as peer:
+        charges = peer.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND action='task_native_launch_boundary' "
+                               "AND json_extract(payload,'$.kind')='refused'", (f.parent,)).fetchall()
+        if f.loss == 'prior-unpaid':
+            step, = peer.execute("SELECT id FROM audit_log WHERE task_id=? AND action='orchestration_step' "
+                                 "AND json_extract(payload,'$.step_number')=3", (f.parent,)).fetchone()
+            assert charges == [f.wait_charge] and charges[0][0] < step
+        else:
+            assert not charges
+    if f.scenario == 'recovered-then':
+        await asyncio.to_thread(f.earlier_member)
+    for resume in (False, True):
+        f.wake.reset_mock()
+        if resume:
+            await _join_resume(f, 0, acknowledged=True)
+        else:
+            await sweep_sequential(f.org, f.queue, publish=True)
+        assert any(call.args[0] == f.parent and call.kwargs.get('recover')
+                   and bool(call.kwargs.get('resume')) == resume for call in f.wake.call_args_list)
+        assert not f.queue._queue.qsize() and not f.queue.untagged_pending('scratch', f.parent)
+        _no_entry(f, *before)
+        _idle(f)
+    print('JOIN tracked first loss, no join debit, no inferred wake', f.mode, flush=True)
+
+
+async def _join_debt(f: Any, control: Any, rehold: bool) -> None:
+    """The acknowledgement must follow a real, serviceable untagged put."""
+    from runtime.orchestrator.task_pause import TaskInvocation, discover_root_pause_work
+    from runtime.orchestrator import ordinary_return
+
+    bridge = f.org.orchestrator._workflow_continuation
+    queue, slug, key = f.queue, f.org.slug, f.parent
+    before = _watermark(f)
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    store = f.db._task_pause_store
+
+    def parked() -> None:
+        assert not f.db._lock._is_owned() and not queue._admission_lock._is_owned()
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(25)
+
+    if rehold:
+        assert store.control(key, held=True, expected_generation=0, actor='founder', sessions=f.org.sessions)
+        assert store.control(key, held=False, expected_generation=1, actor='founder', sessions=f.org.sessions)
+        assert control() == (0, 2, 2)
+        wake = bridge.wake
+
+        def returned(*args: Any, **kwargs: Any) -> bool:
+            answer = wake(*args, **kwargs)
+            if args[0] == key and kwargs.get('resume') and not entered.is_set():
+                assert answer and list(queue._queue._queue) == [(slug, key, None)]
+                parked()
+            return answer
+
+        with patch.object(bridge, 'wake', returned):
+            prior = asyncio.create_task(discover_root_pause_work(f.org, queue, key, 2))
+            try:
+                await asyncio.wait_for(entered.wait(), 15)
+                assert control() == (0, 2, 2)
+                assert store.control(key, held=True, expected_generation=2, actor='founder', sessions=f.org.sessions)
+                assert control() == (1, 3, None)
+                with patch.object(TaskInvocation, '_price_admission', autospec=True,
+                                  side_effect=TaskInvocation._price_admission) as price:
+                    await _without_callback(f, key)
+                    assert not price.called and before == _watermark(f) and not queue._pending_counts
+                assert store.control(key, held=False, expected_generation=3, actor='founder', sessions=f.org.sessions)
+                assert control() == (0, 4, 4)
+            finally:
+                release.set()
+                assert await prior
+        assert control() == (0, 4, 4) and not queue._pending_counts
+        assert await discover_root_pause_work(f.org, queue, key, 4)
+        assert control() == (0, 4, None) and queue.untagged_pending(slug, key)
+        print('JOIN rehold after put, old pass preserved g+4', f.mode, flush=True)
+        return
+
+    async def race(discover: Any, generation: int) -> bool:
+        from dataclasses import replace
+
+        reserve = queue._reserve_bounded_enqueue
+        admissions = []
+        selection = bridge.ordinary_delivery
+
+        # Force an otherwise intact streak to precede the very last
+        # required report. Keep the payment bytes and the task key fixed.
+        with closing(sqlite3.connect(f.db_path, timeout=0)) as peer:
+            assert peer.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+            member = f.next_leg if f.scenario == 'recovered-then' else f.children[0]
+            report, = peer.execute("SELECT max(id) FROM audit_log WHERE task_id=? AND action='completion_report'",
+                                   (member,)).fetchone()
+            charges = peer.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND "
+                                   "action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused' "
+                                   "ORDER BY id", (key,)).fetchall()
+            assert len(charges) == 2 and report < charges[0][0]
+            late, = peer.execute('SELECT max(id)+1 FROM audit_log').fetchone()
+            with peer:
+                assert peer.execute("UPDATE audit_log SET id=? WHERE id=?", (late, report)).rowcount == 1
+            checked = []
+            verify = ordinary_return._Dispatch.join_payments
+
+            def payments(reader, rows, after, invocation):
+                assert invocation is None and after == late and [(r['id'], r['payload']) for r in rows] == charges
+                checked.append(after)
+                return verify(reader, rows, after, invocation)
+
+            try:
+                with patch.object(ordinary_return._Dispatch, 'join_payments', payments):
+                    await sweep_sequential(f.org, queue, publish=True)
+                    assert await discover(f.org, queue, key, generation)
+                    assert checked == [late, late] and not queue._pending_counts and control() == (0, 2, 2)
+            finally:
+                with peer:
+                    assert peer.execute("UPDATE audit_log SET id=? WHERE id=?", (report, late)).rowcount == 1
+        assert before == _watermark(f)
+        print('JOIN pre-report debit refused by sweep and Resume', f.mode, charges[0][0], late, flush=True)
+
+        def displaced(*args: Any, **kwargs: Any) -> tuple:
+            event, (roster, actual) = selection(*args, **kwargs)
+            assert not event and len(actual.payments) == 2
+            # Stale captured result, with current task, charges and fanout
+            # completely unchanged. The actual put must recheck selection.
+            changed = (*actual.identity[:11], -1, *actual.identity[12:])
+            return event, (roster, replace(actual, identity=changed))
+
+        with patch.object(bridge, 'ordinary_delivery', side_effect=displaced) as stale:
+            await sweep_sequential(f.org, queue, publish=True)
+            assert stale.call_count == 1 and not queue._pending_counts
+            assert await discover(f.org, queue, key, generation)
+            assert stale.call_count == 2 and control() == (0, 2, 2)
+        assert not queue._pending_counts and not queue._admission_reservations
+        # Keep the charged identity, varying only contrary live custody.
+        charge = json.loads(charges[-1][1])
+        identity, sid = charge['invocation_id'], charge['session_id']
+        # In this contradictory reader image, even a settled logical
+        # producer cannot release execution uncertainty. The two real paid
+        # receipts are unchanged and no live work obscures the journal veto.
+        assert (f.rolled_back['id'], f.rolled_back['session_id']) == (identity, sid)
+        assert not queue._native_work and not f.org._native_task_users
+        unknown = dict(f.rolled_back, phase='unknown', context=dict(execution_unknown=True, producer_settled=True))
+        with store.writer(key) as (_, row):
+            original = row['admission_journal_json']
+            assert not row['journal']['entries']
+            row['journal']['entries'].append(unknown)
+            store.save_journal_uncommitted(row)
+        try:
+            assert _watermark(f)['journal'] == [unknown]
+            with patch.object(queue, 'join_available', wraps=queue.join_available) as publication:
+                await sweep_sequential(f.org, queue, publish=True)
+                assert await discover(f.org, queue, key, generation)
+                assert not publication.called and not queue._pending_counts and control() == (0, 2, 2)
+        finally:
+            with store.writer(key) as (_, row):
+                assert row['journal']['entries'] == [unknown]
+                row['journal']['entries'].clear()
+                store.save_journal_uncommitted(row)
+                assert store.row_uncommitted(key)['admission_journal_json'] == original
+        print('JOIN producer settled with UNKNOWN, neither publisher', f.mode, flush=True)
+        with patch.dict(store._promises, {(identity, sid): (True, False, False)}):
+            await sweep_sequential(f.org, queue, publish=True)
+            assert not queue._pending_counts
+        with patch.dict(store._live, {identity: SimpleNamespace(task=f.db.get_task(key))}):
+            await sweep_sequential(f.org, queue, publish=True)
+            assert not queue._pending_counts
+        with patch.object(queue, '_stopping', True):
+            assert await discover(f.org, queue, key, generation)
+        assert control() == (0, 2, 2) and not queue._pending_counts
+        print('JOIN promise, live identity and stopping queue veto', f.mode, flush=True)
+        with patch.object(queue, 'put_nowait', return_value=None) as refused:
+            assert await discover(f.org, queue, key, generation)
+            refused.assert_called_once_with(slug, key)
+        assert control() == (0, 2, 2) and not queue._pending_counts
+        assert not queue._admission_reservations and before == _watermark(f)
+        print('JOIN stale selection and refused put retained debt', f.mode, flush=True)
+
+        def gated(org: str, task: str, **kwargs: Any) -> bool:
+            won = reserve(org, task, **kwargs)
+            if task == key:
+                admissions.append(won)
+                if won:
+                    parked()
+            return won
+
+        with patch.object(queue, '_reserve_bounded_enqueue', gated):
+            winner = asyncio.create_task(sweep_sequential(f.org, queue, publish=True))
+            try:
+                await asyncio.wait_for(entered.wait(), 15)
+                assert queue._admission_reservations == {(slug, key)}
+                assert await discover(f.org, queue, key, generation)
+                assert admissions == [True, False] and not queue._pending_counts
+                assert control() == (0, 2, 2)
+            finally:
+                release.set()
+                await winner
+        assert not queue._admission_reservations and control() == (0, 2, 2)
+        assert list(queue._queue._queue) == [(slug, key, None)]
+        puts = len(f.puts)
+        # Existing pending bytes cannot acknowledge an indeterminate owner.
+        with patch.object(ordinary_return, 'check_omission', side_effect=sqlite3.OperationalError('cut')) as cut:
+            assert await discover(f.org, queue, key, generation)
+            assert cut.called and control() == (0, 2, 2)
+        # Challenge the coalescing path independently from reservation.
+        # The tracked count is real. Its untagged witness is indispensable.
+        with patch.dict(queue._pending_deliveries, clear=True):
+            assert await discover(f.org, queue, key, generation)
+            assert control() == (0, 2, 2) and queue._pending_counts[slug, key] == 1
+        assert await discover(f.org, queue, key, generation)
+        assert control() == (0, 2, None) and len(f.puts) == puts
+        return True
+
+    await _join_resume(f, 0, acknowledged=True, intercept=race)
+    assert before == _watermark(f)
+    print('JOIN reservation and unreadable proof retained debt, one matching put', f.mode, flush=True)
+
+
+def _join_comparisons(f: Any, owner: Any, gate: str, check: Any) -> None:
+    """Only replace a captured witness, never the current task or charge key."""
+    from runtime.orchestrator.launch_refusals import _logical_owner
+
+    captured = owner.join_owner
+    roster, proof, payments = captured
+    logical = _logical_owner(owner)
+    assert f.db._lock._is_owned() and not owner.metadata and owner.event_owner is None
+    with closing(_reader(f)) as peer:
+        peer.execute('BEGIN')
+        result, = peer.execute("SELECT id FROM task_results WHERE task_id=? AND agent=? AND session_id=?",
+                               (f.parent, MANAGER, f.previous)).fetchone()
+        step, = peer.execute("SELECT id FROM audit_log WHERE task_id=? AND action='orchestration_step' "
+                             "AND json_extract(payload,'$.step_number')=?", (f.parent, f.step)).fetchone()
+        assert proof[9:13] == (f.step, f.previous, result, step)
+        notice, = peer.execute("SELECT notification_id FROM workflow_seq_consumed_notifications "
+                               "WHERE initiator_task_id=?", (f.parent,)).fetchone()
+        assert proof[13][0][1] == notice
+        ids = f.members if f.scenario == 'recovered-last' else [f.children[0], f.next_leg]
+        members = proof[14]
+        assert [m[0] for m in members] == ids
+        for member in members:
+            assert peer.execute('SELECT t.current_session_id,r.id,t.assigned_agent FROM tasks t JOIN task_results r '
+                                'ON t.id=r.task_id AND t.current_session_id=r.session_id AND t.assigned_agent=r.agent '
+                                'WHERE t.id=?', (member[0],)).fetchall() == [(member[1], member[2], member[4])]
+        assert proof[17] == owner.task.active_fanout
+    writes = f.conn.total_changes
+    for label, index, other in (
+        ('bridge', 1, None), ('result', 11, result - 1), ('step', 12, step - 1),
+        ('spend', 13, ()), ('member', 14, members[:-1]), ('origin', 16, ()), ('generation', 18, -1),
+    ):
+        assert proof[index] != other
+        altered = (*proof[:index], other, *proof[index + 1:])
+        prior = len(f.mail_reads)
+        with patch.object(owner, 'join_owner', (roster, altered, payments)):
+            assert _logical_owner(owner) == logical and not check(), (label, gate)
+            assert owner.join_owner == (roster, altered, payments)
+        assert len(f.mail_reads) > prior and f.mail_reads[-1] == ('clear', False)
+    # A valid event witness is a different purpose even with identical task bytes.
+    with patch.object(owner, 'event_owner', (proof[1], roster, (f.previous, f.step, result, None, (notice,)))):
+        assert _logical_owner(owner) == logical and not check()
+    assert f.conn.total_changes == writes and owner.join_owner is captured
+    # A storable contradictory verdict must be rejected by a fresh
+    # membership read. Roll back the single challenged cell, including
+    # when called from the outer writer transaction.
+    last = members[-1]
+    f.conn.execute('SAVEPOINT join_verdict').close()
+    try:
+        with closing(f.conn.execute("UPDATE task_results SET verdict='REQUEST_CHANGES' WHERE id=? "
+                                   "AND task_id=? AND verdict IS NOT 'REQUEST_CHANGES'", (last[2], last[0]))) as cur:
+            assert cur.rowcount == 1
+        reached = len(f.mail_reads)
+        assert _logical_owner(owner) == logical and not check() and len(f.mail_reads) > reached
+        assert owner.join_owner is captured
+    finally:
+        f.conn.execute('ROLLBACK TO join_verdict').close()
+        f.conn.execute('RELEASE join_verdict').close()
+    print('JOIN same-key predicate vetoes', gate, f.mode, result, step, ids, flush=True)
+
+
+async def _unknown_join(f: Any) -> None:
+    from runtime.orchestrator.task_pause import discover_root_pause_work
+
+    task = f.db.get_task(f.parent)
+    assert (task.status, task.block_kind, task.current_session_id, task.orchestration_step_count) == (
+        'in_progress', 'delegated', f.previous, 3)
+    before = _watermark(f), _attempts(f)
+    entry, = before[0]['journal']
+    assert entry['phase'] == 'unknown' and entry['context']['execution_unknown']
+    assert entry['task_id'] == f.parent and entry['started_at'] is None
+    if f.phase == 'reopen':
+        assert not f.queue._native_work and not f.org._native_task_users
+        assert not f.org.orchestrator._team_moves._reservations
+    await sweep_sequential(f.org, f.queue, publish=True)
+    await discover_root_pause_work(f.org, f.queue, f.parent, 2)
+    with closing(_reader(f)) as peer:
+        assert peer.execute('SELECT held,generation,release_pending_generation FROM task_pause_controls '
+                            'WHERE root_task_id=?', (f.parent,)).fetchone() == (0, 2, 2)
+    assert before == (_watermark(f), _attempts(f)) and not f.queue._pending_counts
+    print('JOIN unclosed preparation retained', f.mode, entry['id'], flush=True)
+
+
+async def _taken_join(f: Any) -> None:
+    """The actual paid worker is submitted, but has not selected a purpose."""
+    from runtime.orchestrator import task_pause
+
+    eligible = task_pause.eligible
+    reached, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    owners = []
+
+    def gated(orch, task, **kwargs):
+        if task.id == f.parent and kwargs.get('invocation') and not owners:
+            assert not f.db._lock._is_owned() and not orch._team_moves.gate._is_owned()
+            owner = kwargs['invocation']
+            assert not owner.journal_entered and owner.join_owner is None
+            owners.append(owner)
+            loop.call_soon_threadsafe(reached.set)
+            assert release.wait(30)
+        return eligible(orch, task, **kwargs)
+
+    with patch.object(task_pause, 'eligible', gated):
+        worker = asyncio.create_task(_advance(f, 'done'))
+        try:
+            await asyncio.wait_for(reached.wait(), 20)
+            work, = f.queue._native_work
+            assert work.attachment is f.org and work in f.org._native_task_users
+            assert work.item == ('scratch', f.parent, None) and not f.queue._pending_counts
+            await f.startup.aclose()
+            assert f.puts == [f.parent] * (1 if f.scenario == 'recovered-then' else 2)
+            assert f.takes == [f.parent]
+        finally:
+            release.set()
+            await worker
+    assert owners == f.commits and len(owners[0].join_owner[2]) == 1
+    f.winning_batch = f.batch.call_args
+    if f.scenario == 'recovered-then':
+        assert f.puts == f.takes == [f.parent] and not f.deliveries
+        _idle(f)
+        return
+    before = _watermark(f), _attempts(f)
+    f.permits.release()
+    await _worker_returned(f)
+    _no_entry(f, *before)
+    assert f.puts == f.takes and not f.deliveries
+    _idle(f)
+    print('JOIN late original retired, paid take won', f.mode, flush=True)
+
+
+async def _competing_joins(f: Any) -> None:
+    """Two independent publishers, one conditional failure, no extra debit."""
+    from runtime.infrastructure.task_pause_controls import JournalCapacity
+    from runtime.orchestrator import launch_refusals
+    from runtime.orchestrator.task_pause import TaskInvocation, discover_root_pause_work
+
+    key, queue = f.parent, f.queue
+    store, moves = f.db._task_pause_store, f.org.orchestrator._team_moves
+    rival = f.loss == 'join-rival'
+    before = _watermark(f)
+
+    def charges():
+        with closing(_reader(f)) as peer:
+            return [json.loads(row[0]) for row in peer.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                "AND action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused' "
+                "ORDER BY id", (key,))]
+
+    def control():
+        with closing(_reader(f)) as peer:
+            return peer.execute('SELECT held,generation,release_pending_generation FROM task_pause_controls '
+                                'WHERE root_task_id=?', (key,)).fetchone()
+
+    prior = charges()
+    assert [r['count'] for r in prior] == ([1, 2] if rival else [1, 2, 3])
+    assert control() == (1, 1, None) and not f.puts and not f.inputs
+    assert store.control(key, held=False, expected_generation=1, actor='founder', sessions=f.org.sessions)
+    assert control() == (0, 2, 2) and await discover_root_pause_work(f.org, queue, key, 2)
+    assert control() == (0, 2, None) and list(queue._queue._queue) == [('scratch', key, None)]
+    assert f.puts == [key] and not f.takes and not f.child_wake.called
+    loop = asyncio.get_running_loop()
+    ready, release = asyncio.Event(), threading.Event()
+    third, finish = asyncio.Event(), threading.Event()
+    check = launch_refusals.check_allowance
+    settle = launch_refusals.settle_refusal
+    fail, tail = run_step._fail, run_step._fail_terminal_tail
+    price = store.price_uncommitted
+    seen, spent, prices, payments, results, tails = [], [], [], [], [], []
+
+    def hold(entered, gate):
+        assert not f.db._lock._is_owned() and not moves.gate._is_owned()
+        loop.call_soon_threadsafe(entered.set)
+        assert gate.wait(30)
+
+    def allowance(owner):
+        assert f.db._lock._is_owned() and f.conn.in_transaction and not owner.journal_entered
+        assert owner.task.id == key and owner.admission_generation == (key, 2)
+        assert len(owner.join_owner[2]) == len(prior)
+        seen.append(owner)
+        try:
+            check(owner)
+        except launch_refusals.AdmissionSpent as exc:
+            assert not rival and exc.payload == prior[-1]
+            spent.append(owner)
+            raise
+        assert rival
+
+    def denied(row, **kwargs):
+        entries = row['journal']['entries']
+        if entries:
+            entry, = entries
+            assert rival and entry['id'] == seen[-1].identity and charges() == prior
+            prices.append(entry['id'])
+            raise JournalCapacity
+        return price(row, **kwargs)
+
+    def debit(owner, error, **kwargs):
+        assert rival and not kwargs['prepared'] and not owner.reserve_entered
+        assert not f.conn.in_transaction and not _watermark(f)['journal']
+        payments.append(error)
+        if owner is seen[0]:
+            hold(ready, release)
+            assert len(charges()) == 3
+        won = settle(owner, error, **kwargs)
+        assert (owner is seen[1]) == won == error.retired
+        return won
+
+    def race(*args, **kwargs):
+        assert len(charges()) == 3
+        if rival:
+            hold(third, finish)
+        elif len(spent) == 1:
+            hold(ready, release)
+        answer = fail(*args, **kwargs)
+        results.append(answer)
+        return answer
+
+    def finished(*args, **kwargs):
+        assert not f.db._lock._is_owned()
+        tails.append(args[1])
+        return tail(*args, **kwargs)
+
+    with ExitStack() as cuts:
+        cuts.enter_context(patch.object(launch_refusals, 'check_allowance', allowance))
+        cuts.enter_context(patch.object(launch_refusals, 'settle_refusal', debit))
+        cuts.enter_context(patch.object(run_step, '_fail', race))
+        cuts.enter_context(patch.object(run_step, '_fail_terminal_tail', finished))
+        cuts.enter_context(patch.object(store, 'price_uncommitted', denied))
+        stage = cuts.enter_context(patch.object(TaskInvocation, '_price_admission', autospec=True,
+                                                side_effect=TaskInvocation._price_admission))
+        save = cuts.enter_context(patch.object(store, 'save_journal_uncommitted', wraps=store.save_journal_uncommitted))
+        reserve = cuts.enter_context(patch.object(moves, 'reserve_task_uncommitted', wraps=moves.reserve_task_uncommitted))
+        f.permits.release()
+        try:
+            await asyncio.wait_for(ready.wait(), 20)
+            assert f.takes == [key] and not queue._pending_counts and charges() == prior
+            first, = queue._native_work
+            assert first.item == ('scratch', key, None) and first in f.org._native_task_users
+            await f.startup.aclose()
+            assert f.puts == [key, key] and f.takes == [key] and not f.inputs
+            f.permits.release()
+            if rival:
+                await asyncio.wait_for(third.wait(), 20)
+                assert len(queue._native_work) == 2 and not tails and not results
+                release.set()
+                await _worker_returned(f)
+                f.retained_failure = first
+                error, = first.failures
+                assert error is payments[0] is first.run.exception() and isinstance(error, JournalCapacity)
+                assert not error.retired and error.capacity_owner is seen[0]
+                assert first in queue._native_work and first in f.org._native_task_users
+                assert not tails and not results
+            else:
+                await _worker_returned(f)
+                assert results == [True] and tails == [key] and queue._native_work == {first}
+        finally:
+            release.set()
+            finish.set()
+        await _worker_returned(f)
+        await asyncio.wait_for(queue._queue.join(), 5)
+        assert len(seen) == 2 and seen[0].identity != seen[1].identity
+        assert not reserve.called and not save.called and not moves._reservations and not store._promises
+        assert not store._live and not _watermark(f)['journal']
+        assert all(not o.launch_observed and not o.reserve_entered and not o.prepare_complete for o in seen)
+        assert tails == [key] and f.puts == f.takes and not queue._pending_counts
+        if rival:
+            assert results == [True] and prices == [o.identity for o in seen] and stage.call_count == 2
+            assert not spent and len(payments) == 2 and payments[1].retired
+            assert queue._native_work == {first} and charges()[-1]['invocation_id'] == seen[1].identity
+        else:
+            _idle(f)
+            assert results == [True, False] and spent == seen and not prices and not stage.called
+            assert all(not o.journal_entered for o in seen)
+    rows = charges()
+    assert len(rows) == 3 and rows[:len(prior)] == prior and rows[-1]['count'] == 3
+    assert all(r['first_cause'] == rows[0]['first_cause'] for r in rows)
+    assert len({r['logical_owner'] for r in rows}) == 1
+    failed = f.db.get_task(key)
+    assert failed.status == 'failed' and failed.completed_at and failed.active_fanout is failed.active_chain is None
+    assert failed.note.startswith('launch_refused: bounded_admission; attempts=3; first_stage=native_admission;')
+    assert not any(e['action'] == 'fanout_join' for e in f.db.get_audit_logs(key))
+    assert not f.entries and not f.inputs and not f.commits and not f.claims
+    after = _watermark(f)
+    assert all(before[k] == after[k] for k in before if k != 'tasks')
+    print('SPENT two real takes', f.mode, results, 'prices', len(prices), 'charges', len(rows), flush=True)
 
 
 async def _refusals(f, key):
@@ -3621,9 +4514,11 @@ async def _refusals(f, key):
     from runtime.orchestrator.orchestrator import WorkspaceNotInitialized
 
     manager = key == f.parent
-    untagged = f.scenario in (*UNTAGGED_REFUSALS, LATE_EVENT)
-    prepared = f.scenario.endswith('-prepared')
-    mixed = f.scenario.endswith('-mixed')
+    join = f.loss.startswith('join-')
+    untagged = join or f.scenario in (*UNTAGGED_REFUSALS, LATE_EVENT)
+    refusal = f.loss if join else f.scenario
+    prepared = refusal.endswith('-prepared') or refusal == 'join-unknown'
+    mixed = refusal.endswith('-mixed')
     limit = 1 if prepared else 2 if mixed else 3
     before = _watermark(f)
     attempts = []
@@ -3691,6 +4586,18 @@ async def _refusals(f, key):
         wrong = ('0' if revision[0] != '0' else '1') + revision[1:]
         assert not current(owner, **dict(kwargs, manager=(agent, wrong)))
         print('REFUSAL losers', f.scenario, gate, count, 'held stale changed cancelled callback roster', flush=True)
+        if join:
+            assert owner.event_owner is None and 'ordinary_return' not in owner.metadata
+            captured = owner.join_owner
+            assert captured and captured[0] == bytes.fromhex(revision)
+            if refusal == 'join-prepared' or refusal == 'join-sweep' and not count:
+                _join_comparisons(f, owner, gate, lambda: current(owner, **kwargs))
+            with patch.object(owner, 'join_owner', (captured[0], (), captured[2])):
+                assert not current(owner, **kwargs)
+            won = current(owner, **kwargs)
+            assert won and not _unread(f) and owner.join_owner is captured
+            print('PURPOSE no mail', f.mode, gate, count, flush=True)
+            return won
         prior = len(getattr(f, 'mail_reads', ()))
         if untagged:
             captured = len(f.event_reads)
@@ -3744,8 +4651,35 @@ async def _refusals(f, key):
     from runtime.orchestrator.task_pause import TaskInvocation
     manager_view = TaskInvocation._manager_view
 
+    paid, release_paid = asyncio.Event(), threading.Event()
+    readbacks = []
+    capacity_errors = []
+    execute = f.db.execute
+
+    def deny_readback(sql, parameters=()):
+        if (readbacks or parameters != (key, 'task_native_launch_boundary')
+                or not sql.startswith('SELECT payload FROM audit_log ') or not sql.endswith('LIMIT 1')):
+            return execute(sql, parameters)
+        assert f.db._lock._is_owned() and not f.conn.in_transaction
+        committed, = receipts()
+
+        def deny(action, table, column, schema, trigger):
+            if action == sqlite3.SQLITE_READ and table == 'audit_log' and column == 'payload':
+                readbacks.append(committed)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        f.conn.set_authorizer(deny)
+        try:
+            return execute(sql, parameters)
+        finally:
+            f.conn.set_authorizer(None)
+            assert execute(sql, parameters).fetchone()[0] == committed
+
     def account(owner, error, **kwargs):
         attempts.append(owner)
+        if join and not prepared:
+            capacity_errors.append(error)
         assert owner.task.id == key and not owner.admitted and not owner.launch_observed
         assert owner.prepare_complete == kwargs['prepared'] == prepared
         if f.scenario in LOST_EVENTS:
@@ -3757,11 +4691,16 @@ async def _refusals(f, key):
             assert not result and not error.retired and not receipts()
         elif not prepared and len(attempts) == 1:
             assert not result and not settle(owner, error, **kwargs)
+            if refusal == 'join-sweep' and error.retired:
+                assert not active and not f.db._lock._is_owned() and not orch._team_moves.gate._is_owned()
+                loop.call_soon_threadsafe(paid.set)
+                assert release_paid.wait(30)
         return result
 
     from runtime.orchestrator.task_pause import discover_root_pause_work
     historical = f.scenario == HISTORICAL
-    paused = historical or f.scenario in PAUSED_REFUSALS or f.scenario.endswith('-paused')
+    paused = historical or f.scenario in PAUSED_REFUSALS or refusal.endswith('-paused') or refusal in (
+        'join-double', 'join-unknown')
     fail = run_step._fail
     price = store.price_uncommitted
     prices = []
@@ -3779,7 +4718,7 @@ async def _refusals(f, key):
 
     def third(*args, **kwargs):
         assert not f.db._lock._is_owned() and args[1] == key
-        assert [json.loads(r)['count'] for r in receipts()] == [1, 2, 3]
+        assert [json.loads(r)['count'] for r in receipts()] == list(range(1, limit + 1))
         assert not active and control() == (0, 0, None)
         if f.scenario == 'control-cancel':
             prior = receipts()
@@ -3807,6 +4746,8 @@ async def _refusals(f, key):
         entries = row['journal']['entries']
         if entries and entries[-1]['task_id'] == key and entries[-1]['phase'] == 'prepared':
             prices.append(entries[-1]['id'])
+            if refusal == 'join-debt':
+                f.rolled_back = dict(entries[-1])
             raise JournalCapacity
         return price(row, **kwargs)
 
@@ -3867,6 +4808,7 @@ async def _refusals(f, key):
         finally:
             b_finished.set()
 
+    ranges = []
     for n in range(1, limit + 1):
         if mixed and n == limit:
             prepared = True
@@ -3879,13 +4821,34 @@ async def _refusals(f, key):
             assert _queued_return(f).repair == (n > 1)
         with ExitStack() as faults:
             rival = f.scenario == RIVAL and n == 3
+            if join:
+                from runtime.orchestrator import ordinary_return
+                omission = ordinary_return.check_omission
+
+                def observe(*args, **kwargs):
+                    try:
+                        return omission(*args, **kwargs)
+                    except Exception as exc:
+                        if kwargs.get('dependencies'):
+                            import traceback
+                            site = traceback.extract_tb(exc.__traceback__)[-3:]
+                            print('JOIN evidence veto', type(exc).__name__, getattr(exc, 'code', None),
+                                  [(s.name, s.lineno) for s in site], flush=True)
+                        raise
+
+                faults.enter_context(patch.object(ordinary_return, 'check_omission', observe))
+            if f.phase == 'intact' and (f.scenario in ('refused-child', 'manager-capacity')
+                                        or refusal == 'join-capacity'):
+                _observe_refusal_range(faults, f, key, ranges)
+            if refusal == 'join-readback':
+                faults.enter_context(patch.object(f.db, 'execute', deny_readback))
             faults.enter_context(patch.object(f.queue, '_submit', submitted))
             faults.enter_context(patch.object(launch_refusals, 'settle_refusal', competing if rival else account))
             if prepared:
                 faults.enter_context(patch.object(orch, '_readiness_marker', return_value=f.root / 'absent-marker'))
             else:
                 faults.enter_context(patch.object(store, 'price_uncommitted', price_only_admission))
-            if (paused or rival or f.scenario == 'control-cancel') and n == 3:
+            if (paused or rival or f.scenario == 'control-cancel') and n == limit:
                 faults.enter_context(patch.object(run_step, '_fail', third))
                 faults.enter_context(patch.object(run_step, '_fail_terminal_tail', tail))
             if rival:
@@ -3938,7 +4901,104 @@ async def _refusals(f, key):
                     assert _watermark(f) == before and not store._live and not orch._team_moves._reservations
                     print('REFUSAL before debit lost', f.scenario, 'no retirement credit', flush=True)
                     return
-                if untagged:
+                if join:
+                    before_entries = len(f.entries)
+                    f.permits.release()
+                    if refusal == 'join-sweep':
+                        # If the owner failed before readback, let its actual
+                        # failure reach the observer instead of timing out.
+                        returned = asyncio.create_task(_worker_returned(f))
+                        waiting = asyncio.create_task(paid.wait())
+                        try:
+                            done, _ = await asyncio.wait((returned, waiting), timeout=25,
+                                                         return_when=asyncio.FIRST_COMPLETED)
+                            assert done
+                            if waiting in done:
+                                work, = owned
+                                assert work in f.queue._native_work and work in f.org._native_task_users
+                                assert work.attachment is f.org and not work.run.done() and not work.task.done()
+                                assert not f.queue._pending_counts and not f.queue._queue.qsize()
+                                assert capacity_errors[0].retired and gates == ['debit', 'debit']
+                                prior = receipts()
+                                assert len(prior) == 1 and json.loads(prior[0])['invocation_id'] == attempts[0].identity
+                                initial = _attempts(f)
+                                available = f.queue.join_available
+                                charges = []
+
+                                def live(org, task, budget, *, reserved):
+                                    assert org is f.org and task == key and reserved
+                                    assert not f.queue._admission_lock._is_owned()
+                                    before_work = budget.traversed
+                                    answer = available(org, task, budget, reserved=reserved)
+                                    charges.append(budget.traversed - before_work)
+                                    assert not answer and len(f.queue._native_work) == len(org._native_task_users) == 1
+                                    # Validate the finite precheck with the same live registrations.
+                                    exhausted = _ReadBudget()
+                                    exhausted.traversed = exhausted.traversal_limit - 1
+                                    assert not available(org, task, exhausted, reserved=reserved)
+                                    assert exhausted.traversed == exhausted.traversal_limit - 1
+                                    return answer
+
+                                with patch.object(f.queue, 'join_available', live):
+                                    await sweep_sequential(f.org, f.queue, publish=True)
+                                assert charges == [2]
+                                assert _attempts(f) == initial and receipts() == prior and _watermark(f) == before
+                                assert work in f.queue._native_work and work in f.org._native_task_users
+                                print('REFUSAL live paid worker veto', f.mode, flush=True)
+                        finally:
+                            release_paid.set()
+                            waiting.cancel()
+                            await asyncio.gather(waiting, return_exceptions=True)
+                            await returned
+                    else:
+                        await _worker_returned(f)
+                    await asyncio.wait_for(f.queue._queue.join(), 5)
+                    work = owned[-1]
+                    assert work.item == ('scratch', key, None) and work.attachment is f.org
+                    assert len(f.entries) == before_entries and len(attempts) == n
+                    if work.failures:
+                        f.retained_failure = work
+                        error, = work.failures
+                        assert work in f.queue._native_work and work in f.org._native_task_users
+                        assert work.run.done() and work.run.exception() is error and work.task.done()
+                        if refusal == 'join-unknown':
+                            assert isinstance(error, WorkspaceNotInitialized) and control() == (1, 1, None)
+                            assert gates == ['debit', 'lost-held'] and not tails
+                            owner, = attempts
+                            entry, = _watermark(f)['journal']
+                            charge, = map(json.loads, receipts())
+                            assert charge['disposition'] == 'unclosed_preparation' and charge['count'] == 1
+                            assert entry['id'] == charge['invocation_id'] == owner.identity
+                            assert entry['session_id'] == charge['session_id'] == owner.session_id
+                            assert owner.prepare_complete and not owner.launch_observed and not store._live
+                            assert orch._team_moves._reservations[owner.identity].cleanup_failed
+                            assert store.control(key, held=False, expected_generation=1,
+                                                 actor='founder', sessions=f.org.sessions)
+                            await _unknown_join(f)
+                            assert not tails and [json.loads(item) for item in receipts()] == [charge]
+                            return
+                        if refusal == 'join-readback' and readbacks:
+                            assert isinstance(error, sqlite3.DatabaseError) and error.sqlite_errorcode == sqlite3.SQLITE_AUTH
+                            assert len(readbacks) == 1 and receipts() == readbacks and not capacity_errors[0].retired
+                            owner, = attempts
+                            row = json.loads(readbacks[0])
+                            assert (row['invocation_id'], row['attempt_id'], row['session_id'], row['count']) == (
+                                owner.identity, owner.refusal_attempt_id, owner.session_id, 1)
+                            assert work.retirement is None and work.preparation.result() is work.owner is None
+                            assert not store._live and not store._promises and not orch._team_moves._reservations
+                            assert not f.queue._pending_counts and f.puts == f.takes and not f.queue._queue.qsize()
+                            initial = _attempts(f)
+                            await sweep_sequential(f.org, f.queue, publish=True)
+                            await _join_resume(f, 0, acknowledged=False)
+                            assert receipts() == readbacks and not tails and _attempts(f) == initial
+                            assert before == _watermark(f) and not f.queue._queue.qsize()
+                            assert work in f.queue._native_work and work in f.org._native_task_users
+                            print('REFUSAL committed readback denied, retained worker veto', f.mode, flush=True)
+                            return
+                        assert isinstance(error, WorkspaceNotInitialized if prepared else JournalCapacity)
+                        raise AssertionError(('unaccounted no-mail refusal', f.mode, n, len(receipts()))) from error
+                    _idle(f)
+                elif untagged:
                     await _without_callback(f, key)
                     assert not f.queue._native_work
                 else:
@@ -4001,7 +5061,43 @@ async def _refusals(f, key):
         assert all(after[k] == before[k] for k in ('results', 'starts', 'bindings', 'deliveries', 'inbox', 'spent'))
         if n < limit:
             assert before == after
-            await _periodic(f)
+            if join:
+                assert not f.queue._queue.qsize() and not f.queue.untagged_pending('scratch', key)
+                if refusal in ('join-pending', 'join-taken') or refusal == 'join-rival' and n == 2:
+                    assert all(e.retired for e in capacity_errors) and control() == (0, 0, None)
+                    if refusal == 'join-rival':
+                        assert store.control(key, held=True, expected_generation=0, actor='founder', sessions=f.org.sessions)
+                        assert control() == (1, 1, None)
+                    await _drained(f)
+                    print('JOIN before boot, retired', n, control(), f.mode, flush=True)
+                    return
+                puts = len(f.puts)
+                if refusal == 'join-sweep' and f.scenario == 'recovered-then':
+                    await asyncio.to_thread(f.earlier_member)
+                if refusal in ('join-resume', 'join-debt', 'join-rehold') and n == 2:
+                    if refusal == 'join-resume':
+                        await _join_resume(f, 0, acknowledged=True)
+                    else:
+                        await _join_debt(f, control, refusal == 'join-rehold')
+                    assert not tails and gates == ['debit'] * 3
+                    assert f.puts[puts:] == [key] * (2 if refusal == 'join-rehold' else 1)
+                    assert f.queue.untagged_pending('scratch', key)
+                    assert list(f.queue._queue._queue) == [('scratch', key, None)]
+                    return
+                await sweep_sequential(f.org, f.queue, publish=True)
+                assert f.puts[puts:] == [key] and f.queue.untagged_pending('scratch', key)
+                assert list(f.queue._queue._queue) == [('scratch', key, None)]
+                if refusal == 'join-sweep':
+                    if f.scenario == 'recovered-then':
+                        assert f.recovery_locks == ['select', 'refused', 'sweep']
+                    assert paid.is_set() and receipts() == prior
+                    assert gates == ['debit', 'debit'] and not tails and n == 1
+                    print('REFUSAL paid join, sweep alone', f.mode, key, flush=True)
+                    return
+            else:
+                await _periodic(f)
+    if f.phase == 'intact' and (f.scenario in ('refused-child', 'manager-capacity') or refusal == 'join-capacity'):
+        _check_refusal_range(f, key, ranges)
     if f.scenario == 'control-cancel':
         assert gates == ['debit'] * 4 + ['lost-after'] and not tails
         assert f.db.get_task(key).status == 'cancelled' and len(receipts()) == 3 and not after['journal']
@@ -4017,6 +5113,11 @@ async def _refusals(f, key):
         assert control() == (1, 1, None) and _watermark(f) == before
         _idle(f)
         assert not f.queue._queue.qsize() and not orch._team_moves._reservations
+        if refusal == 'join-double':
+            assert all(e.retired for e in capacity_errors) and gates == ['debit'] * 4 + ['lost-held']
+            await _drained(f)
+            print('JOIN before boot, retired', limit, control(), f.mode, flush=True)
+            return
         assert store.control(f.parent, held=False, expected_generation=1, actor='founder', sessions=f.org.sessions)
         assert control() == (0, 2, 2)
         assert await discover_root_pause_work(f.org, f.queue, f.parent, 2)
@@ -4042,7 +5143,7 @@ async def _refusals(f, key):
             _saturated_image(f)
             return
         with ExitStack() as resumed:
-            if f.scenario == 'paused-capacity':
+            if f.scenario == 'paused-capacity' or refusal == 'join-denied-paused':
                 resumed.enter_context(patch.object(store, 'price_uncommitted', price_only_admission))
             pricing = resumed.enter_context(patch.object(store, 'price_uncommitted', wraps=store.price_uncommitted))
             reserve = resumed.enter_context(patch.object(orch._team_moves, 'reserve_task_uncommitted',
@@ -4142,6 +5243,9 @@ async def _refusals(f, key):
         expected = ['debit'] * (limit + int(limit > 1)) + ['lost-held'] * int(paused) + ['failure']
         assert gates == expected and tails == [key], (gates, expected, tails)
         assert (failed.current_session_id, failed.orchestration_step_count) == (f.previous, f.step)
+        if join:
+            assert failed.active_chain is None and failed.active_fanout is None
+            assert not any(e['action'] == 'fanout_join' for e in f.db.get_audit_logs(key))
         if f.scenario != JOIN_EVENT:
             await _periodic(f)
             assert after == _watermark(f) and f.puts == f.takes
@@ -4815,6 +5919,8 @@ async def _prefix(shell: dict, f: Any) -> None:
             return
         if f.scenario not in UNTAGGED_REFUSALS or f.scenario.startswith('control-'):
             await _advance(f, 'wait')
+            if f.loss == 'prior-unpaid':
+                await _prior_wait_charge(f)
         if f.scenario in UNTAGGED_REFUSALS:
             # The last visit has fully retired. No live sibling can release capacity.
             _idle(f)
@@ -4886,6 +5992,18 @@ async def _prefix(shell: dict, f: Any) -> None:
         with closing(_reader(f)) as reader:
             _applied_receipt(f, reader)
         print('SPENT acknowledged after committed spawn', f.receipt, f.spawn[1], flush=True)
+    if f.scenario == 'recovered-final':
+        # Keep the ordinary first leg out of the no-callback provider arm.
+        f.sibling = f.children.pop()
+        assert shell['s6queue'](f) == [f.sibling]
+        await _advance(f, 'sibling')
+        parent = f.db.get_task(f.parent)
+        chain = json.loads(parent.active_chain)
+        child = chain['current_child_id']
+        assert chain['step_index'] == 1 and child != f.sibling
+        assert f.db.get_task(child).assigned_agent == WORKER
+        assert f.db.get_task(f.sibling).status == 'completed'
+        f.children.append(child)
     if f.scenario in RECOVERED_FANOUT:
         assert not f.children
         f.members = json.loads(parent.active_fanout)['children_ids']
@@ -4902,7 +6020,7 @@ async def _prefix(shell: dict, f: Any) -> None:
     if f.scenario == 'manager-tail':
         assert f.entries[-2][2] == f.previous and f.entries[-1][:2] == ('child', child)
     else:
-        if f.scenario == 'recovered-last':
+        if f.scenario in ('recovered-last', 'recovered-final'):
             assert f.entries[-2][2] == f.previous and shell['s6queue'](f) == [child]
         else:
             queued = f.members if f.scenario == 'recovered-first' else [child]
@@ -5082,7 +6200,7 @@ async def _prefix(shell: dict, f: Any) -> None:
         assert f.step == 3 + extra + remote
         missing = int(f.scenario in ('executor-child', 'refused-child', RIVAL, *PAUSED_REFUSALS, *PRECLAIM, 'preclaim-callback'))
         assert len(f.entries) == (8 + 2 * extra + remote - missing + 2 * (f.scenario == 'nested')
-                                  + int(f.scenario in ('recovered-then', *RECOVERED_FANOUT)))
+                                  + int(f.scenario in ('recovered-then', 'recovered-final', *RECOVERED_FANOUT)))
         for _, _, sid, _ in f.entries:
             _settled(f, sid)
     if f.scale is not None:
@@ -6559,12 +7677,28 @@ async def _join_startup(f: Any, state: Any, lock: Any):
     handoff = run_step._handoff_recovery_parent
     started, stages = [], []
     delayed = f.scenario == 'recovered-child' and f.phase == 'boot'
+    order = f.validation_order
+    collision = f.phase == 'boot' and f.loss in JOIN_BOOT
+    ready_first = collision or order in ('ready-first', 'race')
+    if order == 'race':
+        f.join_race = threading.Barrier(2, timeout=20)
+    drain_error = RuntimeError('private drain failure')
+    failures = []
+    drained_before_validation = threading.Event()
     release = threading.Event()
     child, = f.children
     with closing(_reader(f)) as peer:
         sid, result_id = peer.execute("SELECT recovery_session_id,accepted_result_id FROM task_completion_recoveries "
                                       "WHERE task_id=? AND state='callback_consumed'", (child,)).fetchone()
     owner = (WORKER, sid, result_id, 'completed')
+    owned = ()
+    if order == 'jobs':
+        from runtime.models import JobRecord
+        owned = ('JOB-901', 'JOB-903')
+        for job in (*owned, 'JOB-902'):
+            f.db.insert_job(JobRecord(id=job, task_id=child, agent_name=WORKER, interpreter='bash',
+                created_at=datetime.now(timezone.utc).isoformat(), title='private', rationale='settlement',
+                script_text='true', status='running' if job in owned else 'completed'))
 
     def selected():
         rows = select()
@@ -6577,15 +7711,24 @@ async def _join_startup(f: Any, state: Any, lock: Any):
     def settled(**kwargs):
         assert kwargs['task_id'] == child
         assert tuple(kwargs[key] for key in ('agent', 'recovery_session_id', 'result_row_id', 'terminal_status')) == owner
+        if order == 'lost-settlement':
+            assert settle(**(kwargs | dict(result_row_id=-1))) is None
+            stages.append('lost')
+            return None
         jobs = settle(**kwargs)
-        assert jobs == ()
+        assert jobs == owned
+        if owned:
+            with closing(_reader(f)) as peer:
+                assert peer.execute('SELECT id,status,reason FROM jobs ORDER BY id').fetchall() == [
+                    ('JOB-901', 'failed', 'task_ended'), ('JOB-902', 'completed', None),
+                    ('JOB-903', 'failed', 'task_ended')]
         stages.append('settle')
         return jobs
 
     def cleanup(orch, task_id, **kwargs):
         if task_id != child:
             return kill(orch, task_id, **kwargs)
-        assert kwargs['recovery_owner'] == owner and kwargs['recovery_job_ids'] == ()
+        assert kwargs['recovery_owner'] == owner and kwargs['recovery_job_ids'] == owned
         assert isinstance(kwargs['after_recovery_cleanup'], run_step._RecoveredChildWake)
         current = threading.get_ident()
         start = threading.Thread.start
@@ -6602,43 +7745,104 @@ async def _join_startup(f: Any, state: Any, lock: Any):
         assert not f.db._lock._is_owned()
         result = await terminate(task_id, **kwargs)
         if task_id == child:
-            assert not result and kwargs['inflight_to_task'] == {}
+            assert not result and kwargs['inflight_to_task'] == {key: child for key in owned}
             stages.append('drain')
+            if order == 'failed-drain':
+                raise drain_error
         return result
 
     def delivered(db, **kwargs):
         assert not db._lock._is_owned()
+        if ready_first:
+            assert stages == ['select', 'settle', 'drain']
+            if order == 'ready-first' or collision:
+                drained_before_validation.set()
+                assert release.wait(30)
+                assert db._coding_startup_validation.reason is None
         if delayed:
             assert release.wait(30)
             assert f.puts == f.takes == [f.parent] and not f.inputs
             assert len(f.deliveries) == 1 and f.deliveries[0].repair
+        elif collision:
+            assert f.puts == [f.parent] and not f.inputs and not f.claims
+            assert f.takes == ([] if f.loss == 'join-pending' else [f.parent])
         else:
             assert not f.puts
         answer = handoff(db, **kwargs)
+        if f.loss == 'join-unknown' and f.phase == 'reopen':
+            assert not answer and not f.puts and not f.queue._pending_counts
+            print('JOIN original refused with unresolved preparation', f.mode, child, flush=True)
+        if collision:
+            assert answer
         stages.append('handoff')
         return answer
 
-    with patch.object(f.db, 'get_consumed_task_completion_recovery_owners', selected), \
+    registration = ExitStack()
+    if order == 'race':
+        validation = f.db._coding_startup_validation
+        register = validation.after_cleanup
+
+        def competing(*args):
+            assert not f.db._lock._is_owned()
+            drained_before_validation.set()
+            f.join_race.wait()
+            return register(*args)
+
+        registration = patch.object(validation, 'after_cleanup', competing)
+
+    def observe_error(args):
+        failures.append((args.thread, args.exc_value))
+
+    errors = patch.object(threading, 'excepthook', observe_error) if order == 'failed-drain' else ExitStack()
+    with errors, registration, patch.object(f.db, 'get_consumed_task_completion_recovery_owners', selected), \
             patch.object(f.db, 'settle_consumed_task_completion_recovery_jobs', settled), \
             patch.object(run_step, '_kill_jobs_for_terminating_task', cleanup), \
             patch.object(jobs_runner, 'terminate_jobs_for_task', drained), \
             patch.object(run_step, '_handoff_recovery_parent', delivered):
         try:
             await joined_thread(_initialize_runnable_startup, state, lock_proof=lock.proof)
+            if ready_first:
+                assert await joined_thread(drained_before_validation.wait, 10)
             yield
         finally:
             release.set()
             for thread in started:
                 await joined_thread(thread.join, 30)
                 assert not thread.is_alive()
-    assert len(started) == 1 and stages == ['select', 'settle', 'drain', 'handoff'], stages
-    if delayed:
+    if order == 'lost-settlement':
+        assert not started and stages == ['select', 'lost']
+    elif order == 'failed-drain':
+        assert len(started) == 1 and stages == ['select', 'settle', 'drain']
+        assert failures == [(started[0], drain_error)]
+    else:
+        assert len(started) == 1 and stages == ['select', 'settle', 'drain', 'handoff'], stages
+    if collision and f.scenario == 'recovered-then':
+        assert f.stale_members == [child] and f.recovery_locks == ['select', 'refused']
+        assert f.child_wake.call_count == 1 and f.join_reads and not f.join_effects
+        assert not f.advance_results and not f.clears and not f.inputs
+        assert f.puts == [f.parent]
+        pending = [('scratch', f.parent, None)] if f.loss == 'join-pending' else []
+        assert list(f.queue._queue._queue) == pending
+        print('JOIN earlier leg refused after clear on boot', f.mode, child, flush=True)
+    elif collision:
+        added = [] if f.loss == 'join-pending' else [f.parent]
+        assert f.puts == [f.parent, *added] and f.join_effects == added and not f.inputs
+        assert f.join_reads and f.child_wake.call_count == 1 and f.recovery_locks == ['select', 'put']
+        assert list(f.queue._queue._queue) == [('scratch', f.parent, None)]
+        if f.scenario == 'recovered-final':
+            assert not f.advance_results and not f.clears
+    elif delayed:
         assert not f.inputs and f.puts == [f.parent, f.parent]
         original = _queued_return(f)
         assert not original.repair and original.pending_key == f.deliveries[0].pending_key
+    elif f.validation_order and not ready_first:
+        from runtime.daemon.coding_startup_validation import PENDING
+        assert f.db._coding_startup_validation.reason == PENDING
+        assert not f.join_reads and not f.join_effects and not f.child_wake.called
+        assert f.recovery_start == _attempts(f) and f.baseline == _watermark(f)
     else:
         assert not f.inputs and len(f.puts) == int(f.phase == 'boot')
-    print('JOIN startup exact consumed owner, zero jobs joined', child, owner, stages, f.puts, flush=True)
+    print('JOIN startup exact consumed owner, jobs', owned, child, owner, stages, f.puts, flush=True)
 
 
 async def _boot_services(f: Any, state: Any, validation: Any) -> None:
@@ -6658,6 +7862,7 @@ async def _boot_services(f: Any, state: Any, validation: Any) -> None:
 async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int]) -> None:
     from runtime.daemon.coding_startup_validation import EXHAUSTED, PENDING, deadline_interrupt
     from runtime.daemon.queue import _AttachmentNotificationQueue
+    order = f.validation_order or f.scenario
     assert len(interrupted) == 1 and interrupted[0] > 0 and owner.reason == PENDING
     stat = f.db_path.stat()
     assert owner.identity == (stat.st_dev, stat.st_ino) and owner.path == f.db_path.resolve()
@@ -6673,7 +7878,7 @@ async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int
             errors.append('validation gate timeout')
             raise TimeoutError('validation gate timeout')
         try:
-            if f.scenario == 'exhaust':
+            if order == 'exhaust':
                 progress = _ReadBudget.progress
 
                 def expire(meter):
@@ -6692,6 +7897,34 @@ async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int
     def finished(org):
         finish(org)
         completed.append('finished')
+        if order in ('receipt', 'join'):
+            # A competing durable image arrives after drain, before release.
+            with closing(sqlite3.connect(f.db_path, timeout=0)) as peer, peer:
+                assert peer.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+                if order == 'receipt':
+                    sql = "UPDATE task_completion_recoveries SET provider_session_id='other' WHERE task_id=?"
+                    key = f.children[0]
+                else:
+                    field = 'active_chain' if f.scenario in RECOVERED_THEN else 'active_fanout'
+                    sql = f"UPDATE tasks SET {field}=' '||{field} WHERE id=? AND {field} IS NOT NULL"
+                    key = f.parent
+                assert peer.execute(sql, (key,)).rowcount == 1
+                f.replacement = peer.execute('SELECT active_chain,active_fanout,provider_session_id FROM tasks t '
+                    'JOIN task_completion_recoveries r ON t.id=? WHERE r.task_id=?',
+                    (f.parent, f.children[0])).fetchall()
+
+    take_joins = owner._release_joins
+
+    def release_joins(current):
+        assert not f.db._lock._is_owned()
+        if order == 'race':
+            f.join_race.wait()
+        if order == 'attachment':
+            with patch.object(state, 'orgs', {org_slug: object() for org_slug in state.orgs}):
+                take_joins(current)
+        else:
+            take_joins(current)
+        assert owner._joins is None
 
     def observed(*, queue):
         assert isinstance(queue, _AttachmentNotificationQueue)
@@ -6700,16 +7933,17 @@ async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int
         passes.append((owner.reason, f.queue.is_running(), f.puts[before:], queue))
 
     with patch.object(owner, 'validate', gated), patch.object(owner, 'finish', finished), \
+            patch.object(owner, '_release_joins', release_joins), \
             patch.object(f.org.orchestrator, '_rediscover_returned', observed):
         owner.start(state, f.org)
         try:
             await asyncio.wait_for(entered.wait(), 10)
-            if f.scenario != 'early':
+            if order != 'early':
                 await _boot_services(f, state, None)
                 assert f.queue.is_running() and owner.reason == PENDING
                 assert f.recovery_start == _attempts(f) and f.baseline == _watermark(f)
                 assert [(reason, puts) for reason, _, puts, _ in passes] == [(PENDING, [])]
-                if f.scenario == 'invalid':
+                if order == 'invalid':
                     # History is immutable. Append contradictory source evidence
                     # on the private DB after structure admission, before validate.
                     with f.db._lock, f.conn:
@@ -6722,15 +7956,58 @@ async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int
         finally:
             release.set()
             await asyncio.wait_for(asyncio.shield(owner.task), 65)
-        if f.scenario == 'early':
-            assert owner.reason is None and f.puts == [f.parent] and not f.queue.is_running()
+        if order == 'early':
+            assert owner.reason is None and not f.queue.is_running()
+            if not f.validation_order:
+                assert f.puts == [f.parent]
             await _boot_services(f, state, None)
     assert all(not queue.has_unretired_puts() for _, _, _, queue in passes)
     observed = [(reason, running, puts) for reason, running, puts, _ in passes]
-    print('VALIDATION', f.scenario, owner.reason, completed, errors, observed, flush=True)
+    print('VALIDATION', f.mode, owner.reason, completed, errors, observed, flush=True)
     current = f.db_path.stat()
     assert owner.identity == (current.st_dev, current.st_ino)
-    if f.scenario in ('early', 'late'):
+    with closing(_reader(f)) as peer:
+        audit = [json.loads(row[0]) for row in peer.execute(
+            "SELECT payload FROM audit_log WHERE action='workflow_startup_validation' ORDER BY id")]
+    assert [(e['outcome'], e['reason']) for e in audit] == [
+        ('degraded', PENDING), ('unavailable' if owner.reason else 'validated', owner.reason)]
+    if f.validation_order and order in VALIDATION_LOSERS:
+        assert f.baseline == _watermark(f) and f.recovery_start == _attempts(f)
+        assert not f.child_wake.called and not f.join_effects and not f.join_reads
+        if f.scenario in RECOVERED_THEN:
+            assert not f.advance_results and not f.clears
+        if order not in ('invalid', 'exhaust'):
+            assert owner.reason is None and completed == ['validated', 'finished'] and not errors
+            if order in ('receipt', 'join'):
+                with closing(_reader(f)) as peer:
+                    assert f.replacement == peer.execute(
+                        'SELECT active_chain,active_fanout,provider_session_id FROM tasks t '
+                        'JOIN task_completion_recoveries r ON t.id=? WHERE r.task_id=?',
+                        (f.parent, f.children[0])).fetchall()
+            _idle(f)
+            print('JOIN validated, displaced or undrained owner vetoed', f.mode, flush=True)
+            return
+    if f.loss in JOIN_BOOT:
+        assert not errors and completed == ['validated', 'finished'] and owner.reason is None
+        expected = [] if f.loss in ('join-double', 'join-rival') else [f.parent]
+        assert observed == [(PENDING, False, []), (None, True, expected)]
+        assert f.puts == expected and not f.inputs and not f.takes and not f.claims and not f.commits
+        assert not f.child_wake.called and not f.join_reads and not f.join_effects
+        print('JOIN paid validation first', f.mode, observed, flush=True)
+    elif f.validation_order and order not in VALIDATION_LOSERS:
+        assert not errors and completed == ['validated', 'finished'] and owner.reason is None
+        assert len(passes) == 2 and not any(puts for _, _, puts in observed)
+        assert not f.inputs and not f.takes and not f.claims and not f.commits
+        if order in ('ready-first', 'race'):
+            if order == 'ready-first':
+                assert not f.puts
+            await f.startup.aclose()
+        assert len(f.puts) == 1 and f.join_effects == f.puts, ('lost deferred join', f.mode, f.puts)
+        assert f.queue._queue.qsize() == 1 and f.join_reads and f.child_wake.call_count == 1
+        assert len({revision for revision, _ in f.join_reads}) == 1
+        assert any(f.children[0] in keys for _, keys in f.join_reads)
+        print('JOIN validation audit, one original effect', f.mode, f.join_effects, flush=True)
+    elif f.scenario in ('early', 'late'):
         assert not errors and completed == ['validated', 'finished'] and owner.reason is None
         expected = ([(None, False, [f.parent]), (None, False, [])] if f.scenario == 'early'
                     else [(PENDING, False, []), (None, True, [f.parent])])
@@ -6738,7 +8015,7 @@ async def _validation_boot(f: Any, state: Any, owner: Any, interrupted: list[int
     else:
         assert not completed and len(errors) == 1 and not f.puts and not f.inputs
         assert f.recovery_start == _attempts(f) and f.baseline == _watermark(f)
-        if f.scenario == 'invalid':
+        if order == 'invalid':
             assert errors == ['initiator_source_outer_conflict'], errors
             assert owner.reason == 'coding_startup_validation_invalid' and f.org._startup_publication_held
             assert f.org.slug in state.broken_orgs and f.org.slug not in state.orgs
@@ -7501,6 +8778,21 @@ async def _held_event_boot(f: Any) -> None:
 
 
 async def _finish(f: Any) -> None:
+    if f.loss in ('unpaid', 'prior-unpaid'):
+        await _unpaid_join(f)
+        return
+    if f.loss in JOIN_BOOT and f.phase == 'boot':
+        if f.loss in ('join-double', 'join-rival'):
+            await _competing_joins(f)
+            return
+        if f.loss == 'join-pending':
+            await f.startup.aclose()
+    elif f.loss.startswith('join-'):
+        assert f.scenario in ('recovered-then', 'recovered-final', 'recovered-last')
+        assert f.phase == 'intact' and f.step == 3 and not _unread(f)
+        await _refusals(f, f.parent)
+        if f.loss not in JOIN_RELEASE or f.loss in JOIN_BOOT:
+            return
     if f.scenario in HELD_EVENTS and f.phase == 'boot':
         await _held_event_boot(f)
         return
@@ -7555,6 +8847,25 @@ async def _finish(f: Any) -> None:
         await _collision(f)
     elif f.phase == 'intact' and f.scenario in ('ordered8', 'eligibility', 'prepared', 'writer'):
         await _capture_order(f)
+    elif f.loss == 'join-taken':
+        await _taken_join(f)
+    elif f.loss == 'join-sweep':
+        from runtime.orchestrator import task_pause
+        eligible = task_pause.eligible
+        observed = []
+
+        def deciding(orch: Any, task: Any, **kwargs: Any) -> bool:
+            owner = kwargs.get('invocation')
+            if owner and owner.join_owner and task.id == f.parent and kwargs.get('manager'):
+                gate = 'claim' if owner.commit_entered else 'pre-stage'
+                assert f.conn.in_transaction and owner.prepare_complete == owner.commit_entered
+                _join_comparisons(f, owner, gate, lambda: eligible(orch, task, **kwargs))
+                observed.append(gate)
+            return eligible(orch, task, **kwargs)
+
+        with patch.object(task_pause, 'eligible', deciding):
+            await _advance(f, f.ending)
+        assert observed == ['pre-stage', 'claim']
     else:
         await _advance(f, f.ending)
     if f.scenario == 'recovered-child' and f.phase == 'boot':
@@ -7578,6 +8889,17 @@ async def _finish(f: Any) -> None:
     assert parent.orchestration_step_count == f.step + 1
     assert f.entries[-1][1] == f.parent and f.entries[-1][2] != f.previous
     events = f.db.get_audit_logs(f.parent)
+    if f.loss in JOIN_RELEASE:
+        with closing(_reader(f)) as peer:
+            history = [json.loads(raw) for raw, in peer.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                       "AND action='task_native_launch_boundary' ORDER BY id DESC LIMIT 2", (f.parent,))]
+        reset, last = history
+        assert set(reset) == {'kind', 'logical_owner', 'attempt_id', 'invocation_id', 'session_id', 'count'}
+        assert reset['kind'] == 'started' and reset['count'] == 0 and reset['session_id'] == parent.current_session_id
+        assert reset['logical_owner'] == last['logical_owner'] and last['kind'] == 'refused'
+        assert last['count'] == (1 if f.loss in ('join-sweep', 'join-pending', 'join-taken') else 2)
+        assert all(reset[k] != last[k] for k in ('attempt_id', 'invocation_id', 'session_id'))
+        print('JOIN fresh start resets prior streak', f.mode, last['count'], flush=True)
     starts = [row['payload'] for row in events if row['action'] == 'session_start']
     assert len(starts) == sum(row['action'] == 'session_end' for row in events) == f.step + 1
     assert all(row['invocation_purpose'] == 'manager_decision' for row in starts)
@@ -7601,7 +8923,7 @@ async def _finish(f: Any) -> None:
         assert counts == (1, 4, 11, 1), counts
     elif f.scenario == 'later':
         assert f.step == 5 and len(set(f.children)) == 2 and counts == (1, 4, 12, 1), counts
-    elif f.scenario in ('recovered-then', *RECOVERED_FANOUT):
+    elif f.scenario in ('recovered-then', 'recovered-final', *RECOVERED_FANOUT):
         assert counts == (1, 4, 10, 1), counts
     elif f.scenario == 'nested':
         assert counts == (1, 4, 11, 1), counts
@@ -7670,7 +8992,7 @@ async def _finish(f: Any) -> None:
             _settled(f, sid)
     watermark = _watermark(f)
     extra = int(f.phase == 'collision' and f.scenario.startswith('next-') or f.scenario in ('retry-child', 'later'))
-    if f.scenario in ('recovered-then', *RECOVERED_FANOUT):
+    if f.scenario in ('recovered-then', 'recovered-final', *RECOVERED_FANOUT):
         extra += 1
     if f.scenario == 'nested':
         extra += 2
@@ -7709,7 +9031,10 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
     scenario = fields[3] if len(fields) == 4 else ''
     scale = int(scenario.split('-')[1]) if scenario.startswith(('scale-', 'time-')) else None
     assert scale in (None, 0, 4, 12, 61)
-    deferred = phase == 'boot' and scenario in ('early', 'late', 'invalid', 'exhaust')
+    validation_order = loss.removeprefix('validate-') if phase == 'boot' and loss.startswith('validate-') else ''
+    if phase == 'boot' and loss in JOIN_BOOT:
+        validation_order = loss
+    deferred = phase == 'boot' and (bool(validation_order) or scenario in ('early', 'late', 'invalid', 'exhaust'))
     if mode in RECOVERY_CASES or mode == 'linked':
         phase = 'ordinary'
     shell['usage_failures'] = []
@@ -7806,13 +9131,14 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                                  'reopen': ['load']}[phase], names
                 print('NAMING', mode, names, 'v2 exact owners and claims', flush=True)
             org = state.orgs['scratch']
-            f = SimpleNamespace(org=org, root=org.root, db=org.db, conn=org.db._conn, queue=queue,
+            f = SimpleNamespace(state=state, org=org, root=org.root, db=org.db, conn=org.db._conn, queue=queue,
                 db_path=shell['OrgPaths'](org.root).db_path, coordinator=state.profile_coordinator,
                 auth={'x-happyranch-surface': 'cli', 'authorization': 'Bearer synthetic-setup-founder'},
                 primary=shell['CODING'], catalog=shell['dr_catalog'](), phase=phase,
                 mode=mode, provider_id='10000000-0000-4000-8000-000000000002',
                 entries=[], snapshots=[], children=[], actions=[ending], loss=loss, ending=ending,
-                scenario=scenario, scale=scale, background=0, cut=cut, cuts=[], observations=[])
+                scenario=scenario, validation_order=validation_order, scale=scale, background=0, cut=cut, cuts=[],
+                observations=[])
             checkpoint = home / 'return.json'
             f.peer = scenario.startswith('peer-') or scenario.startswith('dense-') and scenario.count('-') == 2
             f.veto = f.peer and scenario.endswith(('-select', '-stop'))
@@ -7870,9 +9196,9 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
                 ensure_workers_started(state)
                 assert queue.is_running() and org.orchestrator._queue is queue
-            elif phase in ('boot', 'reopen') and scenario in ('recovered-child', *RECOVERED_JOINS):
+            elif phase in ('boot', 'reopen') and scenario in ('recovered-child', 'legacy-resume', *RECOVERED_JOINS):
                 await startup_cleanup.enter_async_context(_join_startup(f, state, lock))
-                if scenario == 'recovered-child' and phase == 'boot':
+                if scenario == 'recovered-child' and phase == 'boot' or validation_order in ('ready-first', 'race', *JOIN_BOOT):
                     f.startup = startup_cleanup
                 else:
                     await startup_cleanup.aclose()
@@ -7886,7 +9212,7 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 assert not f.commits and not queue._queue.qsize() and _watermark(f) == f.baseline
             elif deferred:
                 await _validation_boot(f, state, validation, interrupted)
-                if scenario in ('invalid', 'exhaust'):
+                if validation_order in VALIDATION_LOSERS or scenario in ('invalid', 'exhaust'):
                     return
             else:
                 if validation is not None:
@@ -7899,10 +9225,13 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 assert not f.inputs and not f.puts and not f.takes
                 assert f.baseline == _watermark(f)
                 _idle(f)
-                if scenario in UNTAGGED_REFUSALS and scenario.endswith(('-prepared', '-mixed')):
+                if (scenario in UNTAGGED_REFUSALS and scenario.endswith(('-prepared', '-mixed'))
+                        or loss in ('join-prepared', 'join-mixed')):
                     entry, = f.baseline['journal']
                     assert entry['task_id'] == f.parent and entry['phase'] == 'unknown'
                     assert f.db.get_task(f.parent).status == 'failed'
+                if loss == 'join-unknown':
+                    await _unknown_join(f)
                 if scenario == 'preclaim-unknown':
                     original, = f.baseline['journal']
                     assert original['phase'] == 'unknown' and original['context']['producer_settled']
@@ -7997,12 +9326,16 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                         _idle(f)
                         print('PRECLAIM retained original UNKNOWN, periodic veto', flush=True)
                     elif phase != 'lose':
-                        if phase == 'boot' and scenario in RECOVERED_JOINS:
+                        if phase == 'boot' and scenario in RECOVERED_JOINS and loss not in JOIN_BOOT:
                             if scenario in RECOVERED_THEN:
                                 await _recovered_then(shell, f, f.children[0])
                             else:
                                 _joined_siblings(f)
-                        await _finish(f)
+                        try:
+                            await _finish(f)
+                        finally:
+                            if f.loss.startswith('join-'):
+                                retained = getattr(f, 'retained_failure', None)
                         if scenario == HISTORICAL:
                             assert _saturated_image(f) == f.old_image
                         if f.peer:
@@ -8017,7 +9350,7 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                         _persistent_volume(reader, f, 'loss' if phase == 'lose' else 'retired')
                 if scenario == HISTORICAL and phase == 'lose':
                     old_record.write_text(json.dumps(_saturated_image(f)))
-                if scenario == 'unread-barrier':
+                if scenario == 'unread-barrier' or loss == 'join-readback':
                     retained = f.retained_failure
                     assert all(handle.poll() is not None for handle in f.handles.values())
                     return

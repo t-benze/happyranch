@@ -128,7 +128,8 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                      expected_result: tuple[str, str, int] | None = None,
                      ordinary_wake: bool = False, preview: bool = False,
                      ordinary_return: bool = False, admission: bool = False, repair: bool = False,
-                     invocation: Any = None, child_id: str | None = None, refusal_check: bool = False
+                     invocation: Any = None, child_id: str | None = None, refusal_check: bool = False,
+                     unlinked_receipt: bool = False
                      ) -> tuple[dict | None, dict | None]:
     """An ordinary purpose must be selected before entering an owned read."""
     from runtime.workflows.sequential_initiator import observe_dependencies
@@ -139,7 +140,7 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                                  preview=preview, ordinary_return=ordinary_return,
                                  capture_event=admission and invocation is not None
                                  and 'ordinary_return' not in invocation.metadata
-                                 and not invocation.commit_entered)
+                                 and (not invocation.commit_entered or invocation.event_owner is not None))
     if value is None:
         return None, None
     budget = _ReadBudget()
@@ -155,10 +156,21 @@ def _observe_in_view(conn: Any, db: Any, task_id: str, *,
                 and not value['ordinary_join_outstanding']
                 and task['task_type'] == 'task' and task['status'] == 'in_progress'
                 and task['block_kind'] == 'delegated' and task['cancelled_at'] is None
-                and task['active_chain'] is None and task['active_fanout'] is None):
-            from runtime.orchestrator.ordinary_return import check_omission
-            task['dispatch'] = check_omission(db, task, budget, conn=conn, repair=repair,
-                                              invocation=invocation, refusal_check=refusal_check)
+                and task['active_chain'] is None):
+            from runtime.orchestrator.ordinary_return import Join, check_omission
+            # A matched clear still owns its original mismatch or rollback
+            # wake. A later receipt selected without that chain must prove
+            # the current obligation just like a discovery read.
+            untagged = invocation and invocation.owner == 'ordinary' and not invocation.metadata
+            join = not active and (unlinked_receipt or child_id is None and (
+                repair and invocation is None or untagged))
+            if task['active_fanout'] is None or join:
+                identity = check_omission(db, task, budget, conn=conn, repair=repair,
+                    invocation=invocation, refusal_check=refusal_check, dependencies=value if join else None)
+                if isinstance(identity, Join):
+                    task['join'] = identity
+                else:
+                    task['dispatch'] = identity
     return value, task
 
 
@@ -181,7 +193,7 @@ def _observed_disposition(db: Any, value: dict | None, task: dict | None, *,
                     available = (agent is not None and agent.name == task['assigned_agent']
                         and agent.role == 'manager' and agent.team == task['team']
                         and continuation.org.teams.executable_manager_for_team(task['team']) == task['assigned_agent'])
-                    if available and (task.get('dispatch') or 'event_owner' in value):
+                    if available and (task.get('dispatch') or task.get('join') or 'event_owner' in value):
                         task['roster'] = bytes.fromhex(current[1])
                 except (OSError, ValueError, TypeError, KeyError):
                     available = False
@@ -207,10 +219,11 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
     """Read both joins once. Only an eligible event may cross a live join."""
     from runtime.orchestrator.ordinary_return import Delivery
     expected = invocation.metadata.get('ordinary_return') if invocation else None
-    if (refusal_check or invocation and 'ordinary_return' in invocation.metadata) and not isinstance(expected, Delivery):
+    joining = invocation and invocation.join_owner is not None
+    if (refusal_check and not joining or invocation and 'ordinary_return' in invocation.metadata) and not isinstance(expected, Delivery):
         return False, None
     db = orch._db
-    ordinary_wake = compare_event or not db._lock._is_owned()
+    ordinary_wake = (compare_event and not invocation.commit_entered) or not db._lock._is_owned()
     try:
         with _source_roster(db, task.id) as owned, db.coherent_read_view() as conn:
             value, source = _observe_in_view(conn, db, task.id, ordinary_wake=ordinary_wake,
@@ -223,8 +236,8 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                 if expected is not None:
                     invocation.return_reason = 'roster'
                 return False, None
-            if compare_event or value and 'event_owner' in value:
-                if (not value or 'event_owner' not in value or not source.get('roster')
+            if joining or compare_event or value and ('event_owner' in value or source.get('join')):
+                if (not value or not source.get('roster')
                         or source['assigned_agent'] != task.assigned_agent or source['team'] != task.team
                         or source['revision_count'] != task.revision_count
                         or source['current_session_id'] != task.current_session_id
@@ -233,12 +246,35 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                         or source['status'] != 'in_progress' or source['block_kind'] != 'delegated'
                         or source['cancelled_at'] is not None or source['completed_at'] is not None):
                     return False, None
-                evidence = (orch._workflow_continuation, source['roster'], value['event_owner'])
-                if compare_event:
-                    if invocation.event_owner != evidence:
+                join = source.get('join')
+                if joining or join is not None:
+                    if join is None or compare_event or invocation.event_owner is not None:
                         return False, None
+                    evidence = (source['roster'], join.identity, join.payments)
+                    if joining:
+                        roster, identity, paid = invocation.join_owner
+                        if (roster, identity) != evidence[:2]:
+                            return False, None
+                        if paid != join.payments:
+                            # Only this take's own new debit may separate
+                            # selection from duplicate settlement or failure.
+                            if (not refusal_check or join.payments[:-1] != paid or not join.payments
+                                    or join.payments[-1][1:4] != (invocation.session_id,
+                                        invocation.refusal_attempt_id, invocation.identity)):
+                                return False, None
+                    elif invocation.commit_entered or refusal_check:
+                        return False, None
+                    else:
+                        invocation.join_owner = evidence
                 else:
-                    invocation.event_owner = evidence
+                    if 'event_owner' not in value:
+                        return False, None
+                    evidence = (orch._workflow_continuation, source['roster'], value['event_owner'])
+                    if compare_event:
+                        if invocation.event_owner != evidence:
+                            return False, None
+                    else:
+                        invocation.event_owner = evidence
             ids = value['ordinary_task_ids'] if value is not None else db.get_children(task.id)
             children = [db.get_task(task_id) for task_id in ids]
         if value is None:
@@ -252,7 +288,7 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                  and task.status == 'in_progress' and task.block_kind == 'delegated'
                  and task.cancelled_at is None)
         return bool(event), children
-    except (ValueError, TypeError, KeyError, OverflowError, RecursionError, PauseControlError, sqlite3.Error) as exc:
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, PauseControlError, sqlite3.Error) as exc:
         if expected is not None:
             from runtime.orchestrator.ordinary_return import refusal
             invocation.return_reason = refusal(exc)
@@ -285,6 +321,8 @@ class WorkflowContinuation:
     def __init__(self, org: Any) -> None:
         self.org = org
         self.db = org.db
+        stamp = self.db.db_path.stat()
+        self._file_identity = stamp.st_dev, stamp.st_ino
         # Private process-local evidence. Never record identities, exceptions,
         # SQL or payloads. A contention storm cannot grow this buffer.
         self._return_trace = deque(maxlen=128)
@@ -916,7 +954,7 @@ class WorkflowContinuation:
         return bool(self.wake(source_id, queue=queue, settlement=settlement))
 
     def ordinary_delivery(self, task_id: str, *, child_id: str | None = None,
-                          manager: Any = None) -> tuple[bool, Any]:
+                          manager: Any = None, unlinked_receipt: bool = False) -> tuple[bool, Any]:
         """Bind a delivery after the fence and drain, outside the queue mutex."""
         from runtime.orchestrator.ordinary_return import Delivery, refusal
         started = time.monotonic_ns()
@@ -928,7 +966,8 @@ class WorkflowContinuation:
                 _require(owned or (not ordinary_wake and child_id is not None and manager is not None),
                          'ordinary_manager_busy')
                 state, task = _observe_in_view(conn, self.db, task_id, ordinary_wake=ordinary_wake,
-                    ordinary_return=True, admission=True, repair=child_id is None, child_id=child_id)
+                    ordinary_return=True, admission=True, repair=child_id is None, child_id=child_id,
+                    unlinked_receipt=unlinked_receipt)
                 _require(state is not None, 'ordinary_owner_missing')
                 _observed_disposition(self.db, state, task, roster_owned=owned, manager=manager)
             _require(state['disposition'] == 'pending', 'ordinary_manager_busy')
@@ -937,6 +976,15 @@ class WorkflowContinuation:
                      and task['completed_at'] is None, 'ordinary_stale_source')
             if state['pending']:
                 return True, None
+            if unlinked_receipt and not task.get('dispatch'):
+                # No retained membership at selection. Neither an earlier
+                # leg nor a NULL chain can supply the first generic wake.
+                join = task.get('join')
+                _require(join and join.payments and join.last_child == child_id,
+                         'ordinary_stale_child')
+                return False, None
+            if task.get('join') is not None:
+                return False, (task['roster'], task['join'])
             identity = task.get('dispatch')
             if not identity:
                 self._return_trace.append((started, 'select', 'outstanding', time.monotonic_ns() - started, False))
@@ -948,6 +996,52 @@ class WorkflowContinuation:
         delivery = Delivery(self, identity, task['roster'], child_id is None, started)
         delivery.observe('select', 'repair' if delivery.repair else 'original')
         return False, delivery
+
+    def _paid_join(self, selected: Any, task_id: str, expected: tuple, *, resume: bool) -> bool:
+        """Recheck the same paid obligation through actual put or coalescence."""
+        from runtime.orchestrator.run_step import _enqueue_task_generation_aware
+
+        org, db = self.org, self.db
+        queue = selected.join_queue()
+        if (queue is not org.orchestrator._queue or db._lock._is_owned()
+                or self is not org.orchestrator._workflow_continuation):
+            return False
+
+        def deliver(reserved: bool) -> bool:
+            # The loop owns dequeue, submission and retirement continuously
+            # through this synchronous section. Never wait on a DB writer.
+            with _source_roster(db) as held:
+                if not held or not db._lock.acquire(blocking=False):
+                    return False
+                try:
+                    with db.coherent_read_view() as conn:
+                        state, task = _observe_in_view(conn, db, task_id, ordinary_wake=True,
+                            ordinary_return=True, admission=True, repair=True)
+                        _observed_disposition(db, state, task, roster_owned=True)
+                        if (not task or state['disposition'] != 'pending'
+                                or (task.get('roster'), task.get('join')) != expected):
+                            return False
+                        budget = task['join'].budget
+                        if not queue.join_available(org, task_id, budget, reserved=reserved):
+                            return False
+                        if reserved:
+                            _enqueue_task_generation_aware(org.orchestrator, task_id, queue=queue)
+                        return queue.untagged_pending(org.slug, task_id)
+                finally:
+                    db._lock.release()
+
+        attempted = False
+        delivered = False
+
+        def publish() -> None:
+            nonlocal attempted, delivered
+            attempted = True
+            delivered = queue.on_publication_loop(lambda: deliver(True))
+
+        put = selected.enqueue_if_absent(org.slug, task_id, publisher=publish)
+        if attempted:
+            return delivered and (resume or put)
+        return resume and queue.on_publication_loop(lambda: deliver(False))
 
     def prepare_wake(self, task_id: str, *, settlement: bool = False) -> bool:
         """Drain cancellation effects outside any recovered-child receipt lock."""
@@ -1002,7 +1096,9 @@ class WorkflowContinuation:
             from runtime.orchestrator.run_step import _enqueue_task_generation_aware
             try:
                 event, delivery = self.ordinary_delivery(task_id)
-            except (KeyError, TypeError, ValueError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
+                if isinstance(delivery, tuple):
+                    return selected is not None and self._paid_join(selected, task_id, delivery, resume=resume)
+            except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
                 return False
             if not event:
                 if delivery is None:

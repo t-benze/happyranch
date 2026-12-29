@@ -1173,6 +1173,14 @@ Actual delivery or an already-pending coalesced item acknowledges that owner's
 publication. Queue refusal, including a stopping queue, retains Resume release
 intent; no-longer-ready initiators need no publication.
 
+For an untagged wake after a native join, distinguish pending mail,
+a drained control and a completed chain or fanout. Capture the current
+purpose at take. A completed join has to match again before preparation,
+at claim and at each refusal writer. Check the same manager revision,
+session, decision, ordered members and authenticated reports under
+roster-before-DB ownership. The shared refusal fingerprint survives
+Pause and does not identify which purpose is due.
+
 For a plain ordinary return on that source, queue metadata binds the org
 attachment, manager revision, step, session, result, committed child and
 Pause and authority generations. A worker checks the current dispatch
@@ -1207,6 +1215,11 @@ native writer, historical saturated counts require a complete 1, 2, 3
 prefix with only distinct count-three refusals thereafter. The latest
 three records alone cannot establish the child's history. Charge the
 identity set and receipt tuples for the full history before allocation.
+The admission and refusal writers instead seek this task in
+`idx_audit_log_task_id` and return up to three matching payloads in
+descending audit ID order. Post-commit capacity readback returns at most
+one. Nonmatching actions on the task count toward rows examined and
+consume no place in the result.
 
 If Codex recovery selection refuses before claim, the original session
 can own the failure. Require one ordered worker start, matching native

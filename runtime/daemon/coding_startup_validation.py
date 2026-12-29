@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from runtime.infrastructure.async_work import joined_thread
 from runtime.workflows._read_exhaustion import ReadExhaustion, exhausted
@@ -49,6 +49,47 @@ class CodingStartupValidation:
     reason: str | None = PENDING
     seconds: float | None = None
     task: asyncio.Task | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _joins: dict[tuple, Callable[[], bool]] | None = field(default_factory=dict, init=False, repr=False)
+    _state: Any = field(default=None, init=False, repr=False)
+
+    def after_cleanup(self, key: tuple, org: Any, apply: Callable[[], bool]) -> bool:
+        """Pair this drained receipt with validation and wiring, in either order."""
+        from runtime.daemon.org_state import _OrgBusyError
+
+        def resume() -> bool:
+            state = self._state
+            if state is None or self.reason is not None:
+                return False
+            try:
+                with state.capture_orgs((self.slug,), original=org):
+                    self._identity()
+                    if (state.queue is not org.orchestrator._queue or org._runner_admission_closed
+                            or org._startup_publication_held or org.db._coding_startup_validation is not self):
+                        return False
+                    return apply()
+            except _OrgBusyError:
+                return False
+
+        with self._lock:
+            if self._joins is not None:
+                self._joins.setdefault(key, resume)
+                return False
+        return resume()
+
+    def _release_joins(self, state: Any) -> None:
+        # Take the drained set once. A cleanup arriving later is responsible
+        # for its own synchronous handoff. No DB, roster or loop work under lock.
+        with self._lock:
+            self._state = state
+            pending, self._joins = self._joins, None
+        if state is not None and pending:
+            for resume in pending.values():
+                try:
+                    resume()
+                except Exception as exc:
+                    LOG.error('coding_startup_validation org=%s join_unavailable=%s',
+                              self.slug, type(exc).__name__)
 
     @classmethod
     def defer(cls, db: Any, slug: str) -> CodingStartupValidation:
@@ -175,11 +216,15 @@ class CodingStartupValidation:
                 # Validation can finish before initial thread wiring. Resume
                 # its original publisher with the same queues and native owner.
                 org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
+                state.queue.bind_loop(loop)
+                await joined_thread(self._release_joins, state)
                 queue = _AttachmentNotificationQueue(state.queue, loop, org.thread_queue)
                 try:
                     await joined_thread(org.orchestrator._rediscover_returned, queue=queue)
                 finally:
                     await queue.join_puts()
+            else:
+                self._release_joins(None)
 
     def start(self, state: Any, org: Any) -> None:
         if self.task is None:

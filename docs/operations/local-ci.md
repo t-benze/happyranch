@@ -977,6 +977,47 @@ unread second page takes priority even with a consumption receipt. The
 retained-error case checks refused drain and close inside the disposable
 child and verifies external resource release after exit.
 
+Exercise both cleanup and validation orders, their race and wiring before
+or after validation for recovered then and fanout joins. Check the exact
+owned job set, lost settlement, failed drain, displaced owners and the
+two unavailable validation outcomes. Interleave dispatcher heartbeats
+before advance and before the actual put, including after the final
+recovered leg clears. Check stale policy at each writer and displaced
+post-commit owners on the bound loop. The `ordinary_usage` resume case
+also checks a heartbeat on the legacy path and an idle reopen.
+
+For each completed join without mail, lose the first wake before
+submission and check that discovery cannot invent it. Exercise pure
+capacity refusal, failed readback and unclosed preparation. Compare the
+same charge before and after worker retirement. Restore capacity for
+the sweep alone and separately for direct Resume. Observe the actual
+untagged pending item, matching generation acknowledgement, fresh
+manager claim and applied result. Include the lost failure after debit
+three, where no further preparation or price is permitted. Challenge
+the current payment with an earlier wait debit and with a report after
+the charge. Distinguish the original consumed-child publisher from
+discovery during one wired boot, before and after tracked removal.
+The recovered final leg and last fanout member can publish or coalesce.
+An earlier leg after clear must leave the paid delivery as the only put.
+Complete that delivery before the independent idle reopen.
+Race two spent workers and, separately, a rival priced before the
+third debit. Require a single conditional failure. For an unclosed
+preparation that loses to Pause, check the retained journal on reopen.
+The retained-error checks include the actual failed worker and an
+external lock check after that private child exits.
+
+**Refusal query plans.** In the intact `refused-child` and
+`manager-capacity` cases, inspect the actual allowance, debit, readback
+and failure queries. Add launch records for other tasks on both sides
+of the target key and interleave other actions on the target task.
+Compare returned records with the committed history on a second
+connection. Use the captured SQL and bindings with `EXPLAIN QUERY PLAN`
+and `EXPLAIN` to check the reverse task seek and stop, the action
+comparison and the limit on matches. Start with an absent task key for
+the worker. Derive the number of task rows visited from the row order
+and the program, separately from the index boundary probe. The payload count alone
+does not measure the rows examined.
+
 **Cross-version refusal history.** Use the private child procedure below
 with `--sequential=ordinary_failures` and the current keeper, child and
 selector input for both processes. In a separate private source root

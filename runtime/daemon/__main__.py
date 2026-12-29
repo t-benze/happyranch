@@ -388,7 +388,8 @@ def _sweep_on_startup(
                     if selected_owner['task_type'] == 'subtask':
                         after_cleanup = _RecoveredChildWake(orchestrator, task_id, selected_owner['parent_task_id'],
                             tuple(selected_owner[k] for k in ('parent_sid', 'parent_step', 'parent_chain', 'parent_fanout')),
-                            tuple(selected_owner[k] for k in ('origin_session_id', 'provider_session_id', 'settled_at')))
+                            tuple(selected_owner[k] for k in ('origin_session_id', 'provider_session_id', 'settled_at')),
+                            getattr(db, '_coding_startup_validation', None))
                     else:
                         after_cleanup = lambda task_id=task_id: _enqueue_parent_if_waiting(
                             orchestrator, task_id, root_auto_revisit_spawned=False)

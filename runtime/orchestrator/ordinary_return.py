@@ -342,8 +342,22 @@ def refusal(error):
     }.get(getattr(error, 'code', None), 'owner')
 
 
+@dataclass(frozen=True)
+class Join:
+    """A present obligation. Payment never proves release or an earlier put."""
+
+    identity: tuple
+    payments: tuple
+    budget: _ReadBudget = field(compare=False, repr=False)
+
+    @property
+    def last_child(self) -> str:
+        members = self.identity[14]
+        return members[-1][0]
+
+
 def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Connection,
-                   repair=False, invocation=None, refusal_check=False) -> tuple | None:
+                   repair=False, invocation=None, refusal_check=False, dependencies=None) -> tuple | Join | None:
     """Additional fence on an ordinary delegate, never a reason to launch."""
     from runtime.workflows.sequential_initiator import _rows
 
@@ -352,7 +366,11 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     row = _one(rows, 'ordinary_result_ambiguous')
     _require((row['task_id'], row['agent'], row['session_id']) == key, 'ordinary_result_conflict')
     decision = _strict_object(row['decision_json'] or row['output_summary'], budget)
-    if decision.get('action') != 'delegate' or decision.get('then') or decision.get('expect_verdict') is not None:
+    joined = dependencies is not None and (
+        decision.get('action') == 'delegate' and bool(decision.get('then'))
+        or decision.get('action') in ('fanout', 'parallel') and task['active_fanout'] is not None)
+    if not joined and (task['active_fanout'] is not None or decision.get('action') != 'delegate'
+                       or decision.get('then') or decision.get('expect_verdict') is not None):
         return None  # native chains, joins and workflow decisions have their own publishers
     task_id, agent, session = key
     result_id = row['id']
@@ -360,8 +378,13 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     binding = reader.get_authority_policy_v2_session_binding(
         root_task_id=task_id, manager_agent=agent, manager_session_id=session)
     proof = _Dispatch(db, conn, task, budget)
+    if joined:
+        proof.join = dependencies
     proof.refusal_check = refusal_check
-    source = _one(proof.rows('tasks', 'id=?', (task_id,), ('note', 'session_timeout_seconds')), 'ordinary_source')
+    columns = ('note', 'session_timeout_seconds')
+    if joined:
+        columns += ('brief',)
+    source = _one(proof.rows('tasks', 'id=?', (task_id,), columns), 'ordinary_source')
     proof.task = {**task, **source}
     proof.modern = binding is not None
     conflict = ('result_id=? OR attempt_id=? OR (root_task_id=? AND manager_agent=? AND manager_session_id=?)')
@@ -408,6 +431,7 @@ class _Dispatch:
         self.refusal_check = False
         self.recovered_child = None
         self.refused_recovery = False
+        self.join = None
 
     def rows(self, table, where, args, columns=None):
         from runtime.infrastructure.workflow_schema import _structure_cells
@@ -809,7 +833,7 @@ class _Dispatch:
                  'ordinary_report_body')
         return report, reports[-1]['id'], start['id']
 
-    def creation(self, child, events, decision, step):
+    def creation(self, child, events, decision, step, *, advanced=False):
         from runtime.workflows.coding_start_history import same
         target = (child['id'],)
         admitted = _one(self.rows('task_attribute_admissions', 'task_id=?', target), 'ordinary_admission')
@@ -861,9 +885,10 @@ class _Dispatch:
             self.budget.work(1 + len(links) + len(added))
             link = _one([a for a in links if a['ordinal'] == i], 'ordinary_attachment')
             body = {k: link[k] for k in ('storage_key', 'display_name', 'uploaded_by', 'content_type')}
-            _require(link['storage_key'] == ref.storage_key and link['uploaded_by'] == self.agent
+            uploader = 'orchestrator' if advanced else self.agent
+            _require(link['storage_key'] == ref.storage_key and link['uploaded_by'] == uploader
                      and (not ref.display_name or link['display_name'] == ref.display_name)
-                     and any(a['id'] > step and a['agent'] == self.agent and same(a['payload'], body)
+                     and any(a['id'] > step and a['agent'] == uploader and same(a['payload'], body)
                              for a in added), 'ordinary_attachment_link')
 
     def child(self, decision, step, *, settled):
@@ -1081,6 +1106,275 @@ class _Dispatch:
         selector = self.rows('authority_policy_active_selector', 'team=?', (self.task['team'],))
         return tuple(pointer.values()), tuple(tuple(row.values()) for row in selector)
 
+    def prior_notices(self, members: tuple, events: list, start: int) -> tuple:
+        """No unread alternative and positive linkage to the earlier spend."""
+        from runtime.workflows.sequential_initiator import _receipt_value
+        from runtime.workflows.sequential_source_history import session_mode, validate_session
+
+        code = 'ordinary_prior_notice'
+        notices = self.rows('workflow_seq_inbox', 'initiator_task_id=?', (self.source,))
+        spent = self.rows('workflow_seq_consumed_notifications', 'initiator_task_id=?', (self.source,))
+        self.budget.work(len(events) + len(members) + len(notices) + len(spent))
+        self.budget.reserve(512 * (len(events) + len(members) + len(notices) + len(spent)))
+        starts = {e['payload']['session_id'] for e in events
+                  if e['action'] == 'session_start' and e['agent'] == self.agent and e['id'] < start}
+        runs = {m[0] for m in members}
+        by_key = {n['notification_id']: n for n in notices}
+        _require(spent and len(by_key) == len(spent) == len(notices), code)
+        metadata, narrow = session_mode(self.conn, self.budget)
+        history = []
+        checked = {}
+        for item in spent:
+            sid, key = item['session_id'], item['notification_id']
+            notice = by_key.pop(key)
+            _require(sid in starts and notice['run_id'] in runs
+                     and notice['initiator_principal'] == self.agent, code)
+            if sid not in checked:
+                receipt = _one(self.rows('workflow_seq_consumption_receipts', 'id=?',
+                                         (item['receipt_id'],)), code)
+                result = receipt['result_id']
+                _require((receipt['initiator_task_id'], receipt['principal'], receipt['session_id'])
+                         == (self.source, self.agent, sid), code)
+                if narrow:
+                    validate_session(self.conn, metadata, self.org, self.source, sid,
+                                     self.budget, result_id=result)
+                deliveries = self.rows('workflow_seq_inbox_deliveries',
+                                       'initiator_task_id=? AND session_id=?', (self.source, sid))
+                self.budget.work(len(deliveries))
+                page = [d['notification_id'] for d in deliveries]
+                value, body = _receipt_value(self.conn, receipt, page, self.budget)
+                checked[sid] = receipt, page, body['consume_notifications'], value['action']
+            receipt, page, keys, action = checked[sid]
+            self.budget.work(len(page) + len(keys))
+            _require(key in keys and key in page and item['receipt_id'] == receipt['id'], code)
+            history.append((sid, key, receipt['id'], receipt['result_id'], receipt['receipt_digest'],
+                            notice['notification_digest'], action))
+        return tuple(history)
+
+    def join_member(self, key: str, leg: Any, brief: str, after: int, *, advanced: bool) -> tuple:
+        from runtime.infrastructure.workflow_task_ownership import selected_owner
+        from runtime.orchestrator.task_selection import override_fields
+        from types import SimpleNamespace
+
+        code = 'ordinary_join_member'
+        child = _one(self.rows('tasks', 'id=?', (key,), (
+            'id', 'parent_task_id', 'task_type', 'assigned_agent', 'team', 'brief', 'session_timeout_seconds',
+            'revisit_of_task_id', 'model_override', 'reasoning_effort_override', 'override_source',
+            'current_session_id', 'status', 'completed_at', 'cancelled_at', 'block_kind', 'blocked_on_job_ids',
+            'active_fanout', 'active_chain', 'revision_count', 'orchestration_step_count')), code)
+        sid = child['current_session_id']
+        _require(sid and child['completed_at'] and child['status'] == 'completed'
+                 and child['parent_task_id'] == self.source and child['task_type'] == 'subtask'
+                 and child['assigned_agent'] == leg.agent and child['team'] == self.task['team']
+                 and child['session_timeout_seconds'] == self.task['session_timeout_seconds']
+                 and child['brief'] == brief and child['cancelled_at'] is child['block_kind'] is None
+                 and child['active_chain'] is child['active_fanout'] is None
+                 and child['revisit_of_task_id'] == getattr(leg, 'revisit_of_task_id', None)
+                 and selected_owner(self.conn, key, self.org, targeted=True) == ('legacy', None, None), code)
+        events = self.audits(key)
+        self.budget.work(5 * len(events))
+        source = 'manager' if leg.model or leg.reasoning_effort else None
+        overrides = override_fields(SimpleNamespace(**child))
+        _require((child['model_override'], child['reasoning_effort_override'], child['override_source'])
+                 == (leg.model, leg.reasoning_effort, source)
+                 and [(r['agent'], r['payload']) for r in events if r['action'] == 'task_created']
+                 == ([(source, overrides)] if overrides else []), code)
+        self.creation(child, events, leg, after, advanced=advanced)
+        result = _one(self.rows('task_results', 'task_id=? AND session_id=?', (key, sid)), code)
+        special = ()
+        self.recovered_child = None
+        if any(e['action'] == 'session_start' and e['payload']['session_id'] == sid
+               and e['payload']['invocation_purpose'] == 'unattributed' for e in events):
+            special = self.recovery(child, result, events, after)
+        else:
+            self.absent('task_completion_recoveries WHERE recovery_session_id=?', sid)
+        report, completion, start = self.report(child, result, events, manager=False,
+                                                settled=True, recovered=bool(special))
+        _require(report.status == 'completed' and after < start < completion
+                 and all(e['id'] > after for e in events if e['action'] == 'session_start'), code)
+        self.absent("task_completion_recoveries WHERE task_id=? AND state IN ('claimed','callback_accepted')", key)
+        self.budget.reserve(8192 + 80 * sum(len(v.encode()) for v in result.values() if type(v) is str))
+        digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).digest()
+        identity = (key, sid, result['id'], completion, leg.agent, digest, special, self.jobs(child),
+                    child['completed_at'], child['revision_count'], child['orchestration_step_count'])
+        return report, identity
+
+    def join_members(self, decision: Any, step: int, changes: list) -> tuple:
+        from runtime.orchestrator.chain import ChainState, build_prior_leg_context, compute_advance_action
+        from runtime.orchestrator.fanout import FanoutState
+        from runtime.orchestrator.run_step import _reviewer_agents_for
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_join_order'
+        task = self.task
+        if decision.action in ('fanout', 'parallel'):
+            spawn = _one(changes, code)
+            legs = decision.children
+            ids = spawn['payload']['children_ids']
+            _require(spawn['action'] == 'fanout_spawned' and spawn['agent'] == self.agent
+                     and type(ids) is list and len(ids) == len(set(ids)) == len(legs) and 1 <= len(ids) <= 8
+                     and same(spawn['payload'], dict(agent=self.agent, width=len(ids), children_ids=ids))
+                     and set(self.join['ordinary_task_ids']) == set(ids), code)
+            details = []
+            note = []
+            members = []
+            for key, leg in zip(ids, legs):
+                _require(not leg.then and leg.expect_verdict is None, code)
+                detail = dict(agent=leg.agent, prompt=leg.prompt)
+                detail.update(leg.model_dump(include={'attributes', 'model', 'reasoning_effort'}, exclude_unset=True))
+                if leg.revisit_of_task_id is not None:
+                    detail['revisit_of_task_id'] = leg.revisit_of_task_id
+                if leg.attachments:
+                    detail['attachments'] = [ref.model_dump(exclude_none=True) for ref in leg.attachments]
+                details.append(detail)
+                note.append(f'{leg.agent}={key}')
+                members.append(self.join_member(key, leg, leg.prompt, spawn['id'], advanced=False)[1])
+            expected = FanoutState(ids, details, len(ids), self.agent, decision.join_summary)
+            _require(task['active_fanout'] == expected.serialize()
+                     and task['note'] == f'Fan-out to {len(ids)} children: ' + ', '.join(note), code)
+            return tuple(members), (), True
+
+        _require(decision.action == 'delegate' and decision.then and not self.join['ordinary_task_ids']
+                 and task['active_fanout'] is None and len(changes) <= len(decision.then), code)
+        prefix = f'Delegated to {decision.agent} (child='
+        note = task['note']
+        _require(note.startswith(prefix) and note.endswith(')'), code)
+        key = note[len(prefix):-1]
+        chain = ChainState(0, decision.expect_verdict, decision.then, step)
+        reviewers = _reviewer_agents_for(self.db._workflow_continuation.org.orchestrator)
+        policy = reviewers, self.db.get_reviewer_agents_pair()
+        leg, brief, after = decision, decision.prompt or '', step
+        members = []
+        for index in range(len(changes) + 1):
+            self.budget.step()
+            report, member = self.join_member(key, leg, brief, after, advanced=bool(index))
+            members.append(member)
+            chain.step_index = index
+            action = compute_advance_action(chain=chain, report=report, completed_agent=leg.agent,
+                                            reviewer_agents=reviewers)
+            if index == len(changes):
+                # Mismatch and a rolled-back next insertion keep their
+                # original native wake. Neither authorizes paid repair.
+                return tuple(members), policy, action.reason == 'chain_complete'
+            advance = changes[index]
+            payload = advance['payload']
+            _require(action.kind == 'advance' and advance['action'] == 'chain_auto_advance'
+                     and advance['agent'] == 'orchestrator' and member[3] < advance['id']
+                     and same(payload, dict(leg_index=index + 1,
+                         triggering_child_id=key, triggering_verdict=report.verdict,
+                         chain_origin_step_audit_id=step, spawned_child_id=payload['spawned_child_id'])), code)
+            leg = action.next_leg
+            self.budget.reserve(4096 + 24 * (len(leg.prompt) + len(report.output_summary)))
+            brief = leg.prompt + build_prior_leg_context(child_task_id=key, report=report)
+            key, after = payload['spawned_child_id'], advance['id']
+        raise ValueError(code)
+
+    def join_payments(self, debits: list, after: int, invocation: Any) -> tuple:
+        from runtime.models import TaskRecord
+        from runtime.orchestrator.launch_refusals import (
+            _decode_history, _owner_key, _LIMIT, RefusalHistoryUnavailable,
+        )
+        from runtime.orchestrator.task_pause import fingerprint
+
+        code = 'ordinary_join_payment'
+        if not debits:
+            return ()
+        _require(len(debits) <= _LIMIT and debits[0]['id'] > after, code)
+        self.budget.reserve(8192 + 8 * len(self.task['brief']) + 80 * sum(
+            len(row['payload'].encode()) for row in debits))
+        snapshot = fingerprint(TaskRecord(**self.task))
+        owner = _owner_key(snapshot, self.agent, 'ordinary', None)
+        rows = [(r['payload'], r['agent'] == self.agent) for r in reversed(debits)]
+        _require(all(len(raw.encode()) <= 8192 for raw, _ in rows), code)
+        try:
+            history = _decode_history(rows, owner, True)
+        except RefusalHistoryUnavailable:
+            raise ValueError(code) from None
+        _require(len(history) == len(debits), code)
+        receipts = []
+        for n, (event, row) in enumerate(zip(debits, reversed(history)), 1):
+            self.budget.step()
+            sid, attempt, identity = row['session_id'], row['attempt_id'], row['invocation_id']
+            own = (self.refusal_check and invocation is not None
+                   and (sid, attempt, identity) == (invocation.session_id, invocation.refusal_attempt_id,
+                                                    invocation.identity))
+            # Only the original failure writer may revisit its own unclosed
+            # preparation. Neither this exception nor a debit certifies return.
+            _require(row['count'] == n and (own or (
+                row['disposition'] == 'bounded_admission'
+                and row['refusal'].get('exception_class') == 'JournalCapacity')), code)
+            self.absent('task_results WHERE task_id=? AND session_id=?', self.source, sid)
+            self.absent('authority_policy_v2_session_bindings WHERE root_task_id=? AND manager_session_id=?',
+                        self.source, sid)
+            receipts.append((event['id'], sid, attempt, identity, hashlib.sha256(event['payload'].encode()).digest()))
+        return tuple(receipts)
+
+    def completed_join(self, result: dict, decision: Any, step: int, events: list, start: int,
+                       root: str, source: tuple, invocation: Any) -> Join | None:
+        """Authenticate one completed native join separately from its charges."""
+        code = 'ordinary_join'
+        self.budget.work(len(events))
+        _require(not any(e['action'] == 'orchestration_step' and e['id'] > step for e in events), code)
+        rows = self.rows('audit_log', "task_id=? AND id>? AND action IN "
+                         "('chain_auto_advance','fanout_spawned','fanout_join','task_native_launch_boundary')",
+                         (self.source, step), ('id', 'agent', 'action', 'payload'))
+        self.budget.work(2 * len(rows))
+        changes, debits = [], []
+        for row in rows:
+            if row['action'] == 'task_native_launch_boundary':
+                debits.append(row)
+            else:
+                row['payload'] = _strict_object(row['payload'], self.budget)
+                changes.append(row)
+        if invocation is None and not debits:
+            return None  # Discovery never supplies the original wake.
+        prior = self.prior_notices(source[1], events, start)
+        members, policy, complete = self.join_members(decision, step, changes)
+        if not complete:
+            _require(not debits, code)
+            return None
+        payments = self.join_payments(debits, max(m[3] for m in members), invocation)
+        self.absent("task_completion_recoveries WHERE task_id=? AND state IN ('claimed','callback_accepted')",
+                    self.source)
+        control = _one(self.rows('task_pause_controls', 'root_task_id=?', (root,)), code)
+        self.budget.reserve(512 + 24 * len(control['admission_journal_json'].encode()))
+        store = self.db._task_pause_store
+        pause = store.row_uncommitted(root)
+        _require(pause and not pause['held'] and pause['generation'] == control['generation'], code)
+        # Reuse the original, exact prepared-owner exception only for the
+        # deciding invocation. No settled producer, job or move supplies it.
+        versions = self.producers(pause, members[0], settled=True, invocation=invocation)
+        bridge = self.db._workflow_continuation
+        org = bridge.org
+        orch = org.orchestrator
+        own = invocation.identity if invocation and invocation.prepare_complete else None
+        self.budget.work(len(store._promises) + len(orch._team_moves._reservations) + len(members))
+        for key, agent in [(self.source, self.agent), *((m[0], m[4]) for m in members)]:
+            self.budget.work(len(store._live_tasks.get(key, {})))
+            _require(not org.sessions.get_active(key, agent)
+                     and all(i == own for i, _ in store.live_for_task(key)), code)
+        keys = {self.source, *(m[0] for m in members)}
+        _require(not org._runner_admission_closed and not org._startup_publication_held
+                 and orch._sessions is org.sessions
+                 and not any(move.task_id in keys and i != own
+                             for i, move in orch._team_moves._reservations.items()), code)
+        self.budget.work(len(payments) * len(store._promises))
+        for _, sid, _, identity, _ in payments:
+            if identity != own:
+                _require(identity not in store._live and identity not in orch._team_moves._reservations
+                         and not any(i == identity or session == sid for i, session in store._promises), code)
+        stamp = self.db.db_path.stat()
+        file_id = stamp.st_dev, stamp.st_ino
+        _require(file_id == bridge._file_identity == orch._workflow_continuation._file_identity, code)
+        identity = (bridge, orch._workflow_continuation, file_id, root, source, self.source, self.agent,
+                    self.task['team'], self.task['revision_count'], self.task['orchestration_step_count'],
+                    self.task['current_session_id'], result['id'], step, prior, members, policy,
+                    tuple(c['id'] for c in changes), self.task['active_fanout'], pause['generation'],
+                    versions, self.jobs(self.task), self.lineage(result),
+                    hashlib.sha256((result['decision_json'] or result['output_summary']).encode()).digest(),
+                    hashlib.sha256(self.task['brief'].encode()).digest())
+        return Join(identity, payments, self.budget)
+
     def prove(self, result, *, settled, invocation):
         from runtime.orchestrator.orchestrator import Orchestrator
         from runtime.workflows.coding_start_history import same
@@ -1100,16 +1394,20 @@ class _Dispatch:
         else:
             record = _one(selected, 'ordinary_legacy_binding')
             _require(record['mode'] in ('legacy_static', 'db_release'), 'ordinary_legacy_mode')
-        report, completion, start = self.report(task, result, events, manager=True, settled=settled)
+        report, completion, start = self.report(task, result, events, manager=True,
+                                                settled=settled or self.join is not None)
         decision = Orchestrator._parse_next_step(None, report)
-        _require(report.status == 'completed' and decision.action == 'delegate'
-                 and not decision.then and decision.expect_verdict is None, 'ordinary_decision')
+        _require(report.status == 'completed' and (self.join is not None or decision.action == 'delegate'
+                 and not decision.then and decision.expect_verdict is None), 'ordinary_decision')
         n = task['orchestration_step_count']
         step = _one([r for r in events if r['action'] == 'orchestration_step'
                      and r['payload']['step_number'] == n], 'ordinary_step')
         _require(start < completion < step['id'] and step['agent'] == 'orchestrator'
                  and same(step['payload'], dict(step_number=n, decision=decision.model_dump(exclude_none=True))),
                  'ordinary_step_body')
+        if self.join is not None:
+            return self.completed_join(result, decision, step['id'], events, start, root,
+                                       (wait, members, path), invocation)
         child = self.child(decision, step['id'], settled=settled)
         prior_wait = self.jobs(task)
         for key in (self.source, child[0]):

@@ -63,34 +63,46 @@ requires the conflict to clear. Mail and a drained control both have
 their own publisher. Physical history exhaustion can persist indefinitely
 and is outside this fairness assumption.
 
-The same module's independent `RefusalSpec` follows one logical delivery.
-Run `refusal.cfg` for the three-attempt bound, first cause, idempotent
-duplicate, sticky preparation and the second owner check at failure.
-`negative-debit.cfg` removes the second check and must violate `OnlyOwner`.
-Owner loss includes cancellation, callback, replacement, partial proof and
-substitution of unread mail, a drained control or a join at either gate. The model assumes the native identity and lock predicates.
-The worker cases check their actual implementation.
+In `OrdinaryReturn`, `refusal.cfg` checks both completed chains and
+fanouts under one accounting key. A change in membership, purpose,
+receipt or current owner may invalidate the take at any gate. The same
+committed debit can leave live work, retained work after a readback
+failure, or a clean return. Only release permits paid discovery in this
+lifetime. An unclosed preparation stays unknown even when Pause defeats
+the original conditional failure.
 
-A hold after debit three preserves the count and first cause through
-Resume. Fair service of the restored owner must reach failure without
-another price. The separately priced rival loses when it observes the
-third debit. `negative-spent.cfg` sends the resumed take back to pricing
-and must violate `BoundedDebit`. The ordinary return vetoes include
-mismatched admission events, ambiguous original execution, retained
-UNKNOWN custody and a contradictory prefix behind a saturated suffix.
-The model abstracts this evidence. Both real readers must establish it
-independently from the stored bytes.
+`Publish`, `Ack` and `Retake` separate a serviceable pending item from
+release debt and admission. A second hold can preempt acknowledgement.
+`PaidDelivery` checks generation, custody and claim count. Under fair
+service, a current released owner reaches a claim or conditional failure
+unless a competing owner or unavailable proof intervenes. Restoring
+capacity before the third debit allows a fresh claim. A spent Resume
+must reach failure without another price. A rival priced earlier cannot
+borrow the third charge. The model assumes the native history, queue
+and lock predicates. Worker cases check them in each deciding view.
+
+`negative-debit.cfg` removes the final owner check and must violate
+`OnlyOwner`. `negative-spent.cfg` sends the spent take back to pricing
+and must violate `BoundedDebit`. Complete history, including a prefix
+behind a saturated suffix, remains an independent native obligation.
 
 In `WorkflowContinuation`, run `join.cfg` and `negative-join.cfg` using
 the same command and fresh metadirs. This separate cut of `OrdinaryDone`
 starts with a consumed recovery. Selection may need the wired boot after
-roster contention. The current owner includes the child receipt, parent,
-roster and join. `Displace` models a competing writer, including one after
+roster contention. `JoinDrain`, `Validate` and `Wire` may arrive in any
+order. Selection needs all three. Invalid and exhausted outcomes withhold
+the effect. `Tick` can change timestamps before advance, clear or put
+without displacing the receipt, parent, roster or join. `Displace`
+models a competing writer, including one after
 an insert rolls back and before the conditional clear. Only a matching
 then leg advances. A verdict mismatch or rollback still needs the clear.
 Fanout waits for the other member in either landing order. The source
-claim absorbs the final join. With fair service and no displacement the
-obligation completes once. Removing the receipt fence violates `JoinOwner`.
+claim absorbs the final join. `JoinPublication` checks the selection and
+put limits. The two paid boot cases assume an independently proved current
+obligation and retirement. Discovery and the consumed handoff can coalesce
+while pending or publish twice across tracked removal. They permit one
+claim. Progress assumes successful validation, service and a current owner.
+Removing the receipt fence violates `JoinOwner`.
 
 Use the pinned jar/Java command documented in
 [task lifecycle](../task-lifecycle/README.md#run-tlc), replacing the module with

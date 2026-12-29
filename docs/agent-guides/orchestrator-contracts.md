@@ -6082,8 +6082,12 @@ attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
 first safe cause. For a pending ordinary worker or a manager returning on
-a child delivery or workflow event, the writer checks the latest three
-bounded payloads before preparation, at debit and at conditional failure.
+a child delivery, workflow event or completed native join, the writer checks up to three
+matching payloads before preparation, at debit and at conditional failure.
+Each read seeks the task in `idx_audit_log_task_id` and works backwards
+by audit ID. It can examine other actions on that task until it finds
+three launch boundaries or reaches the end of the task range. Capacity
+readback uses the same range and stops at the first match.
 Pause fences each writer without resetting the count. A third debit that
 outlives a lost failure stays spent on Resume. Only a fresh current owner
 can fail the task, without new pricing, preparation, launch or debit.

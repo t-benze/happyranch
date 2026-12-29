@@ -86,7 +86,7 @@ def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: An
     """Ordinary session admission; chain owners and carriers stay passive."""
     from runtime.orchestrator.run_step import _child_has_landed_terminal_result, TERMINAL_STATES
     from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
-    if invocation and 'ordinary_return' in invocation.metadata and (
+    if invocation and ('ordinary_return' in invocation.metadata or invocation.join_owner is not None) and (
             task.status != TaskStatus.IN_PROGRESS or task.block_kind != BlockKind.DELEGATED):
         return False
     if task.cancelled_at is not None or _owns_passive_chain(orch, task, manager=manager):
@@ -99,8 +99,10 @@ def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: An
         from runtime.orchestrator.workflow_continuation import delegated_entry
         event, children = delegated_entry(orch, task, ordinary_return=True, admission=True,
                                           manager=manager, invocation=invocation,
-                                          refusal_check=refusal and 'ordinary_return' in invocation.metadata,
-                                          compare_event=refusal and 'ordinary_return' not in invocation.metadata)
+                                          refusal_check=refusal and ('ordinary_return' in invocation.metadata
+                                                                     or invocation.join_owner is not None),
+                                          compare_event=bool(invocation and invocation.event_owner is not None
+                                                             and (refusal or invocation.commit_entered)))
         if event:
             return True
         # An empty active set is a clear ordinary barrier. Historical settled
@@ -207,6 +209,7 @@ class TaskInvocation:
     return_reason: str = "claim_lost"
     # Comparison witnesses only. Neither changes the durable refusal key.
     event_owner: tuple | None = None
+    join_owner: tuple | None = None
     admission_generation: tuple[str, int] | None = None
     preparation_effects_entered: bool = False
     _repository_preparations: dict = field(default_factory=dict, repr=False)
@@ -290,8 +293,15 @@ class TaskInvocation:
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
                 raise DeferredRootPause("sequential_queue_unavailable")
-        with self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
+        from contextlib import nullcontext
+        roster = self._manager_view() if self.join_owner is not None else nullcontext()
+        with roster as manager, self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
             self.store.held_uncommitted(self.task.id)
+            if self.join_owner is not None:
+                current = self.orch._db.get_task(self.task.id)
+                if (manager is None or current is None or fingerprint(current) != fingerprint(self.task)
+                        or not eligible(self.orch, current, manager=manager, invocation=self)):
+                    raise DeferredRootPause("ordinary join changed")
             delivery = self.metadata.get('ordinary_return')
             if delivery is not None:
                 # A second dequeue may have won since eligibility. Do not

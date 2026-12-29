@@ -104,22 +104,28 @@ TLC 2.19 with the pinned jar, OpenJDK 21.0.13.1, one worker, fingerprint
 0, seed 1, 512 MiB heap and a fresh metadir for each configuration.
 The first run of the two join and three refusal configurations exited
 151 before exploration. Exposing the initial predicate and temporal
-conjuncts directly in each specification gave the following results.
+conjuncts directly in each specification allowed exploration. The deferred
+join revision initially reused the operator name `Drain` and both join
+configurations exited 150. The rows below use the distinct `JoinDrain`.
+The later refusal revision initially exited 151 with a parameterized
+top-level specification, then 75 with misaligned initial conjuncts.
+The table uses explicit specifications and aligned initial predicates.
+All ten OrdinaryReturn configurations ran with the same model bytes.
 
 | Module and configuration | Exit | Generated | Distinct | Depth | Observation |
 | --- | ---: | ---: | ---: | ---: | --- |
 | WorkflowContinuation current | 0 | 26,864,931 | 2,737,192 | 38 | Source invariants hold |
 | WorkflowContinuation negative-sum | 12 | 6 | 3 | 2 | NoCountRefusal fails |
 | WorkflowContinuation negative-return | 12 | 1,964 | 616 | 6 | SourceFinalOnly fails |
-| WorkflowContinuation join | 0 | 82 | 69 | 6 | JoinOwner and JoinProgress hold |
-| WorkflowContinuation negative-join | 12 | 61 | 42 | 4 | Select, Displace, Effect advances a stale then leg and violates JoinOwner |
+| WorkflowContinuation join | 0 | 3,296 | 1,848 | 16 | JoinOwner, JoinPublication and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 1,672 | 684 | 5 | A displaced paid then owner publishes after wiring and validation, violating JoinOwner |
 | OrdinaryReturn periodic | 0 | 176,913 | 36,810 | 27 | Progress and safety hold with the additional vetoes |
 | OrdinaryReturn boot | 0 | 90 | 63 | 13 | One healthy boot progresses |
 | OrdinaryReturn negative-wake | 13 | 24 | 21 | 6¹ | Lost publication ends in stuttering |
 | OrdinaryReturn negative-fence | 12 | 3,901 | 1,367 | 7 | NoStaleClaim fails |
-| OrdinaryReturn refusal | 0 | 501 | 402 | 14 | OnlyOwner, BoundedDebit, Stops and SpentProgress hold |
-| OrdinaryReturn negative-debit | 12 | 78 | 69 | 5 | Fault, Debit, Change, Fail violates OnlyOwner |
-| OrdinaryReturn negative-spent | 12 | 328 | 304 | 12 | Pause and Resume at count three permit a fourth price, violating BoundedDebit before another debit |
+| OrdinaryReturn refusal | 0 | 7,170 | 5,340 | 25 | OnlyOwner, BoundedDebit, PaidDelivery, Stops, ServiceProgress and SpentProgress hold for both joins |
+| OrdinaryReturn negative-debit | 12 | 299 | 267 | 5 | Fault, Debit, Change, Fail violates OnlyOwner |
+| OrdinaryReturn negative-spent | 12 | 5,441 | 4,148 | 20 | Pause and Resume at count three permit a fourth price, violating BoundedDebit before another debit |
 | OrdinaryReturn lookup | 0 | 110 | 18 | 5 | Coverage, NoFalseClaim and LookupProgress hold |
 | OrdinaryReturn negative-promotion | 12 | 35 | 11 | 4 | Coverage fails |
 | OrdinaryReturn negative-lookup | 12 | 70 | 17 | 5 | NoFalseClaim fails |

@@ -2694,7 +2694,7 @@ def _consume_accepted_completion_recovery(
                 TaskStatus.COMPLETED.value,
                 after_recovery_cleanup=_RecoveredChildWake(
                     orch, task_id, current.parent_task_id, _join_identity(parent) if parent else None,
-                    tuple(episode) if episode else None),
+                    tuple(episode) if episode else None, getattr(db, '_coding_startup_validation', None)),
                 root_transitions=root_transitions,
             )
         return
@@ -5152,6 +5152,7 @@ class _RecoveredChildWake:
     parent: str | None
     selected: tuple | None
     episode: tuple | None
+    validation: Any
 
     def __call__(self) -> None:
         _enqueue_parent_if_waiting(self.orch, self.child)
@@ -5166,16 +5167,19 @@ class _RecoveredJoin:
     known_agents: frozenset[str]
     manager: tuple
     publications: list[Callable[[], None]] = field(default_factory=list)
+    spawned: TaskRecord | None = None
+
+
+def _same_recovery_task(current: TaskRecord | None, expected: TaskRecord) -> bool:
+    """A queue heartbeat can still land after terminal consumption."""
+    return current is not None and current.model_copy(update={
+        'last_heartbeat': expected.last_heartbeat, 'updated_at': expected.updated_at,
+    }) == expected
 
 
 def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bool:
     """Prepare outside locks. Recheck the consumed result at each join effect."""
     from runtime.workflows.recovery import classify_task
-    from runtime.orchestrator.workflow_continuation import _source_roster
-    from runtime.orchestrator.prompt_loader import load_agent_with_revision
-    from runtime.orchestrator.org_config import resolve_known_agent_names
-    from runtime.orchestrator.chain import ChainState
-    from runtime.daemon.coding_startup_validation import reason
 
     handoff = db.handoff_consumed_task_completion_recovery_parent_effect
     if not isinstance(effect, _RecoveredChildWake) or effect.parent is None:
@@ -5184,12 +5188,16 @@ def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bo
     child = db.get_task(effect.child)
     if not child or child.parent_task_id != effect.parent or child.id != receipt['task_id']:
         return False
-    if classify_task(db, effect.parent, org_slug=orch._slug).kind != 'seq_source_wait_set':
+    kind = classify_task(db, effect.parent, org_slug=orch._slug).kind
+    parent = db.get_task(effect.parent)
+    if kind == 'legacy':
         def ordinary() -> None:
-            if db.get_task(effect.child) == child:
+            if (_same_recovery_task(db.get_task(effect.child), child)
+                    and classify_task(db, effect.parent, org_slug=orch._slug).kind == 'legacy'):
                 effect()
         return handoff(effect=ordinary, **receipt)
-    parent = db.get_task(effect.parent)
+    if kind != 'seq_source_wait_set':
+        return False
     if (not parent or parent.task_type != 'task'
             or parent.status != TaskStatus.IN_PROGRESS or parent.block_kind != BlockKind.DELEGATED
             or parent.cancelled_at or not parent.assigned_agent or child.team != parent.team
@@ -5200,10 +5208,22 @@ def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bo
     if report is None:
         return False
 
+    continuation = orch._workflow_continuation
+    org = continuation.org
+    queue = orch._queue
+    validation = effect.validation
+
     def matches(expected: Any) -> bool:
+        if (org.orchestrator is not orch or org.db is not db or org._runner_admission_closed
+                or org._startup_publication_held or orch._queue is not queue or queue is None
+                or getattr(queue, '_stopping', False) or orch._workflow_continuation is not continuation
+                or getattr(db, '_coding_startup_validation', None) is not validation
+                or classify_task(db, parent.id, org_slug=orch._slug).kind != 'seq_source_wait_set'):
+            return False
         live = db.get_task(child.id)
         owner = db.get_task(parent.id)
-        if (owner != expected or live != child or not db.consumed_task_completion_recovery_owner_is_current(**receipt)
+        if (not _same_recovery_task(owner, expected) or not _same_recovery_task(live, child)
+                or not db.consumed_task_completion_recovery_owner_is_current(**receipt)
                 or db.get_callback_result_id(child.id, child.assigned_agent, child.current_session_id)
                 != receipt['result_row_id'] or _child_landed_terminal_report(orch, live) != report):
             return False
@@ -5219,8 +5239,31 @@ def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bo
             (child.id, child.assigned_agent, child.current_session_id, receipt['result_row_id'])).fetchone()
         return current is not None and tuple(current) == effect.episode
 
-    if not matches(parent):
-        return False
+    def resume() -> bool:
+        # Keep the original rows, report and episode across the wait. A newer
+        # valid receipt for the same child cannot take over this callback.
+        if not matches(parent):
+            return False
+        return _apply_recovered_join(orch, parent, child, report, receipt, matches)
+
+    if validation is not None:
+        key = (effect.child, effect.parent, effect.selected, effect.episode,
+               receipt['agent'], receipt['recovery_session_id'], receipt['result_row_id'], receipt['terminal_status'])
+        return validation.after_cleanup(key, org, resume)
+    return resume()
+
+
+def _apply_recovered_join(orch: "Orchestrator", parent: TaskRecord, child: TaskRecord,
+                          report: Any, receipt: dict, matches: Callable[[TaskRecord], bool]) -> bool:
+    from runtime.infrastructure.task_pause_controls import PauseControlError
+    from runtime.orchestrator.workflow_continuation import _source_roster
+    from runtime.orchestrator.prompt_loader import load_agent_with_revision
+    from runtime.orchestrator.org_config import resolve_known_agent_names
+    from runtime.orchestrator.chain import ChainState
+    from runtime.daemon.coding_startup_validation import reason
+
+    db = orch._db
+    handoff = db.handoff_consumed_task_completion_recovery_parent_effect
     leg = inputs = None
     try:
         if parent.active_chain is not None:
@@ -5256,7 +5299,32 @@ def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bo
                 or manager[0].name != parent.assigned_agent
                 or orch.teams.executable_manager_for_team(parent.team) != parent.assigned_agent):
             return False
-        recovery = _RecoveredJoin(lambda: matches(parent), report, leg, inputs, known, manager)
+        policy = db.get_reviewer_agents_pair() if parent.active_fanout is None else None
+
+        def custody() -> tuple | None:
+            # An original receipt can race a paid take. It cannot reopen a
+            # parent with an unresolved preparation, even after process loss
+            # or producer settlement. Read the native journal under DB.
+            try:
+                root, row = db._task_pause_store.held_uncommitted(parent.id)
+            except (PauseControlError, sqlite3.Error):
+                return None
+            if row and any(e['task_id'] == parent.id and (
+                    e['phase'] == 'unknown' or e['context'].get('execution_unknown'))
+                    for e in row['journal']['entries']):
+                return None
+            return root['id'], row['generation'] if row else 0
+
+        with db._lock:
+            generation = custody()
+        if generation is None:
+            return False
+
+        def current(expected: TaskRecord) -> bool:
+            return (matches(expected) and not reason(db) and custody() == generation
+                    and (parent.active_fanout is not None or db.get_reviewer_agents_pair() == policy))
+
+        recovery = _RecoveredJoin(lambda: current(parent), report, leg, inputs, known, manager)
         committed = None
 
         def apply() -> None:
@@ -5277,7 +5345,9 @@ def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bo
         def deliver() -> None:
             nonlocal delivered
             if (committed.status == TaskStatus.IN_PROGRESS and committed.cancelled_at is None
-                    and matches(committed)):
+                    and current(committed)
+                    and (recovery.spawned is None
+                         or _same_recovery_task(db.get_task(recovery.spawned.id), recovery.spawned))):
                 for put in recovery.publications:
                     put()
                 delivered = True
@@ -5801,6 +5871,9 @@ def _advance_chain_for_completed_child(
         chain_origin_step_audit_id=chain.step_audit_id,
     )
     if recovery is not None:
+        recovery.spawned = orch._db.get_task(next_child_id)
+        if recovery.spawned is None or recovery.spawned.status != TaskStatus.PENDING:
+            return "lost_race"
         recovery.publications.append(lambda: _enqueue_task_generation_aware(orch, next_child_id))
     else:
         _enqueue_task_generation_aware(orch, next_child_id)
@@ -6203,7 +6276,9 @@ def _enqueue_parent_if_waiting(
                 from runtime.infrastructure.task_pause_controls import PauseControlError
                 try:
                     event, delivery = continuation.ordinary_delivery(
-                        parent.id, child_id=task_id, manager=recovery_manager)
+                        parent.id, child_id=task_id, manager=recovery_manager,
+                        unlinked_receipt=(recovery is not None and parent.active_chain is None
+                                          and parent.active_fanout is None))
                 except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
                     return
                 if event:
