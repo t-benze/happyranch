@@ -114,6 +114,18 @@ export function Sidebar(): JSX.Element {
   // Only its adjacent toggle stays clickable and takes focus on that path.
   const [orgOpen, setOrgOpen] = useState(false);
   const togglingFromMenu = useRef(false);
+  // These hints share space on the rail. Let the latest input choose the
+  // label without taking keyboard focus away from the other control.
+  const [headerHint, setHeaderHint] = useState<'org' | 'toggle' | null>(null);
+  const hintEvents = (target: 'org' | 'toggle') => ({
+    onFocus: (event: React.FocusEvent) => {
+      if (event.currentTarget.matches(':focus-visible')) setHeaderHint(target);
+    },
+    onPointerMove: (event: React.PointerEvent) => {
+      if (event.pointerType !== 'touch') setHeaderHint(target);
+    },
+    onPointerLeave: () => setHeaderHint(null),
+  });
   const action = t(expanded ? 'shell.collapseSidebar' : 'shell.expandSidebar');
   const ToggleIcon = expanded ? PanelLeftClose : PanelLeftOpen;
   const routes = useThreadRoutes();
@@ -179,10 +191,11 @@ export function Sidebar(): JSX.Element {
           onValueChange={onOrgChange}
           disabled={!switchEnabled}
         >
-          <RailHint switcher label={orgOpen ? '' : activeSlug ? `${t('shell.activeOrg')} · ${activeSlug}` : t('shell.noOrg')}>
+          <RailHint switcher label={orgOpen || (wide && headerHint === 'toggle') ? '' : activeSlug ? `${t('shell.activeOrg')} · ${activeSlug}` : t('shell.noOrg')}>
             <SelectPrimitive.Trigger asChild aria-label={t('shell.activeOrg')}>
               <button
                 ref={switcher}
+                {...hintEvents('org')}
                 type="button"
                 className="hover:bg-surface-raised focus-visible:ring-accent-default group mx-1 mt-1 mb-2 flex items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed md:relative md:h-14 md:min-w-0 md:pr-8 md:pl-2.25"
               >
@@ -257,6 +270,7 @@ export function Sidebar(): JSX.Element {
         <div className="relative flex shrink-0 items-center gap-2.5 px-3 pb-2">
           <Button
             ref={toggle}
+            {...hintEvents('toggle')}
             type="button"
             variant="outline"
             size="icon"
@@ -271,7 +285,7 @@ export function Sidebar(): JSX.Element {
           <span className="bg-border-default h-px flex-1 opacity-(--sidebar-label)" />
           <span
             aria-hidden="true"
-            className={`bg-text-primary text-surface-canvas shadow-pasture-sm pointer-events-none absolute -top-6 left-13.5 z-50 hidden w-max rounded-sm px-2.25 py-0.5 text-xs font-semibold peer-hover:block peer-focus-visible:block ${
+            className={`bg-text-primary text-surface-canvas shadow-pasture-sm pointer-events-none absolute -top-6 left-13.5 z-50 hidden w-max rounded-sm px-2.25 py-0.5 text-xs font-semibold ${headerHint === 'org' ? '' : 'peer-hover:block peer-focus-visible:block'} ${
               orgOpen ? 'translate-y-[calc(var(--sidebar-label)*var(--spacing)*6)]' : 'translate-y-[calc(var(--sidebar-label)*var(--spacing)*7.5)]'
             }`}
           >

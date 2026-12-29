@@ -3550,9 +3550,11 @@ the enabled switcher takes it. Widening restores the latest desktop choice.
 The 180ms slide follows explicit desktop input only. Click, Enter or Space
 during motion reverses from the current position. Reduced motion and window
 resizing settle immediately. Labels fade while the icons stay put. Hover or
-focus reveals icon labels. Clicking the button while the org list is open
-dismisses the list and toggles once. Navigation still uses the same routes,
-feature flags and org access rules.
+focus reveals icon labels. When the switcher and toggle compete for the same
+space, the latest hover or keyboard focus determines which hint is visible.
+Hover leaves keyboard focus and its ring in place. Clicking the button while
+the org list is open dismisses the list and toggles once. Navigation still
+uses the same routes, feature flags and org access rules.
 
 The navigation container uses `min-h-0` to permit flex shrinking and `relative`
 to contain the collapsed rail's absolutely positioned accessible labels.
@@ -6137,10 +6139,13 @@ controls remain reachable in the detail scroll area. At desktop widths the
 properties retain their fixed rail. Resizing, changing locale and toggling the
 sidebar preserve the mounted composer, draft, attachments and selection without
 submitting a message. As the conversation width changes, the inner transcript
-holds the first visible turn at its reading offset where possible, or follows
-the bottom for a reader already there. The transcript and composer share
-continuous side padding between 14px and 28px. Leaving detail still follows
-the existing inbox scroll and per-thread draft rules.
+keeps the first visible turn at its offset, even if only a few pixels remain.
+If the turn shrinks out of view, its last line stays visible and the original
+offset returns when space allows. A transcript that fits or is scrolled to
+the end follows the bottom. A reader at the top of a scrollable transcript
+stays at the top. The transcript and composer share continuous side padding
+between 14px and 28px. Leaving detail still follows the existing inbox scroll
+and per-thread draft rules.
 The composer (THR-376) sits in the same 768px centred column as the transcript
 under a top border; it keeps the auto-growing textarea, attach, @mention, Stop
 (abort every in-flight reply, shown with visible "Stop" text) and send controls,

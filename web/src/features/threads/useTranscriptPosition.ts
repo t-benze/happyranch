@@ -24,7 +24,8 @@ export function useTranscriptPosition(scope: string, populated: boolean) {
       const remaining = pane.scrollHeight - height - expected;
       if (remaining >= tail.offsetHeight) tail.style.height = '';
       if (expected === 0 || remaining <= 1) {
-        anchor = expected === 0 ? null : 'bottom';
+        // A fitting transcript is already at the end, even before its first scroll.
+        anchor = expected === 0 && remaining > 0 ? null : 'bottom';
         return;
       }
       const top = pane.getBoundingClientRect().top;
@@ -51,8 +52,9 @@ export function useTranscriptPosition(scope: string, populated: boolean) {
         pane.scrollTop = pane.scrollHeight;
       } else if (anchor && pane.contains(anchor.row)) {
         const rect = anchor.row.getBoundingClientRect();
-        // If the whole turn got shorter, keep its last line in sight.
-        const offset = Math.max(anchor.offset, Math.min(0, 20 - rect.height));
+        // Only reveal the last line if reflow would hide the entire turn.
+        // Keep the original offset for the return trip.
+        const offset = rect.height + anchor.offset <= 0 ? Math.min(0, 20 - rect.height) : anchor.offset;
         const y = pane.scrollTop + rect.top - pane.getBoundingClientRect().top - offset;
         // A shorter transcript can otherwise clamp the last few turns.
         const extra = Math.ceil(y + height - pane.scrollHeight);

@@ -186,8 +186,11 @@ sentences) to stay in parity with the audit row shapes.
   defaults to `w-rail` (244px) and remembers the desktop choice of that
   width or the 56px icon rail. Below `md` it always uses the compact
   `w-rail-narrow` (56px) layout without the toggle, retaining accessible
-  names via `sr-only` and preserving the desktop choice. The
-  ThreadsPage header tabs+filter row wraps (`flex-wrap`) with the filter
+  names via `sr-only` and preserving the desktop choice. When the rail moves,
+  the detail transcript keeps a fitting or bottom-aligned conversation at
+  the end. Otherwise it preserves the reading offset of the first visible
+  turn, restoring it after any shrinkage that would hide that turn.
+  The ThreadsPage header tabs+filter row wraps (`flex-wrap`) with the filter
   going full-width below `sm`, so the thread list is readable and actionable
   at 375x812 with no sliver/clip/overflow; OPEN and ARCHIVED buckets share
   the same responsive structure (Pinned section remains OPEN-only).

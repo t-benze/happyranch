@@ -342,9 +342,11 @@ Feature compositions keep using the stable `@/design-system/...` import paths.
   The sidebar defaults to `w-rail` (244px) and folds to `w-rail-narrow` (56px).
   A reversible 180ms cosine ease moves the edge and adjacent content together.
   Single-line labels fade before running out of room. Hover and keyboard
-  focus expose icon labels. Load, restore, viewport changes and reduced
-  motion settle without a slide. Below `md` the 56px compact rail keeps
-  its base `py-1.5 px-2 gap-2.5` rows and omits the toggle.
+  focus expose icon labels. The switcher and toggle share one hint area.
+  Show the most recently hovered or keyboard-focused control’s label there
+  without moving the focus ring on hover. Load, restore, viewport changes
+  and reduced motion settle without a slide. Below `md` the 56px compact rail
+  keeps its base `py-1.5 px-2 gap-2.5` rows and omits the toggle.
 - Colour contrast (THR-376 seq9, WCAG AA). `web/design/pasture-ds.css` is
   the visual authority for Direction A light/dark colour values; it is a
   reference copy only and is not imported by the app build. `tokens.css`
