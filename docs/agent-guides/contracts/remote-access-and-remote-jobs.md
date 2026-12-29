@@ -1689,15 +1689,31 @@ holders, sockets or transports. Renew proof after delays and before
 effects. Native observations are sequential. The 4 MiB and four-second
 limits apply to each query, with no aggregate or NSS deadline.
 
+Keep source data reads and native queries outside the watcher's per-effect
+grant so a veto can persist during a stalled read. After those reads, the
+watcher must serialize each mutation, including history advancement, with
+the veto and any loss of authority. It must provide fresh evidence on
+entry and maintain inhibition and authority through the effect. Recheck
+the claim, epoch, checkpoint, source descriptor and literal names after
+waiting for the grant. A veto during a read leaves a pending publication
+unpublished. Lost history before unlink or terminal rename blocks that
+effect even if the protected checkpoint has already advanced.
+
 Only a complete monitored stage supplies the original four identities.
 Work backwards from the service copy through policy, sidecar and connector.
 For each file, witness `removing` with its identity before unlink. Check
 the pinned inode lost its link, sync the directory and verify fresh absence
 before witnessing `withdrawing` with the incremented count. Keep every
 identity. Resume only with matching protected history, pair, parents,
-original input and exact remaining prefix. An intact pending removal can
-retry while its member still exists. An unexplained absence, pending
-publication, torn pair or lost proof retains the fence. Report
+original input and exact remaining prefix. Withdrawal and retired readback
+reconstruct the original inert bytes at their recorded issue time. They
+still check schema, artifacts, bindings, digests and agreement across files.
+Policy expiry alone cannot prevent cleanup or a repeat. Forward staging
+and staged readback still require a current policy.
+
+Retry an intact removal intent only while its member still exists.
+An unexplained absence, pending publication, torn pair or lost proof
+retains the fence. Report
 `partial_cleanup` with a redacted stage or member class.
 
 Even four witnessed results exclude new writers. Sync and verify the

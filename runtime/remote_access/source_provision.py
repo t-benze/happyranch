@@ -7,11 +7,11 @@ import re
 import stat
 import subprocess
 import uuid
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterator, Protocol
 
 from . import source_files as files, source_inventory as inventory, source_record as record
 from .installer import InstallerError, ManagedInstaller
@@ -70,8 +70,16 @@ class _Guard(Protocol):
         """Fresh under the held exclusion. Loss or discontinuity is terminal."""
         ...
 
+    def effect(self) -> AbstractContextManager[_Watch]:
+        """Serialize a fresh grant and one effect against veto and history loss.
+
+        Keep inhibition and authority pinned through exit. Never suppress
+        exceptions. Slow preparation and producer reads stay outside this grant.
+        """
+        ...
+
     def advance(self, previous: str, current: str) -> None:
-        """Durable compare/exchange in the independent protected history."""
+        """Durable compare/exchange within the current effect grant."""
         ...
 
 
@@ -87,8 +95,7 @@ class _Owner(Protocol):
         ...
 
 
-def _observe(guard: _Guard, *, withdrawing: bool) -> _Watch:
-    facts = guard.observe()
+def _validate_watch(facts: _Watch, *, withdrawing: bool) -> _Watch:
     _require(type(facts) is _Watch and type(facts.claim) is Intent and facts.claim.phase == 'intent'
              and facts.mode == ('failed-setup' if withdrawing else 'forward')
              and re.fullmatch('[0-9a-f]{32}', facts.epoch)
@@ -178,15 +185,35 @@ class _Writer:
             self.epoch = current.epoch
             self.checkpoint = self._fingerprint(current)
         else:
-            self.epoch = _observe(self.guard, withdrawing=False).epoch
+            self.epoch = _validate_watch(self.guard.observe(), withdrawing=False).epoch
         self._control()
 
     def _control(self) -> None:
         if self.guard is not None:
-            _require(self.pid == os.getpid() and os.geteuid() == 0)
-            facts = _observe(self.guard, withdrawing=self.verify is None)
-            _require(facts.claim == self.claim and facts.epoch == self.epoch and facts.checkpoint == self.checkpoint)
-            self.check_base()
+            self._confirm(self.guard.observe())
+
+    def _confirm(self, facts: _Watch) -> None:
+        _require(self.pid == os.getpid() and os.geteuid() == 0)
+        _validate_watch(facts, withdrawing=self.verify is None)
+        _require(facts.claim == self.claim and facts.epoch == self.epoch and facts.checkpoint == self.checkpoint)
+        self.check_base()
+
+    @contextmanager
+    def _effect(self, parent: int | None = None, pending: str = '', *,
+                created: int | None = None) -> Iterator[None]:
+        if self.guard is None:  # Historical, unmonitored staging only.
+            yield
+            return
+        # A veto can land even during the last pread. Acquire the grant
+        # afterwards, then re-resolve pins across any wait for the grant.
+        with self.guard.effect() as facts:
+            self._confirm(facts)
+            self._token(pin_only=True)
+            self._paths(parent, pending, created)
+            if self.verify is not None:
+                # The policy can expire while waiting for the forward grant.
+                self._validate_configs()
+            yield
 
     def _destination(self) -> None:
         self.dest, self.check_dest = self.stack.enter_context(self.io._publication_parent('etc/happyranch'))
@@ -195,10 +222,12 @@ class _Writer:
     def _create_destination(self) -> None:
         self.at = 'configuration directory'
         self._check()
-        fd = self.io._open_new_stage(self.etc, 'happyranch', self.stack)
+        with self._effect():
+            fd = self.io._open_new_stage(self.etc, 'happyranch', self.stack)
         self.io._check_directory(fd, 'etc/happyranch', (0o700, self.io.root_owner))
         self._check(created=fd)
-        os.fchmod(fd, 0o755)
+        with self._effect(created=fd):
+            os.fchmod(fd, 0o755)
         os.fsync(fd)
         os.fsync(self.etc)
         self._destination()
@@ -243,13 +272,16 @@ class _Writer:
     def _account(self) -> None:
         _require(Path(files.passwd_entry(self.claim.uid).pw_dir) / '.happyranch' == self.path)
 
-    def _token(self) -> None:
+    def _token(self, *, pin_only: bool = False) -> None:
         uid = self.claim.uid
         with files.directory(self.path.parent, uid) as user_home, files.directory(self.path, uid, private=True) as parent:
             _require(_identity(user_home) == self.user_home and _named(user_home, self.path.name)[:2] == self.home)
             _require(self.home == _identity(parent) and not os.fstat(parent).st_mode & 0o077)
             signature, _ = files.inspect_file(parent, 'daemon.token', uid)
             _require(self.token == signature == files.signature(os.fstat(self.pin)))
+            if pin_only:
+                _require(self.token_fd is not None and files.signature(os.fstat(self.token_fd)) == signature)
+                return
             if self.token_fd is None:
                 self.token_fd = os.open(f'/proc/self/fd/{self.pin}', os.O_RDONLY | os.O_NONBLOCK)
                 self.stack.callback(os.close, self.token_fd)
@@ -308,11 +340,13 @@ class _Writer:
         # Finish native queries before asking for live proof. Recheck local
         # custody across the verifier without another blocking NSS lookup.
         self._live()
-        if final:
-            self.io._validate_configs(self.configs, staged=True)
-        self._control()
         self._token()
+        if self.guard is not None:
+            self._control()
+            self._token(pin_only=True)
         self._paths(parent, pending, created)
+        if final:
+            self._validate_configs()
 
     def _publish(self, parent: int, name: str, data: bytes, *, terminal: Stage | None = None) -> None:
         """CAS the witnessed pair, no-replace the four files. Retain every uncertain entry."""
@@ -321,23 +355,25 @@ class _Writer:
         pending = f'.{name}.pending'
         _require(0 < len(data) <= 65536)
         self._check()
-        fd = os.open(pending, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        fd = None
         try:
+            with self._effect():
+                fd = os.open(pending, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             self._check(parent, pending)
-            created = os.fstat(fd)
-            _require(created.st_nlink == 1 and created.st_size == 0
-                     and _named(parent, pending) == files.signature(created))
-            _require(os.write(fd, data) == len(data))
+            with self._effect(parent, pending):
+                created = os.fstat(fd)
+                _require(created.st_nlink == 1 and created.st_size == 0
+                         and _named(parent, pending) == files.signature(created))
+                _require(os.write(fd, data) == len(data))
             if parent != self.state:
                 _require(inventory._accounts().get('happyranch') == self.service)
             self._check(parent, pending)
-            _require(os.fstat(fd).st_nlink == 1 and _named(parent, pending) == files.signature(os.fstat(fd)))
-            os.fchown(fd, *owner)
-            if self.guard is not None:
-                self._control()
-                self._paths(parent, pending, None)
+            with self._effect(parent, pending):
+                _require(os.fstat(fd).st_nlink == 1 and _named(parent, pending) == files.signature(os.fstat(fd)))
+                os.fchown(fd, *owner)
+            with self._effect(parent, pending):
                 _require(_named(parent, pending) == files.signature(os.fstat(fd)))
-            os.fchmod(fd, mode)
+                os.fchmod(fd, mode)
             os.fsync(fd)
             signature = files.signature(os.fstat(fd))
             _checked(parent, pending, signature, owner, mode, data)
@@ -353,10 +389,13 @@ class _Writer:
                 # the protected CAS while the torn pair and pending name
                 # still veto both writers, then renew every delayed check.
                 self._check(parent, pending, final=True)
-                self._advance(terminal, signature)
+                with self._effect(parent, pending):
+                    _require(_named(parent, pending) == signature == files.signature(os.fstat(fd)))
+                    self._advance(terminal, signature)
             self._check(parent, pending, final=True)
-            _require(_named(parent, pending) == signature)
-            self.io._rename_provision_entry(parent, pending, name, updating=parent == self.state)
+            with self._effect(parent, pending):
+                _require(_named(parent, pending) == signature == files.signature(os.fstat(fd)))
+                self.io._rename_provision_entry(parent, pending, name, updating=parent == self.state)
             os.fsync(parent)
             final = files.signature(os.fstat(fd))
             _require(final[:4] == signature[:4] and final[5] == signature[5])
@@ -368,7 +407,8 @@ class _Writer:
                 self.members[name] = final
             self._check()
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
     def _bind(self, binding: Stage) -> None:
         self._publish(self.state, NAME, binding.encode())
@@ -376,7 +416,8 @@ class _Writer:
         _require(record.current(self.state, self.io.root_owner) == binding)
         self._check()
         if self.guard is not None and not binding.retired:
-            self._advance(binding)
+            with self._effect():
+                self._advance(binding)
             self._check()
 
     def _readback(self, binding: Stage) -> None:
@@ -391,10 +432,15 @@ class _Writer:
         _require(record.current(self.state, self.io.root_owner) == binding)
         self._check(final=True)
 
+    def _validate_configs(self) -> None:
+        # Only withdrawal has no live verifier. Reconstruct and validate
+        # the original inert bytes even when their serving window has ended.
+        self.io._validate_configs(self.configs, staged=True, require_current=self.verify is not None)
+
     def _render(self, tenant: str, issued: str) -> None:
         self.configs = self.io._identity_configs(tenant, self.claim.home_id, self.claim.connector_id,
                                                  self.claim.control_plane_id, issued)
-        self.io._validate_configs(self.configs, staged=True)
+        self._validate_configs()
         self.data = {**self.configs, 'daemon.token': self.secret}
 
     def run(self, observe: bool) -> Stage:
@@ -463,9 +509,9 @@ class _Writer:
             # directory, pair and all names after it, including this pin.
             self._control()
             self._token()
-            self._paths(None, '', None)
-            _require(files.signature(os.fstat(pin)) == self.members[name] == _named(self.dest, name))
-            os.unlink(name, dir_fd=self.dest)
+            with self._effect():
+                _require(files.signature(os.fstat(pin)) == self.members[name] == _named(self.dest, name))
+                os.unlink(name, dir_fd=self.dest)
             _require(os.fstat(pin).st_nlink == 0)
             del self.members[name]
             self._paths(None, '', None)
@@ -518,7 +564,7 @@ def _withdraw(io: ManagedInstaller, held: int, guard: _Guard) -> None:
     writer = None
     try:
         _require(os.geteuid() == 0 and io.root == inventory._ROOT and io.root_owner == inventory._OWNER)
-        watch = _observe(guard, withdrawing=True)
+        watch = _validate_watch(guard.observe(), withdrawing=True)
         with ExitStack() as stack:
             writer = _Writer(io, held, watch.claim, None, stack, guard)
             writer.retire()

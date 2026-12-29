@@ -649,9 +649,12 @@ staging and unfinished withdrawal. A torn publication can instead yield
 `source-uncertain`. Neither result proves that Home served or that
 abandonment is safe. Only an independent installed owner with continuous
 history from before staging could withdraw an inert failed setup. That
-owner is unavailable here. Leave any `partial_cleanup` fenced. A retained
-retired pair can coexist with a free inspection result. It preserves the
-generation and supplies no proof of Turn off.
+owner is unavailable here. Policy expiry alone neither authorizes removal
+nor prevents that owner from verifying interrupted cleanup. A veto or
+history gap during a read can leave a pending entry. Preserve it and
+leave any `partial_cleanup` fenced. A retired pair can coexist with a free
+inspection result. It preserves the generation and supplies no proof of
+Turn off.
 Preserve the source pair, pending entries and configuration directory
 for the owning administrator. Never copy, display or remove a token to
 reconcile a lost reply. No operator stage, retry or cleanup command exists.

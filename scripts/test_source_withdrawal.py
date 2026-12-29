@@ -5,16 +5,18 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
 
-from runtime.remote_access import source_inventory as inventory, source_provision, source_record
+from runtime.remote_access import installer, source_inventory as inventory, source_provision, source_record
 from runtime.remote_access.installer import InstallerError
 from runtime.remote_access.source_ownership import _SourceStore
 from runtime.remote_access.source_record import ANCHOR, NAME, Conflict
@@ -32,6 +34,7 @@ class Native:
         self.observed: dict[str, Any] = {}
         self.inhibited = (*inventory.INERT, *inventory.MANAGED)
         self.failed = True
+        self.gate = threading.Lock()
         self.holders: set[int] = set()
         self.writers: set[int] = set()
         self._append('watch', os.urandom(16).hex())
@@ -60,8 +63,9 @@ class Native:
     def hold(self, *, withdraw: bool) -> Iterator[Native]:
         tid = threading.get_ident()
         if withdraw:
-            if self.failed and not (self.path / 'veto').exists():
-                self._append('veto', 'failed-setup')
+            with self.gate:
+                if self.failed and not (self.path / 'veto').exists():
+                    self._append('veto', 'failed-setup')
         else:
             self.writers.add(tid)
         self.holders.add(tid)
@@ -92,6 +96,11 @@ class Native:
             authority=(), trust=(), sidecar=(), persistent=(), gaps=(), jobs=(), restarts=(),
             processes=(), cgroups=(), holders=(), sockets=(), transports=())
         return replace(facts, **self.observed)
+
+    @contextmanager
+    def effect(self) -> Iterator[Any]:
+        with self.gate:
+            yield self.observe()
 
     def advance(self, previous: str, current: str) -> None:
         with (self.path / 'watch').open() as stream:
@@ -525,3 +534,149 @@ def test_terminal_reply_loss(monitored: Any, monkeypatch: pytest.MonkeyPatch) ->
         with v.store()._exclusive() as held, pytest.raises(Conflict):
             source_record.release_epoch(held, v.io.root_owner)
         fenced(v)
+
+
+@pytest.mark.parametrize('cut', ['sidecar', 'unlink', 'retirement'])
+def test_late_source_read(monitored: Any, monkeypatch: pytest.MonkeyPatch, cut: str) -> None:
+    """Lose authority inside the last source pread, before the effect syscall."""
+    v = monitored
+    with isolated(v, monkeypatch), ThreadPoolExecutor(max_workers=1) as pool:
+        if cut != 'sidecar':
+            v.new().stage(v.intent, v.verify)
+        pending = v.dest / '.sidecar.json.pending' if cut == 'sidecar' else v.state / f'.{ANCHOR}.pending'
+        sync, advance, read, unlink = os.fsync, v.control.advance, os.pread, os.unlink
+        armed = False
+        reads = []
+        effects = []
+
+        def flushed(fd: int) -> None:
+            nonlocal armed
+            sync(fd)
+            if cut == 'sidecar' and os.readlink(f'/proc/self/fd/{fd}') == str(pending):
+                armed = True
+
+        def checkpoint(previous: str, current: str) -> None:
+            nonlocal armed
+            advance(previous, current)
+            if cut == 'retirement' and json.loads((v.state / NAME).read_bytes())['phase'] == 'retired':
+                assert pending.exists() and (v.control.path / 'watch').read_text().splitlines()[-1] == current
+                armed = True
+
+        def interrupt(fd: int, length: int, offset: int) -> bytes:
+            data = read(fd, length, offset)
+            if not os.path.samestat(os.fstat(fd), v.source.stat()):
+                return data
+            if cut == 'unlink':
+                if sys._getframe(2).f_code.co_name != '_remove':
+                    return data
+                assert journal(v)['phase'] == 'removing' and journal(v)['removed'] == 0
+            elif not armed:
+                return data
+            reads.append(cut)
+            # Publication checks the source before and after native queries.
+            if len(reads) == (1 if cut == 'unlink' else 2):
+                if cut == 'sidecar':
+                    assert pending.exists()
+                    with pytest.raises(Conflict, match='^partial_cleanup: withdrawal pending$'):
+                        pool.submit(v.new().withdraw).result(timeout=5)
+                    assert (v.control.path / 'veto').read_text() == 'failed-setup\n'
+                else:
+                    v.control.observed['gaps'] = ('lost',)
+            return data
+
+        def remove(name: str, *, dir_fd: int) -> None:
+            effects.append(name)
+            unlink(name, dir_fd=dir_fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, 'fsync', flushed)
+            patch.setattr(v.control, 'advance', checkpoint)
+            patch.setattr(os, 'pread', interrupt)
+            patch.setattr(os, 'unlink', remove)
+            if cut == 'sidecar':
+                with pytest.raises(Conflict, match='fenced at sidecar.json'):
+                    v.new().stage(v.intent, v.verify)
+            else:
+                with pytest.raises(Conflict, match='partial_cleanup: ' + (FILES[-1] if cut == 'unlink' else ANCHOR)):
+                    v.new().withdraw()
+        assert reads == [cut] * (1 if cut == 'unlink' else 2)
+        if cut == 'sidecar':
+            assert sorted(os.listdir(v.dest)) == [pending.name, FILES[0]]
+            assert journal(v)['phase'] == 'staging' and not effects
+        elif cut == 'unlink':
+            assert not effects and set(os.listdir(v.dest)) == set(FILES)
+            assert journal(v)['phase'] == 'removing' and journal(v)['removed'] == 0
+        else:
+            assert effects == list(reversed(FILES)) and not os.listdir(v.dest)
+        epoch, admitted = None, False
+        with v.store()._exclusive() as held:
+            try:
+                epoch = source_record.release_epoch(held, v.io.root_owner)
+            except Conflict:
+                pass
+        try:
+            with v.io._release_operation():
+                admitted = True
+        except InstallerError as error:
+            assert str(error) == 'source ownership uncertain'
+        assert (pending.exists(), epoch, admitted) == (cut != 'unlink', None, False)
+        if cut == 'retirement':
+            assert status(v) == 'source-uncertain' and (v.state / ANCHOR).read_bytes() != pending.read_bytes()
+        with pytest.raises(Conflict):
+            v.store().claim(v.other, lambda: v.other)
+        before = _snapshot(v)
+        with pytest.raises(Conflict, match='partial_cleanup'):
+            v.new().withdraw()
+        assert _snapshot(v) == before
+
+
+@pytest.mark.parametrize('repeat', [False, True], ids=['resume', 'repeat'])
+def test_aged_withdrawal(monitored: Any, monkeypatch: pytest.MonkeyPatch, repeat: bool) -> None:
+    v = monitored
+    with isolated(v, monkeypatch):
+        stage = v.new().stage(v.intent, v.verify)
+        advance, unlink = v.control.advance, os.unlink
+        removed = []
+
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return (datetime.fromisoformat(stage.issued_at) + timedelta(seconds=3601)).astimezone(tz)
+
+        def checkpoint(previous: str, current: str) -> None:
+            advance(previous, current)
+            if journal(v)['phase'] == 'withdrawing' and journal(v)['removed'] == 1:
+                raise OSError('lost reply after first result')
+
+        def remove(name: str, *, dir_fd: int) -> None:
+            unlink(name, dir_fd=dir_fd)
+            removed.append(name)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(installer, 'datetime', Later)
+            with pytest.raises(Conflict):
+                v.new().readback(v.intent, v.verify)
+        if repeat:
+            v.new().withdraw()
+            assert journal(v)['phase'] == 'retired'
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(v.control, 'advance', checkpoint)
+                with pytest.raises(Conflict, match='partial_cleanup'):
+                    v.new().withdraw()
+            assert journal(v)['phase'] == 'withdrawing' and journal(v)['removed'] == 1
+            assert set(os.listdir(v.dest)) == set(FILES[:3])
+        before = _snapshot(v), (v.control.path / 'watch').read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(installer, 'datetime', Later)
+            patch.setattr(os, 'unlink', remove)
+            v.new().withdraw()
+        assert removed == ([] if repeat else list(reversed(FILES[:3])))
+        assert journal(v)['phase'] == 'retired' and journal(v)['removed'] == 4
+        assert not os.listdir(v.dest) and status(v) == 'free-matching'
+        if repeat:
+            assert before == (_snapshot(v), (v.control.path / 'watch').read_bytes())
+        with v.store()._exclusive() as held:
+            assert source_record.release_epoch(held, v.io.root_owner) == v.intent.generation
+        with pytest.raises(Conflict):
+            v.store().claim(v.intent, v.verify)

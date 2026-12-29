@@ -106,10 +106,16 @@ setup monitored since before its first effect. The independent installed
 owner must persist the veto before waiting, inhibit all starts including
 sockets, drain writers and hold the guard through release. Require both
 continuous proof of no authority, trust, sidecar execution or persistent
-state and fresh quiescent inventory. Under both locks witness each exact
-removal intent, verify unlink, sync and check absence before recording
-progress. Only the same operation with intact proof can resume. Keep
-uncertain residue fenced. Verified retirement retains the generation
+state and fresh quiescent inventory. Keep slow source reads outside the
+grant for each mutation. Recheck pins after waiting and hold the grant
+through the effect, including the last witness rename. Only inactive
+withdrawal and its repeat can verify the original inert configuration
+after policy expiry. Forward staging and readback require freshness.
+
+Under both locks witness each exact removal intent, verify unlink, sync
+and check absence before recording progress. Only the same operation
+with intact proof can resume. Keep uncertain residue fenced. Verified
+retirement retains the generation
 across lost replies and successor claims. The installed owner and wiring
 remain outstanding. No live cleanup, revoke substitute, Turn off or
 `--home` availability follows.

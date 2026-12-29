@@ -181,9 +181,16 @@ fresh absence. One crash can leave a recoverable checkpoint or a torn
 publication. Absence without a durable result blocks recovery.
 
 `Verify` and `Release` abstract clean readback and durable terminal
-publication. Loss before release blocks it. `Repeat` represents fresh
-observation after completion, including a lost reply. `Take` requires
-release. The model assumes an independent owner enforcing continuous
+publication. Loss before release blocks it. A veto during a forward read
+precedes `Publish` and prevents it. Loss during a final source read
+precedes `Unlink` or `Release`. The owner must serialize each effect
+with loss after the read and keep the grant until the effect finishes.
+The model has no policy clock. Expiry alone does not block `Recover`
+or `Repeat` for an inert setup with intact evidence.
+
+`Repeat` represents fresh observation after completion, including a lost
+reply. `Take` requires release. The model assumes an independent owner
+enforcing continuous
 inhibition and history, serialized writers, exact identities and reliable
 detection of lost proof. Weak fairness of `Progress` assumes enabled
 cleanup or refusal eventually runs. It guarantees settlement after the
