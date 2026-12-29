@@ -121,9 +121,11 @@ class _Writer:
         self.stack.callback(os.close, self.pin)
         _require(files.signature(os.fstat(self.pin)) == self.token and files._mount(self.pin) == files._mount(parent))
 
+    def _account(self) -> None:
+        _require(Path(files.passwd_entry(self.claim.uid).pw_dir) / '.happyranch' == self.path)
+
     def _token(self) -> None:
         uid = self.claim.uid
-        _require(Path(files.passwd_entry(uid).pw_dir) / '.happyranch' == self.path)
         with files.directory(self.path.parent, uid) as user_home, files.directory(self.path, uid, private=True) as parent:
             _require(_identity(user_home) == self.user_home and _named(user_home, self.path.name)[:2] == self.home)
             _require(self.home == _identity(parent) and not os.fstat(parent).st_mode & 0o077)
@@ -170,11 +172,25 @@ class _Writer:
                 except (Conflict, OSError):
                     raise _Residue(name) from None
 
-    def _check(self, parent: int | None = None, pending: str = '', *, created: int | None = None) -> None:
+    def _check(self, parent: int | None = None, pending: str = '', *,
+               created: int | None = None, final: bool = False) -> None:
         self._live()
         self._paths(parent, pending, created)
+        self._account()
         self._token()
+        self._account()
+        if final:
+            # The full survey admitted a matching package. Neither flock
+            # prevents a native start from queuing during sync or NSS.
+            try:
+                inventory._services('matching')
+            except LookupError:
+                raise _Residue('source inventory') from None
+        # Finish native queries before asking for live proof. Recheck local
+        # custody across the verifier without another blocking NSS lookup.
         self._live()
+        if final:
+            self.io._validate_configs(self.configs, staged=True)
         self._token()
         self._paths(parent, pending, created)
 
@@ -208,7 +224,7 @@ class _Writer:
                     _require(record._read(parent, self.io.root_owner, key) == expected)
             else:
                 _require(inventory._accounts().get('happyranch') == self.service)
-            self._check(parent, pending)
+            self._check(parent, pending, final=True)
             _require(_named(parent, pending) == signature)
             self.io._rename_provision_entry(parent, pending, name, updating=parent == self.state)
             os.fsync(parent)
@@ -238,9 +254,8 @@ class _Writer:
             owner, mode = self._custody(name)
             _checked(self.dest, name, self.members[name], owner, mode, self.data[name])
         self.at = 'final proof and witness'
-        self.io._validate_configs(self.configs, staged=True)
         _require(record.current(self.state, self.io.root_owner) == binding)
-        self._check()
+        self._check(final=True)
 
     def run(self, observe: bool) -> Stage:
         current = record.current(self.state, self.io.root_owner)

@@ -15,7 +15,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import pytest
 
@@ -232,13 +232,49 @@ def _replace_user_home(source: Path) -> None:
     (old / '.happyranch').rename(source.parent)
 
 
-@pytest.mark.parametrize('fault', ['revoked', 'token', 'bytes', 'home', 'user-home', 'state', 'destination',
-                                   'member', 'pending', 'collision', 'service'])
+def _queue_helper(patch: pytest.MonkeyPatch, seen: list[str]) -> None:
+    def query(*args: str) -> str:
+        if 'list-jobs' in args:
+            seen.append('queued')
+            return f'1 {inventory.HELPER} start waiting'
+        return _native(*args)
+
+    patch.setattr(inventory, '_query', query)
+
+
+def _late_passwd(patch: pytest.MonkeyPatch, source: Path, lose: Callable[[], None]) -> None:
+    """Change native evidence during the unchanged NSS reply after the input reread."""
+    read, lookup = os.pread, pwd.getpwall
+
+    def delayed() -> Any:
+        rows = lookup()
+        patch.setattr(pwd, 'getpwall', lookup)
+        lose()
+        return rows
+
+    def compare(fd: int, size: int, offset: int) -> bytes:
+        assert os.path.samestat(os.fstat(fd), source.stat())
+        data = read(fd, size, offset)
+        patch.setattr(os, 'pread', read)
+        patch.setattr(pwd, 'getpwall', delayed)
+        return data
+
+    patch.setattr(os, 'pread', compare)
+
+
+@pytest.mark.parametrize('fault', ['revoked', 'late-passwd', 'queued', 'token', 'bytes', 'home', 'user-home',
+                                   'state', 'destination', 'member', 'pending', 'collision', 'service'])
 def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     v = claimed
     pending = v.dest / '.sidecar.json.pending'
     reached = []
+    seen = []
     sync = os.fsync
+
+    def revoke() -> None:
+        assert pending.exists()
+        seen.append('late-passwd')
+        v.live = None
 
     def delay(fd: int) -> None:
         sync(fd)
@@ -247,6 +283,10 @@ def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, faul
         reached.append(True)
         if fault == 'revoked':
             v.live = None
+        elif fault == 'late-passwd':
+            _late_passwd(patch, v.source, revoke)
+        elif fault == 'queued':
+            _queue_helper(patch, seen)
         elif fault == 'token':
             _exchange(v.source)
         elif fault == 'bytes':
@@ -274,11 +314,18 @@ def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, faul
         else:
             monkeypatch.setattr(inventory, '_query', native)
 
-    monkeypatch.setattr(os, 'fsync', delay)
     with isolated(v, monkeypatch):
-        with pytest.raises(REFUSAL):
+        with monkeypatch.context() as patch, pytest.raises(REFUSAL):
+            patch.setattr(os, 'fsync', delay)
             v.store().stage(v.intent, v.verify)
         assert reached == [True]
+        if fault in ('late-passwd', 'queued'):
+            assert seen == [fault]
+            assert set(os.listdir(v.dest)) == {FILES[0], pending.name}
+            assert set(os.listdir(v.state)) == {NAME, ANCHOR}
+            data = (v.state / NAME).read_bytes()
+            assert json.loads(data)['claim'] == json.loads(v.intent.encode())
+            assert (v.state / ANCHOR).read_bytes() == hashlib.sha256(data).hexdigest().encode()
         directory = v.dest.with_name('detached') if fault == 'destination' else v.dest
         assert (directory / pending.name).exists()
         if fault == 'collision':
@@ -484,9 +531,13 @@ def test_delayed_writer(claimed: Any, monkeypatch: pytest.MonkeyPatch, winner: s
             v.store().claim(other, lambda: other)
 
 
-@pytest.mark.parametrize('loss', ['consent', 'policy'])
+@pytest.mark.parametrize('loss', ['consent', 'policy', 'stage-passwd', 'stage-queued',
+                                  'fresh-passwd', 'fresh-queued'])
 def test_final_readback_loss(claimed: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
     v = claimed
+    if loss.startswith(('stage-', 'fresh-')):
+        _late_readback(v, monkeypatch, loss)
+        return
     observed = []
     sync = os.fsync
 
@@ -513,6 +564,57 @@ def test_final_readback_loss(claimed: Any, monkeypatch: pytest.MonkeyPatch, loss
         else:
             with pytest.raises(Conflict, match='policy.json'):
                 v.store().readback(v.intent, v.verify)
+        fenced(v)
+
+
+def _late_readback(v: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
+    seen = []
+    snapshots = []
+
+    def lose() -> None:
+        seen.append('passwd')
+        snapshots.append(metadata(v.root))
+        if loss.endswith('queued'):
+            _queue_helper(patch, seen)
+        else:
+            v.live = None
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        stream = original(*args, **kwargs)
+        if (Path(os.readlink(f'/proc/self/fd/{stream.fileno()}')) == v.dest / FILES[-1]
+                and json.loads((v.state / NAME).read_bytes())['phase'] == 'staged'):
+            # The complete pair exists and the reader has opened the last member for data.
+            seen.append('copy')
+            _late_passwd(patch, v.source, lose)
+        return stream
+
+    with isolated(v, monkeypatch):
+        fresh = loss.startswith('fresh-')
+        staged = v.store().stage(v.intent, v.verify) if fresh else None
+        before = metadata(v.root) if fresh else None
+        with monkeypatch.context() as patch:
+            original = builtins.open
+            patch.setattr(builtins, 'open', observe)
+            action = v.store().readback if fresh else v.store().stage
+            with pytest.raises(Conflict, match='final proof and witness'):
+                action(v.intent, v.verify)
+                pytest.fail(f'{loss} returned success after {seen}')
+            assert seen == ['copy', 'passwd'] + (['queued'] if loss.endswith('queued') else [])
+            with pytest.raises(Conflict):
+                v.store().readback(v.intent, v.verify)
+        assert set(os.listdir(v.dest)) == set(FILES)
+        assert set(os.listdir(v.state)) == {NAME, ANCHOR}
+        assert snapshots == [metadata(v.root)]
+        if fresh:
+            assert snapshots == [before]
+        v.live = v.intent
+        with pytest.raises(Conflict):
+            v.store().readback(v.intent, lambda: v.other)
+        recovered = v.store().readback(v.intent, v.verify)
+        assert recovered.claim == v.intent and (not fresh or recovered == staged)
+        assert recovered.encode() == (v.state / NAME).read_bytes()
+        assert recovered.anchor() == (v.state / ANCHOR).read_bytes()
+        assert snapshots == [metadata(v.root)]
         fenced(v)
 
 

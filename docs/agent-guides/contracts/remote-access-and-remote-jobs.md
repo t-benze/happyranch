@@ -1627,6 +1627,12 @@ inventory. Only after admission can it open the pinned regular file for
 data. Require mode 0600, one link, 1–4096 bytes, stable names, identity,
 custody and equal bytes throughout.
 
+Before each rename and at the end of readback, finish account lookups,
+refresh the non-activating service and job checks, then require live proof.
+Recheck policy freshness, pinned names and input equality across that
+verification. Neither ownership lock prevents native jobs from queuing.
+These observations cannot make native state and publication atomic.
+
 Before creating a destination or writing any member, replace the intent and
 witness under CAS with `source-stage@1` in phase `staging` and its matching
 anchor. The root-only record (at most 4096 bytes) embeds the exact original
