@@ -373,8 +373,16 @@ Before capture the parent always runs a separate isolated companion in task
 scratch with a fresh invented eligible database. It uses the original logical
 helpers, checks durable checkpoint and positive row progress, retained data,
 protected output, settlement, reap and deletion. The result remains
-`incomplete` even when this bounded work qualifies. A preflight failure
-stops capture. Recheck both producers independently at the end against the
+`incomplete` even when this bounded work qualifies.
+
+A dedicated Linux child subreaper owns only the companion process tree.
+It starts before the exercise and waits for the original child and any
+adopted helpers within the same 75 seconds. An adopted helper fails the
+exercise even if it later exits cleanly. Delete companion scratch only after
+the owner confirms no children remain and the parent reaps the owner.
+If settlement cannot be proved, leave the private directory in place and
+report `integrity_companion_cleanup_unresolved` without a path or reap credit.
+Every preflight failure stops capture. Recheck both producers independently at the end against the
 same attempt, verified commit and measured mounted bytes. Verify the clean
 guarded checkout independently before use and at handoff. Neither producer
 can supply missing evidence for the other. Keep identities, rosters, source

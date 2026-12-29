@@ -4229,8 +4229,14 @@ full-only, mixed and deferred validation, missing or misdirected work,
 suppressed delivery, unsettled bounded returns and loss of either producer.
 A fresh private companion runs real bounded logical helpers against separate
 invented storage. Check the incomplete outcome, checkpoint and row advance,
-retained data, reap and deletion. Both writers must fail a missing gate even
-when log order is correct. Refusal cases check the original selected catch,
+retained data, reap and deletion. The preflight cases hold a real logical
+helper on a private input pipe during child death, outer timeout and a failed
+inner wait. They check that the directory survives while the helper is pending
+and that a terminal wait precedes removal. On lost wait evidence both writers
+must report unresolved cleanup without a path, and the fixture independently
+reaps the helper before removing retained scratch. No preflight failure may
+reach capture. Both writers must fail a missing gate even when log order is
+correct. Refusal cases check the original selected catch,
 both response orders and the strict cutoff. Use a durable job for the full
 file, with private task scratch and a clean environment before imports.
 These diagnostics grant no live-copy or release credit.

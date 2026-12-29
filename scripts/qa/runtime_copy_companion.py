@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing, contextmanager
+from contextlib import closing
+import ctypes
+import errno
 import hashlib
 import importlib.metadata
 import json
 import logging
 import os
 from pathlib import Path
+import shutil
+import signal
 import stat
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 import time
 import tomllib
 from types import SimpleNamespace
@@ -91,40 +95,78 @@ def attest(challenge, role, phase):
     return identity(challenge, role, phase, os.getpid())
 
 
-@contextmanager
-def scratch():
-    directory = TemporaryDirectory(prefix='qa-integrity-')
-    root = Path(directory.name)
+class CleanupUnresolved(RuntimeError):
+    """No positive proof that the private tree can be released."""
+
+
+def communicate(child: subprocess.Popen, body: bytes, cutoff: float, deadline: float) -> bytes | None:
+    # Popen.__exit__ can wait indefinitely. Keep even the direct kill/wait
+    # within the same deadline and never turn late completion into success.
     try:
-        with directory:
-            check(stat.S_IMODE(root.stat().st_mode) == 0o700)
-            yield root
+        data, _ = child.communicate(body, timeout=max(0, cutoff - time.monotonic()))
+        return data if child.returncode == 0 else None
+    except Exception:
+        child.kill()
+        child.wait(timeout=max(0, deadline - time.monotonic()))
+        return None
     finally:
-        check(not os.path.lexists(root))
+        child.stdin.close()
+        child.stdout.close()
 
 
-def run_companion(challenge):
-    """One original child, one private pipe, no cached result or copy-owned fields."""
-    with scratch() as root:
+def supervise(deadline: float) -> None:
+    """Dedicated, single-purpose Linux parent. No other work runs in this interpreter."""
+    check(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL)
+    check(ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0)  # PR_SET_CHILD_SUBREAPER
+    body = sys.stdin.buffer.read()
+    child = subprocess.Popen([sys.executable, '-B', '-m', 'scripts.qa.runtime_copy_companion'],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    data = communicate(child, body, deadline - 2, deadline)
+    # The direct child is reaped. Only descendants of that child can now
+    # belong to us, even if setsid or a failed spawn observation hid a helper.
+    # Any adoption invalidates the exercise, even if the last wait succeeds.
+    while time.monotonic() < deadline:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError as error:
+            check(error.errno == errno.ECHILD)
+            print(json.dumps(dict(settled=True, pid=child.pid,
+                                  data=data.hex() if data and len(data) < 4096 else None)))
+            return
+        data = None
+        if not pid:
+            time.sleep(.01)
+    raise CleanupUnresolved
+
+
+def run_companion(challenge: dict) -> tuple[dict, int]:
+    """Keep deletion outside both the exercise and its independent wait owner."""
+    root = Path(mkdtemp(prefix='qa-integrity-'))
+    # No TemporaryDirectory finalizer. Lost custody must survive exception
+    # unwinding, GC and interpreter shutdown without removing the database.
+    try:
+        check(stat.S_IMODE(root.stat().st_mode) == 0o700)
         env = dict(PATH='/usr/bin:/bin', PYTHONPATH=str(SOURCE), PYTHONNOUSERSITE='1',
                    PYTHONDONTWRITEBYTECODE='1', LC_ALL='C.UTF-8')
         for key in ('HOME','HAPPYRANCH_DAEMON_HOME','XDG_CACHE_HOME','TMPDIR'):
             (root / key).mkdir(mode=0o700)
             env[key] = str(root / key)
-        with subprocess.Popen([sys.executable, '-B', '-m', 'scripts.qa.runtime_copy_companion'],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                env=env, cwd=root) as child:
-            # The component has its own 48 s cancellation and helper cleanup
-            # budget. Keep the outer bound separate from either daemon clock.
-            try:
-                data, _ = child.communicate(json.dumps(challenge).encode(), timeout=75)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
-                raise
-            check(child.returncode == 0 and len(data) < 4096)
-            result = json.loads(data, object_pairs_hook=unique)
-    return result, child.pid
+        # Reserve the last second for the owner's own exit and reap. The 48 s
+        # exercise and all cleanup share the original 75 s outer bound.
+        deadline = time.monotonic() + 75
+        owner = subprocess.Popen([sys.executable, '-B', '-m', 'scripts.qa.runtime_copy_companion',
+                                  '--supervise', str(deadline - 1)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env=env, cwd=root)
+        packet = communicate(owner, json.dumps(challenge).encode(), deadline - .5, deadline)
+        proof = json.loads(packet, object_pairs_hook=unique)
+        check(proof['settled'] is True and type(proof['pid']) is int and proof['pid'] > 1)
+        shutil.rmtree(root)
+        check(not os.path.lexists(root))
+    except Exception as error:
+        raise CleanupUnresolved from error
+    check(proof['data'] is not None)
+    return json.loads(bytes.fromhex(proof['data']), object_pairs_hook=unique), proof['pid']
 
 
 def grade_companion(receipt, challenge):
@@ -274,7 +316,9 @@ async def exercise():
     check(False)
 
 
-if __name__ == '__main__':
+if __name__ == '__main__' and sys.argv[1:2] == ['--supervise']:
+    supervise(float(sys.argv[2]))
+elif __name__ == '__main__':
     challenge = json.load(sys.stdin, object_pairs_hook=unique)
     check(build() == challenge['build'])
     binding = attest(challenge, 'companion', 'preflight')

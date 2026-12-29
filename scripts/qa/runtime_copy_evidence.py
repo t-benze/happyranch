@@ -44,7 +44,8 @@ OUTCOME = ('PASS', 'FAIL', 'NOT RUN', 'NOT EXERCISED')
 ERRORS = set("""JSONDecodeError OSError PermissionError FileNotFoundError ProcessLookupError TimeoutExpired
 TimeoutError ValueError RuntimeError KeyError TypeError OperationalError DatabaseError IntegrityError
 FileExistsError URLError ConnectionError UnicodeDecodeError other""".split())
-FAILURES = ERRORS | set("""integrity_companion_failed synthetic_copy_failed venue_failed_before_observations runtime_tree_deletion_failed
+FAILURES = ERRORS | set("""integrity_companion_failed integrity_companion_cleanup_unresolved
+synthetic_copy_failed venue_failed_before_observations runtime_tree_deletion_failed
 active_not_registered adapter_artifact_hash_changed adapter_executable_not_absolute adapter_not_captured
 binary_registry_outside_copy_view capture_source_unreadable cleanup_spool_contains_database
 cleanup_spool_symlink cleanup_spool_unsupported_entry configuration_outside_copy_view

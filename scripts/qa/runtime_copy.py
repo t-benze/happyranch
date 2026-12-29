@@ -1365,6 +1365,8 @@ def main() -> int:
         challenge = dict(build=companion.build(), attempt=uuid.uuid4().hex)
         try:
             parent_receipt = companion.run_companion(challenge)
+        except companion.CleanupUnresolved as error:
+            raise QaRefusal('integrity_companion_cleanup_unresolved') from error
         except Exception as error:
             raise QaRefusal('integrity_companion_failed') from error
         require(companion.grade_companion(parent_receipt, challenge)['status'] == 'PASS'

@@ -2431,18 +2431,147 @@ def check_grade(grade, case, lights):
             assert boot['suppressed'] == (int(hidden) + int(i and case.startswith('hidden')))
 
 
+def pending_logical(control: Path, fault: str) -> None:
+    """Stand in for the failing companion, with a real separate-session helper blocked on input."""
+    from runtime.daemon.org_integrity_monitor import helper_argv
+
+    with (control / 'input').open('rb') as stream:
+        helper = subprocess.Popen(helper_argv('logical'), stdin=stream, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+    assert helper.poll() is None and os.getsid(helper.pid) == helper.pid
+    (control / 'owned').write_text(str(helper.pid))
+    if fault == 'outer-timeout':
+        helper.wait(timeout=15)  # The real outer timeout must cut this short.
+    elif fault == 'inner-wait':
+        try:
+            helper.wait(timeout=.02)
+        except subprocess.TimeoutExpired:
+            (control / 'wait-failed').touch()
+            raise
+    os._exit(17)
+
+
+def observe_adoption(control: Path, fault: str) -> None:
+    """Run the real private owner. Record kernel waits independently of its report."""
+    import runpy
+
+    waitpid = os.waitpid
+    def observe(pid: int, flags: int) -> tuple[int, int]:
+        result = waitpid(pid, flags)
+        if pid == -1 and flags == os.WNOHANG:
+            if result[0] == 0:
+                (control / 'pending').touch()
+                if fault == 'lost-wait':
+                    raise OSError('secret-canary')
+            else:
+                (control / 'reap').write_text(str(result[0]))
+        return result
+    os.waitpid = observe
+    subprocess.Popen = observe_launch(control, fault)
+    runpy.run_module('scripts.qa.runtime_copy_companion', run_name='__main__')
+
+
+def observe_launch(control: Path, fault: str) -> type:
+    class Launch(subprocess.Popen):
+        def __init__(self, argv: list, *args: object, **kwargs: object) -> None:
+            self.worker = self.owner = False
+            if isinstance(argv, list) and argv[1:4] == ['-B', '-m', 'scripts.qa.runtime_copy_companion']:
+                self.owner = bool(argv[4:])
+                self.worker = not self.owner
+                entry = 'observe_adoption' if self.owner else 'pending_logical'
+                bootstrap = (f'from scripts.test_runtime_copy_diagnostics import {entry}, Path\n'
+                             f'{entry}(Path({str(control)!r}), {fault!r})')
+                argv = [argv[0], '-B', '-c', bootstrap, *argv[4:]]
+                (control / 'root').write_text(str(kwargs.get('cwd', Path.cwd())))
+            super().__init__(argv, *args, **kwargs)
+
+        def communicate(self, *args: object, **kwargs: object) -> tuple:
+            if self.worker and fault == 'outer-timeout':
+                until = time.monotonic() + 10
+                while not (control / 'owned').exists() and time.monotonic() < until:
+                    time.sleep(.01)
+                assert (control / 'owned').exists()
+                kwargs['timeout'] = .02
+                try:
+                    return super().communicate(*args, **kwargs)
+                except subprocess.TimeoutExpired:
+                    (control / 'timed-out').touch()
+                    raise
+            return super().communicate(*args, **kwargs)
+    return Launch
+
+
+@contextmanager
+def outstanding_helper(control: Path, fault: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[list]:
+    """Adopt any escape from the old implementation. Only reap the recorded fixture."""
+    import ctypes
+    import shutil
+    libc = ctypes.CDLL(None)
+    prior = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(prior), 0, 0, 0) == 0
+    os.mkfifo(control / 'input', 0o600)
+    gate = os.open(control / 'input', os.O_RDWR)
+    observations = []
+    remove = shutil.rmtree
+    def disposal(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path).name.startswith('qa-integrity-'):
+            observations.append('reaped' if (control / 'reap').exists() else 'removed before reap')
+        remove(path, *args, **kwargs)
+
+    stop = threading.Event()
+    def release() -> None:
+        try:
+            until = time.monotonic() + 20
+            while not stop.wait(.005) and time.monotonic() < until:
+                if (control / 'pending').exists() and fault != 'lost-wait':
+                    assert Path((control / 'root').read_text()).is_dir()
+                    observations.append('retained')
+                    break
+        finally:
+            os.close(gate)
+
+    monkeypatch.setattr(shutil, 'rmtree', disposal)
+    monkeypatch.setattr(subprocess, 'Popen', observe_launch(control, fault))
+    thread = threading.Thread(target=release)
+    assert libc.prctl(36, 1, 0, 0, 0) == 0
+    try:
+        thread.start()
+        yield observations
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        try:
+            if (control / 'owned').exists() and not (control / 'reap').exists():
+                pid = int((control / 'owned').read_text())
+                until = time.monotonic() + 8
+                while os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    assert time.monotonic() < until
+                    time.sleep(.01)
+                root = Path((control / 'root').read_text())
+                assert root.parent == control and root.name.startswith('qa-integrity-')
+                if root.exists():
+                    remove(root)
+                assert not os.path.lexists(root)
+        finally:
+            assert libc.prctl(36, prior.value, 0, 0, 0) == 0
+
+
 @pytest.mark.parametrize('fault', ['empty','wrong-attempt','role','phase','child','bytes','commit',
                                    'unsettled','zero-pages','zero-rows','malformed','already-attempted',
-                                   'child-refusal'])
+                                   'child-refusal','child-death','outer-timeout','inner-wait','lost-wait'])
 def test_companion_preflight(harness, monkeypatch, capsys, fault):
     module = harness.module
     companion = module.companion
     original = companion.run_companion
     capture = Mock(side_effect=AssertionError('unexpected capture'))
     private = {}
+    outstanding = fault in ('child-death','outer-timeout','inner-wait','lost-wait')
     def damaged(challenge):
         private.update(attempt=challenge['attempt'], digest=challenge['build']['digest'],
                        commit=challenge['build']['commit'])
+        if outstanding:
+            return original(challenge)
         if fault == 'child-refusal':
             return original(dict(challenge, build=dict(challenge['build'], commit='0'*40)))
         data, pid = original(challenge)
@@ -2470,15 +2599,34 @@ def test_companion_preflight(harness, monkeypatch, capsys, fault):
     monkeypatch.setattr(module, 'copy_tree', capture)
     scratch = Path(os.environ['TMPDIR']).parent
     assert not list(scratch.glob('qa-integrity-*'))
-    assert harness.run() == 1
+    with ExitStack() as stack:
+        if outstanding:
+            events = stack.enter_context(outstanding_helper(scratch, fault, monkeypatch))
+        assert harness.run() == 1
+        if outstanding:
+            pid = int((scratch / 'owned').read_text())
+            root = Path((scratch / 'root').read_text())
+            private.update(path=str(root), name=root.name, pid=pid)
+            assert (scratch / 'timed-out').exists() == (fault == 'outer-timeout')
+            assert (scratch / 'wait-failed').exists() == (fault == 'inner-wait')
+            if fault == 'lost-wait':
+                assert events == []
+                assert stat.S_IMODE(root.stat().st_mode) == 0o700
+                assert (scratch / 'pending').exists() and os.waitpid(pid, os.WNOHANG) == (0, 0)
+            else:
+                assert events == ['retained', 'reaped']
+                assert int((scratch / 'reap').read_text()) == pid
+                assert not os.path.lexists(root)
     assert not list(scratch.glob('qa-integrity-*'))
     assert private and not capture.called and not harness.target.exists()
     public = exports(harness, capsys, private=private)
     for result in (public, json.loads(harness.evidence.read_text())):
-        assert result['failure'] == 'integrity_companion_failed'
+        expected = 'integrity_companion_cleanup_unresolved' if fault == 'lost-wait' else 'integrity_companion_failed'
+        assert result['failure'] == expected
         assert result['phase'] == 'companion' and result['end_to_end'] == 'FAIL'
         assert 'venue_exit_code' not in result and 'unfinished_session_setup' not in result
         grade = result['integrity_lifecycle']
         assert grade['status'] == grade['companion']['status'] == 'FAIL'
         assert 'boots' not in grade and not grade['copy']
+        assert grade['companion']['reaped'] is False
         assert result['bytes_freed'] == 0
