@@ -1,4 +1,4 @@
-"""Closed source intent and independent publication witness. Stdlib-only helper sibling."""
+"""Closed source records and independent publication witness. Stdlib-only helper sibling."""
 from __future__ import annotations
 
 import hashlib
@@ -120,12 +120,79 @@ class Intent:
         return hashlib.sha256(self.encode()).hexdigest().encode()
 
 
+PROVISION = ('connector.json', 'sidecar.json', 'policy.json', 'daemon.token')
+Identity = tuple[int, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class Stage:
+    """A binding is a veto even when none of its intended members exist yet."""
+
+    claim: Intent
+    tenant_id: str
+    issued_at: str
+    service: Identity
+    state: Identity
+    etc: Identity
+    destination: Identity
+    user_home: Identity
+    home: Identity
+    token: Identity
+    digests: tuple[str, ...]
+    identities: tuple[Identity, ...] = ()
+
+    @property
+    def phase(self) -> str:
+        return 'staged' if self.identities else 'staging'
+
+    def encode(self) -> bytes:
+        if (self.claim.phase != 'intent' or not re.fullmatch('[0-9a-f]{32}', self.tenant_id)
+                or not re.fullmatch(r'[0-9T:.+-]{25,32}', self.issued_at)
+                or len(self.service) != 2 or not all(101 <= n < 1000 for n in self.service)
+                or len(self.digests) != len(PROVISION)
+                or not all(re.fullmatch('[0-9a-f]{64}', d) for d in self.digests)
+                or (self.identities and (not self.destination or len(self.identities) != len(PROVISION)))):
+            raise Conflict()
+        for values, size in ((self.service, 2), (self.state, 2), (self.etc, 2),
+                             (self.destination, 2 if self.destination else 0), (self.user_home, 2), (self.home, 2),
+                             (self.token, 6), *((v, 6) for v in self.identities)):
+            if len(values) != size or any(type(n) is not int or not 0 <= n < 2**64 for n in values):
+                raise Conflict()
+        members = {name: dict(digest=self.digests[i], identity=self.identities[i] if self.identities else None)
+                   for i, name in enumerate(PROVISION)}
+        return json.dumps(dict(format='source-stage@1', phase=self.phase, claim=json.loads(self.claim.encode()),
+                               tenant_id=self.tenant_id, issued_at=self.issued_at, service=self.service,
+                               state=self.state, etc=self.etc, destination=self.destination,
+                               user_home=self.user_home, home=self.home,
+                               token=self.token, members=members), sort_keys=True, separators=(',', ':')).encode()
+
+    @classmethod
+    def parse(cls, data: bytes) -> Stage:
+        try:
+            obj = json.loads(data)
+            claim = Intent.parse(json.dumps(obj['claim'], sort_keys=True, separators=(',', ':')).encode())
+            items = [obj['members'][name] for name in PROVISION]
+            result = cls(claim, obj['tenant_id'], obj['issued_at'],
+                         *(tuple(obj[k]) for k in ('service', 'state', 'etc', 'destination', 'user_home', 'home', 'token')),
+                         tuple(item['digest'] for item in items),
+                         tuple(tuple(item['identity']) for item in items) if obj['phase'] == 'staged' else ())
+            if result.encode() == data:
+                return result
+        except (ValueError, AttributeError, TypeError, KeyError, RecursionError, OverflowError):
+            pass
+        raise Conflict()
+
+    def anchor(self) -> bytes:
+        return hashlib.sha256(self.encode()).hexdigest().encode()
+
+
 def _read(directory, owner, name):
+    limit = 4096 if name == NAME else 1024
     try:
         before = os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return None
-    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 1024
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit
             or stat.S_IMODE(before.st_mode) != 0o600 or (before.st_uid, before.st_gid) != owner):
         raise Conflict()
     pin = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
@@ -140,7 +207,7 @@ def _read(directory, owner, name):
         opened = os.fstat(fd)
         if opened[:7] != before[:7] or opened.st_ctime_ns != before.st_ctime_ns:
             raise Conflict()
-        data = os.read(fd, 1025)
+        data = os.read(fd, limit + 1)
         for info in (os.fstat(fd), os.stat(name, dir_fd=directory, follow_symlinks=False)):
             if (info[:7] != before[:7] or info.st_ctime_ns != before.st_ctime_ns
                     or info.st_mtime_ns != before.st_mtime_ns or len(data) != before.st_size):
@@ -150,7 +217,7 @@ def _read(directory, owner, name):
         os.close(fd)
 
 
-def current(directory, owner) -> Intent | None:
+def current(directory, owner) -> Intent | Stage | None:
     try:
         for name in MEMBERS:
             try:
@@ -162,7 +229,10 @@ def current(directory, owner) -> Intent | None:
         anchor = _read(directory, owner, ANCHOR)
         if data is None and anchor is None:
             return None
-        record = Intent.parse(data)
+        try:
+            record = Intent.parse(data)
+        except Conflict:
+            record = Stage.parse(data)
         if record.anchor() != anchor:
             raise Conflict()
         return record

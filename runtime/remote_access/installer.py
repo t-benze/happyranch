@@ -4626,15 +4626,23 @@ class ManagedInstaller:
         Public Enable proves the protected home control binding separately
         before activation; this staging step has no URL input.
         """
+        return ManagedInstaller._identity_configs(
+            uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex,
+            datetime.now(timezone.utc).isoformat())
+
+    @staticmethod
+    def _identity_configs(tenant: str, home: str, connector_id: str,
+                          control_plane: str, issued_at: str) -> dict[str, bytes]:
+        """Render the fixed inert profile without selecting an owner or a target."""
         from runtime.remote_access.managed_provider import ManagedProviderConfig
         from runtime.remote_access.supervisor import ConnectorConfig
 
         connector = asdict(ConnectorConfig(
-            tenant_id=uuid.uuid4().hex, home_id=uuid.uuid4().hex, connector_id=uuid.uuid4().hex,
+            tenant_id=tenant, home_id=home, connector_id=connector_id,
             system=True, service_user="happyranch", service_group="happyranch",
             daemon_token_path="/etc/happyranch/daemon.token", policy_path="/etc/happyranch/policy.json",
             state_path="/var/lib/happyranch-connector/trust-state.json", excluded_daemon_ports=[8765],
-            managed=ManagedProviderConfig(profile="linux-managed-identity-v1", control_plane_id=uuid.uuid4().hex),
+            managed=ManagedProviderConfig(profile="linux-managed-identity-v1", control_plane_id=control_plane),
         ))
         connector.pop("daemon_port")
         sidecar = dict(Profile="linux-managed-identity-v1", StateDir="/var/lib/happyranch-tsnet-sidecar",
@@ -4642,7 +4650,7 @@ class ManagedInstaller:
                        ListenAddr=":443", ExcludedDaemonPorts=[8765])
         artifact = json.loads(Path(__file__).with_name("route_policy.json").read_bytes())
         policy = dict(schema_version=1, artifact_version=int(artifact["version"]), artifact=artifact,
-                      issued_at=datetime.now(timezone.utc).isoformat(), max_age_seconds=3600,
+                      issued_at=issued_at, max_age_seconds=3600,
                       revision=1, state="active")
         return {name: json.dumps(value, sort_keys=True).encode() for name, value in (
             ("connector.json", connector), ("sidecar.json", sidecar), ("policy.json", policy))}

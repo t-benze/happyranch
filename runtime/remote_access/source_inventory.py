@@ -328,15 +328,6 @@ def _services(package):
     _require(_query('/usr/bin/busctl', '--system', '--auto-start=no', 'call',
                     'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                     'NameHasOwner', 's', BUS).strip() == 'b false', 'resident-helper')
-    for command in ('list-jobs', 'list-units'):
-        lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--plain', '--no-legend',
-                       '--all', command).splitlines()
-        for line in lines:
-            if 'happyranch' in line.lower():
-                fields = line.split()
-                _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
-                         and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
-                         'resident-helper' if HELPER in line else 'active-or-queued')
     if package != 'absent':
         for name in INERT:
             props = 'LoadState,ActiveState,UnitFileState,NeedDaemonReload,FragmentPath,DropInPaths'
@@ -346,6 +337,16 @@ def _services(package):
             _require(len(lines) == 6 and state.pop('UnitFileState') in ('static', 'disabled')
                      and state == dict(LoadState='loaded', ActiveState='inactive', NeedDaemonReload='no',
                                        FragmentPath='/' + UNIT_PATH + name, DropInPaths=''), 'unit-drift')
+    # A start can queue or finish while another unit's properties are fetched.
+    for command in ('list-units', 'list-jobs'):
+        lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--plain', '--no-legend',
+                       '--all', command).splitlines()
+        for line in lines:
+            if 'happyranch' in line.lower():
+                fields = line.split()
+                _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
+                         and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
+                         'resident-helper' if HELPER in line else 'active-or-queued')
 
 
 def _account_lookup(database, key):
@@ -630,12 +631,12 @@ def _network():
                 os.close(lock)
 
 
-def _effects(accounts):
+def _effects(accounts: dict[str, tuple[int, int]], staged: frozenset[str] = frozenset()) -> None:
     for relative in ('etc/happyranch', 'opt/happyranch', 'run/happyranch-release-verifier'):
         names = _names(_directory(relative, mode=0o755))
         if {'release-daemon.json', 'provision.json', 'daemon.token'} <= names:
             raise _Stop('retained-provision')
-        _require(not names, 'partial-state')
+        _require(names == (staged if relative == 'etc/happyranch' else set()), 'partial-state')
     for relative in ('etc/credstore', 'etc/credstore.encrypted', 'run/credstore'):
         directory = _directory(relative)
         if directory is not None and relative == 'etc/credstore':
@@ -655,6 +656,15 @@ def _effects(accounts):
             mode = (0o700, 0o755) if account == 'happyranch-connector' else (0o700 if private else 0o755)
             path = _directory(base + account, owner, mode)
             _require(path is None or (owner and not _names(path)), 'service-residue')
+
+
+def _state_members(fd: int, expected: set[str]) -> None:
+    for name in _names(fd) - expected:
+        _require(name in ('home-audit.jsonl', 'home-audit.jsonl.1'), 'activation-residue')
+        # Mirror HomeAudit._file_info without importing a staged audit writer.
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
+                 and (info.st_uid, info.st_gid) == _OWNER and info.st_size <= 1 << 20, 'foreign-path')
 
 
 def _state(package, held, expected):
@@ -683,27 +693,31 @@ def _state(package, held, expected):
             _require(claim == expected, 'source-conflict')
         elif claim is not None:
             _require(claim.phase == 'abandoned', 'source-intent')
-        for name in _names(fd) - set(record.MEMBERS):
-            _require(name in ('home-audit.jsonl', 'home-audit.jsonl.1'), 'activation-residue')
-            # Mirror HomeAudit._file_info without importing a staged audit writer.
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
-                     and (info.st_uid, info.st_gid) == _OWNER and info.st_size <= 1 << 20, 'foreign-path')
+        _state_members(fd, set(record.MEMBERS))
     finally:
         os.close(fd)
 
 
+def _survey(prefix: Path, held: int | None, expected: record.Intent | record.Stage | None,
+            staged: frozenset[str] = frozenset()) -> tuple[str, dict[str, tuple[int, int]]]:
+    # Only private staging may account for a prefix of the fixed four files.
+    _require(not staged or (held is not None and isinstance(expected, record.Stage)
+                            and staged == frozenset(record.PROVISION[:len(staged)])))
+    _require(os.geteuid() == 0)
+    package = _package(prefix)
+    _services(package)
+    _state(package, held, expected)
+    accounts = _accounts()
+    _consumers(accounts, replacing=package == 'older')
+    _network()
+    _effects(accounts, staged)
+    _units(package)
+    return package, accounts
+
+
 def inspect(prefix, *, held=None, expected=None):
     try:
-        _require(os.geteuid() == 0)
-        package = _package(prefix)
-        _services(package)
-        _state(package, held, expected)
-        accounts = _accounts()
-        _consumers(accounts, replacing=package == 'older')
-        _network()
-        _effects(accounts)
-        _units(package)
+        package, _ = _survey(prefix, held, expected)
         return 'replace-only' if package == 'older' else 'free-' + package
     except _Stop as error:
         return error.args[0]

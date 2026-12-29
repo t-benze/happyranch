@@ -1549,9 +1549,10 @@ obtain fresh source-specific admin authorization, then recheck before effects
 and publication. A future generation-bound watcher must assume lifetime proof
 before launcher exit and fence opens and live streams on loss. Require explicit
 protected provenance when selecting that verifier at startup and rebuild.
-Never use a retained port or a release record as source authority. Token
-staging and equality, network activation, recovery, device consent and sharing
-controls remain separate work. Same-UID source code is not attested.
+Never use a retained port or a release record as source authority. Private
+token staging below grants no access. Network activation, recovery, device
+consent and sharing controls remain separate work. Same-UID source code is
+not attested.
 See the [bounded model](../../specs/formal/source-home/README.md).
 
 #### Linux source Home ownership before provisioning
@@ -1612,8 +1613,55 @@ directories that allow both 0700 and 0755 are the service-owned
 Only the same live, verified and authorized operation with a new empty-effect
 inventory can change intent to abandoned. Keep that pair so an old Enable
 capture cannot match restored absence. There is no offline retirement,
-adoption, repair or post-provision cleanup here. Any later provisioning
-must first make that transition unavailable. Keep release records separate.
+adoption, repair or post-provision cleanup here. Keep release records separate.
+
+**Private inert staging.** `_SourceStore.stage` holds both exclusive locks.
+The trusted caller must independently prove the same live launch and fresh
+source authorization on every verification, including after blocking work,
+before publication and through readback. Persisted names, a layout, a port
+and a previous positive answer supply no authority. Require the matching
+inert inventory and an existing locked, dedicated `happyranch` account.
+The stage creates no users. It pins the source UID's passwd home and literal
+`.happyranch/daemon.token` with no-follow descriptors before the slow
+inventory. Only after admission can it open the pinned regular file for
+data. Require mode 0600, one link, 1–4096 bytes, stable names, identity,
+custody and equal bytes throughout.
+
+Before each rename and at the end of readback, finish account lookups and
+all non-activating unit property queries. Then check running units, check
+queued jobs and require fresh live proof, in that order.
+Recheck policy freshness, pinned names and input equality across that
+verification. Neither ownership lock prevents native jobs from queuing.
+These observations cannot make native state and publication atomic.
+
+Before creating a destination or writing any member, replace the intent and
+witness under CAS with `source-stage@1` in phase `staging` and its matching
+anchor. The root-only record (at most 4096 bytes) embeds the exact original
+claim, tenant, issue time, service IDs, directory and input identities, and
+the four intended digests. It contains no bearer bytes. A pending entry,
+torn pair or either stage excludes abandonment and both new writers. Check
+the pair and inventory under the same locks. Only an absent or empty
+root-owned 0755 `/etc/happyranch` qualifies. Observe any creation through
+the first open and sync it and its parent. Publish exactly the following
+single-link members, using exclusive pending files, file sync, checked
+no-replace rename, parent sync and verified readback.
+
+* `connector.json`, `sidecar.json` and `policy.json` are root-owned 0640
+  with the dedicated service group. Reuse the fixed inert identity profile,
+  claimed Home, connector and control plane, both 8765 exclusions and the
+  shipped deny-default policy. No URL, enrollment or boot link.
+* `daemon.token` is a distinct 0600 service-owned copy. Never consume a
+  packaged credential or write a release record or `provision.json`.
+
+After exact readback, publish phase `staged` with destination and member
+identities and its witness. Recheck before returning. Only fresh, authorized
+`_SourceStore.readback` of that exact complete state can resolve a lost
+reply. It reconstructs the expected bytes, checks the names, ownership and
+policy freshness, and syncs the observed record directory. Any mismatch or
+interruption leaves the fence in place. Preserve the named residue. There
+is no replay, activation, trust initialization or serving path. The existing
+`source-intent` inspection result includes both stages. Unproved records
+remain `source-uncertain` when reached by inspection.
 
 Direct installer mutation, replacement, cleanup, system connector lifecycle,
 helper dispatch, recovery, renewal and publication all respect exclusion.
