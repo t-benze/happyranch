@@ -1627,8 +1627,9 @@ inventory. Only after admission can it open the pinned regular file for
 data. Require mode 0600, one link, 1–4096 bytes, stable names, identity,
 custody and equal bytes throughout.
 
-Before each rename and at the end of readback, finish account lookups,
-refresh the non-activating service and job checks, then require live proof.
+Before each rename and at the end of readback, finish account lookups and
+all non-activating unit property queries. Then check running units, check
+queued jobs and require fresh live proof, in that order.
 Recheck policy freshness, pinned names and input equality across that
 verification. Neither ownership lock prevents native jobs from queuing.
 These observations cannot make native state and publication atomic.

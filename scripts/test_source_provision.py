@@ -262,13 +262,39 @@ def _late_passwd(patch: pytest.MonkeyPatch, source: Path, lose: Callable[[], Non
     patch.setattr(os, 'pread', compare)
 
 
+def _during_show(patch: pytest.MonkeyPatch, fault: str, seen: list[str]) -> None:
+    """A helper start arrives while the unrelated renewal service is answering."""
+    started = False
+
+    def query(*args: str) -> str:
+        nonlocal started
+        reply = _native(*args)
+        if not started and 'show' in args and args[-1] == inventory.RENEW + '.service':
+            started = True
+            seen.append(fault)
+        if started and fault == 'show-queued' and 'list-jobs' in args:
+            return f'1 {inventory.HELPER} start waiting'
+        if started and fault == 'show-running' and 'list-units' in args:
+            return f'{inventory.HELPER} loaded active running'
+        return reply
+
+    patch.setattr(inventory, '_query', query)
+
+
+def _snapshot(v: Any) -> tuple:
+    return metadata(v.root), {path: hashlib.sha256(path.read_bytes()).digest()
+                              for directory in (v.state, v.dest) for path in directory.iterdir()}
+
+
 @pytest.mark.parametrize('fault', ['revoked', 'late-passwd', 'queued', 'token', 'bytes', 'home', 'user-home',
-                                   'state', 'destination', 'member', 'pending', 'collision', 'service'])
+                                   'state', 'destination', 'member', 'pending', 'collision', 'service',
+                                   'show-queued', 'show-running'])
 def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     v = claimed
     pending = v.dest / '.sidecar.json.pending'
     reached = []
     seen = []
+    snapshots = []
     sync = os.fsync
 
     def revoke() -> None:
@@ -287,6 +313,9 @@ def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, faul
             _late_passwd(patch, v.source, revoke)
         elif fault == 'queued':
             _queue_helper(patch, seen)
+        elif fault.startswith('show-'):
+            snapshots.append(_snapshot(v))
+            _during_show(patch, fault, seen)
         elif fault == 'token':
             _exchange(v.source)
         elif fault == 'bytes':
@@ -319,7 +348,7 @@ def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, faul
             patch.setattr(os, 'fsync', delay)
             v.store().stage(v.intent, v.verify)
         assert reached == [True]
-        if fault in ('late-passwd', 'queued'):
+        if fault in ('late-passwd', 'queued', 'show-queued', 'show-running'):
             assert seen == [fault]
             assert set(os.listdir(v.dest)) == {FILES[0], pending.name}
             assert set(os.listdir(v.state)) == {NAME, ANCHOR}
@@ -338,6 +367,8 @@ def test_delayed_publication(claimed: Any, monkeypatch: pytest.MonkeyPatch, faul
         with pytest.raises(Conflict, match='incomplete or foreign binding'):
             v.store().readback(v.intent, v.verify)
         fenced(v)
+        if fault.startswith('show-'):
+            assert snapshots == [_snapshot(v)]
 
 
 @pytest.mark.parametrize('cut', range(8))
@@ -532,7 +563,8 @@ def test_delayed_writer(claimed: Any, monkeypatch: pytest.MonkeyPatch, winner: s
 
 
 @pytest.mark.parametrize('loss', ['consent', 'policy', 'stage-passwd', 'stage-queued',
-                                  'fresh-passwd', 'fresh-queued'])
+                                  'fresh-passwd', 'fresh-queued', 'stage-show-queued', 'fresh-show-queued',
+                                  'stage-show-running', 'fresh-show-running'])
 def test_final_readback_loss(claimed: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
     v = claimed
     if loss.startswith(('stage-', 'fresh-')):
@@ -570,10 +602,11 @@ def test_final_readback_loss(claimed: Any, monkeypatch: pytest.MonkeyPatch, loss
 def _late_readback(v: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
     seen = []
     snapshots = []
+    fault = loss.split('-', 1)[1]
 
     def lose() -> None:
         seen.append('passwd')
-        snapshots.append(metadata(v.root))
+        snapshots.append(_snapshot(v))
         if loss.endswith('queued'):
             _queue_helper(patch, seen)
         else:
@@ -585,13 +618,17 @@ def _late_readback(v: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
                 and json.loads((v.state / NAME).read_bytes())['phase'] == 'staged'):
             # The complete pair exists and the reader has opened the last member for data.
             seen.append('copy')
-            _late_passwd(patch, v.source, lose)
+            if fault.startswith('show-'):
+                snapshots.append(_snapshot(v))
+                _during_show(patch, fault, seen)
+            else:
+                _late_passwd(patch, v.source, lose)
         return stream
 
     with isolated(v, monkeypatch):
         fresh = loss.startswith('fresh-')
         staged = v.store().stage(v.intent, v.verify) if fresh else None
-        before = metadata(v.root) if fresh else None
+        before = _snapshot(v) if fresh else None
         with monkeypatch.context() as patch:
             original = builtins.open
             patch.setattr(builtins, 'open', observe)
@@ -599,12 +636,16 @@ def _late_readback(v: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
             with pytest.raises(Conflict, match='final proof and witness'):
                 action(v.intent, v.verify)
                 pytest.fail(f'{loss} returned success after {seen}')
-            assert seen == ['copy', 'passwd'] + (['queued'] if loss.endswith('queued') else [])
+            if fault.startswith('show-'):
+                assert seen == ['copy', fault]
+                assert snapshots == [_snapshot(v)]
+            else:
+                assert seen == ['copy', 'passwd'] + (['queued'] if loss.endswith('queued') else [])
             with pytest.raises(Conflict):
                 v.store().readback(v.intent, v.verify)
         assert set(os.listdir(v.dest)) == set(FILES)
         assert set(os.listdir(v.state)) == {NAME, ANCHOR}
-        assert snapshots == [metadata(v.root)]
+        assert snapshots == [_snapshot(v)]
         if fresh:
             assert snapshots == [before]
         v.live = v.intent
@@ -614,7 +655,7 @@ def _late_readback(v: Any, monkeypatch: pytest.MonkeyPatch, loss: str) -> None:
         assert recovered.claim == v.intent and (not fresh or recovered == staged)
         assert recovered.encode() == (v.state / NAME).read_bytes()
         assert recovered.anchor() == (v.state / ANCHOR).read_bytes()
-        assert snapshots == [metadata(v.root)]
+        assert snapshots == [_snapshot(v)]
         fenced(v)
 
 

@@ -328,15 +328,6 @@ def _services(package):
     _require(_query('/usr/bin/busctl', '--system', '--auto-start=no', 'call',
                     'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                     'NameHasOwner', 's', BUS).strip() == 'b false', 'resident-helper')
-    for command in ('list-jobs', 'list-units'):
-        lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--plain', '--no-legend',
-                       '--all', command).splitlines()
-        for line in lines:
-            if 'happyranch' in line.lower():
-                fields = line.split()
-                _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
-                         and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
-                         'resident-helper' if HELPER in line else 'active-or-queued')
     if package != 'absent':
         for name in INERT:
             props = 'LoadState,ActiveState,UnitFileState,NeedDaemonReload,FragmentPath,DropInPaths'
@@ -346,6 +337,16 @@ def _services(package):
             _require(len(lines) == 6 and state.pop('UnitFileState') in ('static', 'disabled')
                      and state == dict(LoadState='loaded', ActiveState='inactive', NeedDaemonReload='no',
                                        FragmentPath='/' + UNIT_PATH + name, DropInPaths=''), 'unit-drift')
+    # A start can queue or finish while another unit's properties are fetched.
+    for command in ('list-units', 'list-jobs'):
+        lines = _query('/usr/bin/systemctl', '--system', '--no-pager', '--plain', '--no-legend',
+                       '--all', command).splitlines()
+        for line in lines:
+            if 'happyranch' in line.lower():
+                fields = line.split()
+                _require(package != 'absent' and command != 'list-jobs' and len(fields) >= 4
+                         and fields[0] in INERT and fields[1:3] == ['loaded', 'inactive'],
+                         'resident-helper' if HELPER in line else 'active-or-queued')
 
 
 def _account_lookup(database, key):
