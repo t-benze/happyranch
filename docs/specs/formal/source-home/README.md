@@ -133,3 +133,38 @@ The final owner result and attempt decision form one step. The model
 does not prove receipt, exclude malicious root action inside that step,
 or cover rollback of a committed pair, native inventory accuracy, fork
 supervision or B16 timing. No formal run is a CI gate.
+
+## T1 private inert provisioning
+
+`SourceProvision` starts at a witnessed claim. Launches 1 and 2 share the
+port and have distinct operations and generations. A capture may outlive
+abandonment and packaged or source takeover. The lock represents both
+exclusive descriptions from `SourceOwnership`. Each of eight publications
+can stop with an exclusive pending name or after rename. Record and witness
+advance separately from intent to staging, then to staged after the four
+files. `Current` requires the same live authorized operation and intact paths,
+account, token and inventory. Loss or drift can interleave with a suspended
+writer. A new reader must recapture and recheck the complete pair.
+
+With weak fairness for refusal when a suspended writer can settle, a writer
+that lost proof releases the locks. No progress assumption forces completion
+or permits repair. File identity, native observation, fsync and contents are
+abstracted. See `scripts/test_source_provision.py` for the separate Linux
+fault cases. This model ends at checked readback, before activation or Off.
+
+Use the pinned command above with module `SourceProvision`, each config
+below and a fresh scratch metadir per run. OpenJDK 21.0.13.1, TLC 2.19
+revision 5a47802, one worker, seed 1 and fingerprint polynomial 0.
+
+| Config | Exit | Generated / distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| provision-safety.cfg | 0 | 697 / 444 | 26 | Exclusive, Bound, NoLate, Exact, Fenced and Settles hold |
+| provision-success.cfg | 12 | 642 / 412 | 22 | Launch 2 completes after abandonment |
+| provision-recovery.cfg | 12 | 634 / 406 | 22 | Stop after the final witness, fresh capture and same-owner readback |
+| provision-residue.cfg | 12 | 255 / 170 | 12 | Loss and stop with a pending second member |
+| provision-takeover.cfg | 12 | 11 / 11 | 3 | Packaged takeover after clean abandonment |
+| provision-stale.cfg | 12 | 179 / 121 | 10 | Without recheck, loss after Prepare allows a late first file |
+
+The four reachability runs deliberately violate negated witnesses. Only the
+last run disables a model check on publication and violates `NoLate`.
+No TLC run is a CI gate.
