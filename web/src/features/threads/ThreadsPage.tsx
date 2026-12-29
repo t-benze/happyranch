@@ -73,6 +73,8 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import './transcript.css';
+import { useTranscriptPosition } from './useTranscriptPosition';
 import { useViewerScrollRange } from './useViewerFullscreen';
 import { lifecycleNote } from './SharedArtifactLifecycle';
 import { useSharedArtifactLifecycles } from './useSharedArtifactLifecycle';
@@ -1770,7 +1772,7 @@ function DetailColumn({
               when narrow), content centred in the same 768px column as the
               transcript (PR2 container-query padding, max-w-3xl). */}
           <footer className="border-border-default @container shrink-0 border-t">
-            <div className="px-3.5 pt-3 pb-4 @xl:px-7">
+            <div className="thread-gutter pt-3 pb-4">
               <div className="mx-auto w-full max-w-3xl min-w-0">{composer}</div>
             </div>
           </footer>
@@ -2135,7 +2137,7 @@ interface TranscriptProps {
 function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
-  const endRef = useRef<HTMLDivElement>(null);
+  const { viewport, spacer: endRef } = useTranscriptPosition(`${slug}/${threadId}`, messages.length > 0);
   // Re-renders the day separators when the local date rolls over.
   const todayKey = useLocalDayKey();
 
@@ -2188,7 +2190,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     if (typeof endRef.current?.scrollIntoView === 'function') {
       endRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
-  }, [messages.length, inFlightKey]);
+  }, [messages.length, inFlightKey, endRef]);
 
   // Error with retry for messages
   if (loading && messages.length === 0) {
@@ -2219,8 +2221,8 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     // `relative` makes this scroller the containing block for the sr-only
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
-    <div data-thread-pane="" className="@container relative h-full overflow-auto">
-      <div className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
+    <div ref={viewport} data-thread-pane="" className="thread-transcript @container relative h-full overflow-auto">
+      <div className="thread-gutter pt-1 pb-5 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
           if (row.type === 'day') {
