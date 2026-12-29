@@ -1,10 +1,14 @@
-"""Private source claim and inert staging only. No service or activation authority."""
+"""Private source claim, inert staging and early withdrawal. No service or activation authority."""
 from __future__ import annotations
 
 import os
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Iterator
+
+if TYPE_CHECKING:
+    from .source_provision import _Guard, _Owner
 
 from . import source_inventory, source_record
 from .home_activation_txn import HomeActivationTransactionStore, TRANSACTION_PATH
@@ -17,6 +21,11 @@ class _SourceStore(HomeActivationTransactionStore):
     The later trusted caller must supply an independent live launch and fresh
     authorization check. An inventory result or a persisted ID cannot do so.
     """
+
+    def __init__(self, *, root: Path = Path('/'), root_owner: tuple[int, int] = (0, 0),
+                 owner: _Owner | None = None) -> None:
+        super().__init__(root=root, root_owner=root_owner)
+        self._owner = owner
 
     @contextmanager
     def _parent(self, path):
@@ -39,8 +48,9 @@ class _SourceStore(HomeActivationTransactionStore):
             else:
                 if intent.generation != source_record.release_epoch(parent, self._io.root_owner) + 1:
                     raise Conflict()
-                if previous and any(getattr(previous, field) == getattr(intent, field) for field in
-                                    ('launch', 'operation', 'home_id', 'connector_id', 'control_plane_id')):
+                prior = previous.claim if isinstance(previous, Stage) else previous
+                if prior and any(getattr(prior, field) == getattr(intent, field) for field in
+                                 ('launch', 'operation', 'home_id', 'connector_id', 'control_plane_id')):
                     raise Conflict()
                 result = intent
             prefix = self._io.root / source_inventory.PREFIX
@@ -53,7 +63,8 @@ class _SourceStore(HomeActivationTransactionStore):
             if source_record.current(parent, self._io.root_owner) != previous:
                 raise Conflict()
             self._publish_record('/' + STATE + '/' + NAME, result.encode(),
-                                 expected=previous, parse=Intent.parse, held=parent)
+                                 expected=previous, parse=Stage.parse if isinstance(previous, Stage) else Intent.parse,
+                                 held=parent)
             # Losing the writer between publications leaves an irrevocable veto.
             self._publish_record('/' + STATE + '/' + ANCHOR, result.anchor(),
                                  expected=previous.anchor() if previous else None, parse=bytes, held=parent)
@@ -70,12 +81,39 @@ class _SourceStore(HomeActivationTransactionStore):
         """Only the trusted live owner may cross the irreversible staging boundary."""
         from .source_provision import _provision
 
-        with self._exclusive() as parent:
-            return _provision(self._io, parent, intent, verify, observe=False)
+        with self._exclusive() as parent, self._forward() as guard:
+            return _provision(self._io, parent, intent, verify, observe=False, guard=guard)
 
     def readback(self, intent: Intent, verify: Callable[[], Intent]) -> Stage:
         """Fresh observation only. Never finish a partial publication."""
         from .source_provision import _provision
 
-        with self._exclusive() as parent:
-            return _provision(self._io, parent, intent, verify, observe=True)
+        with self._exclusive() as parent, self._forward() as guard:
+            return _provision(self._io, parent, intent, verify, observe=True, guard=guard)
+
+    @contextmanager
+    def _forward(self) -> Iterator[_Guard | None]:
+        if self._owner is None:
+            yield None  # Historical staging only. Never eligible for retirement.
+            return
+        with self._owner.hold(withdraw=False) as guard:
+            if guard is None:
+                raise Conflict()
+            yield guard
+
+    def withdraw(self) -> None:
+        """Retire a failed inert setup. Only the installed owner selects the generation."""
+        from .source_provision import _Partial, _withdraw
+
+        if self._owner is None or os.geteuid() != 0:
+            raise _Partial('cleanup owner')
+        try:
+            # Veto first, even if a suspended provisioner owns both locks.
+            with self._owner.hold(withdraw=True) as guard, self._exclusive() as parent:
+                _withdraw(self._io, parent, guard)
+        except _Partial:
+            raise
+        except BlockingIOError:
+            raise _Partial('withdrawal pending') from None
+        except Exception:
+            raise _Partial('control or custody') from None

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 import subprocess
 import uuid
-from contextlib import ExitStack
-from dataclasses import replace
+from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from . import source_files as files, source_inventory as inventory, source_record as record
 from .installer import InstallerError, ManagedInstaller
@@ -26,6 +27,83 @@ class _Residue(Conflict):
 def _require(condition: bool) -> None:
     if not condition:
         raise Conflict()
+
+
+class _Partial(Conflict):
+    def __init__(self, member: str) -> None:
+        super().__init__()
+        self.args = (f'partial_cleanup: {member}',)
+
+
+@dataclass(frozen=True, repr=False)
+class _Watch:
+    """Independent installed observations, never fields of a caller request.
+
+    epoch covers continuous custody since before provisioning. Historical
+    collections accumulate for that entire epoch, even after native exit.
+    Unavailable samples must raise. No default means "nothing happened".
+    """
+
+    claim: Intent
+    epoch: str
+    checkpoint: str
+    mode: str
+    inhibited: tuple[str, ...]
+    writers: tuple
+    starts: tuple
+    authority: tuple
+    trust: tuple
+    sidecar: tuple
+    persistent: tuple
+    gaps: tuple
+    jobs: tuple
+    restarts: tuple
+    processes: tuple
+    cgroups: tuple
+    holders: tuple
+    sockets: tuple
+    transports: tuple
+
+
+class _Guard(Protocol):
+    def observe(self) -> _Watch:
+        """Fresh under the held exclusion. Loss or discontinuity is terminal."""
+        ...
+
+    def advance(self, previous: str, current: str) -> None:
+        """Durable compare/exchange in the independent protected history."""
+        ...
+
+
+class _Owner(Protocol):
+    def hold(self, *, withdraw: bool) -> AbstractContextManager[_Guard]:
+        """The installed watcher/cleanup owner, bound independently to one operation.
+
+        Inhibit native starts including sockets before staging. On independently
+        authorized setup failure deny forward progress and persist the veto
+        before waiting for any writer. Keep it across contention and restart.
+        Drain writers before reporting quiescence. Never suppress exceptions.
+        """
+        ...
+
+
+def _observe(guard: _Guard, *, withdrawing: bool) -> _Watch:
+    facts = guard.observe()
+    _require(type(facts) is _Watch and type(facts.claim) is Intent and facts.claim.phase == 'intent'
+             and facts.mode == ('failed-setup' if withdrawing else 'forward')
+             and re.fullmatch('[0-9a-f]{32}', facts.epoch)
+             and facts.inhibited == (*inventory.INERT, *inventory.MANAGED))
+    facts.claim.encode()
+    # Count unknown, malformed and stale evidence as occupied.
+    for events in (facts.starts, facts.authority, facts.trust, facts.sidecar, facts.persistent,
+                   facts.gaps, facts.jobs, facts.restarts, facts.processes, facts.cgroups,
+                   facts.holders, facts.sockets, facts.transports):
+        _require(type(events) is tuple and not events)
+    if withdrawing:
+        _require(facts.writers == ())
+    else:
+        _require(type(facts.writers) is tuple and len(facts.writers) == 1)
+    return facts
 
 
 def _identity(fd: int) -> Identity:
@@ -55,8 +133,10 @@ class _Writer:
     """One synchronous operation under both flocks. No restart of a writer."""
 
     def __init__(self, io: ManagedInstaller, held: int, claim: Intent,
-                 verify: Callable[[], Intent], stack: ExitStack) -> None:
+                 verify: Callable[[], Intent] | None, stack: ExitStack, guard: _Guard | None) -> None:
         self.io, self.state, self.claim, self.verify = io, held, claim, verify
+        self.guard = guard
+        self.epoch = self.checkpoint = ''
         self.stack = stack
         self.pid = os.getpid()
         self.at = 'claim or witness'
@@ -70,6 +150,43 @@ class _Writer:
         self.token_fd: int | None = None
         if 'happyranch' in inventory._names(self.etc):
             self._destination()
+
+    def _fingerprint(self, binding: Stage, pending: Identity | None = None) -> str:
+        # Bind both inodes as well as the witnessed bytes. Only the final
+        # witness is checkpointed *before* its rename, which changes ctime.
+        # Check its full signature on either side of the commit separately.
+        witness = self.pair[ANCHOR] if pending is None else pending
+        if binding.retired:
+            witness = (*witness[:4], witness[5])
+        pins = self.pair[NAME], witness
+        return hashlib.sha256(binding.anchor() + repr(pins).encode()).hexdigest()
+
+    def _advance(self, binding: Stage, pending: Identity | None = None) -> None:
+        checkpoint = self._fingerprint(binding, pending)
+        self.guard.advance(self.checkpoint, checkpoint)
+        self.checkpoint = checkpoint
+
+    def _attach(self, current: Intent | Stage) -> None:
+        self.parent = ()
+        if self.guard is None:
+            _require(self.verify is not None and not (isinstance(current, Stage) and current.epoch))
+            return
+        base, self.check_base = self.stack.enter_context(self.io._publication_parent('var/lib'))
+        self.parent = _identity(base)
+        if isinstance(current, Stage):
+            _require(current.epoch and current.parent == self.parent)
+            self.epoch = current.epoch
+            self.checkpoint = self._fingerprint(current)
+        else:
+            self.epoch = _observe(self.guard, withdrawing=False).epoch
+        self._control()
+
+    def _control(self) -> None:
+        if self.guard is not None:
+            _require(self.pid == os.getpid() and os.geteuid() == 0)
+            facts = _observe(self.guard, withdrawing=self.verify is None)
+            _require(facts.claim == self.claim and facts.epoch == self.epoch and facts.checkpoint == self.checkpoint)
+            self.check_base()
 
     def _destination(self) -> None:
         self.dest, self.check_dest = self.stack.enter_context(self.io._publication_parent('etc/happyranch'))
@@ -100,8 +217,10 @@ class _Writer:
 
     def _live(self) -> None:
         _require(self.pid == os.getpid() and os.geteuid() == 0)
-        observed = self.verify()
-        _require(type(observed) is Intent and observed.encode() == self.claim.encode())
+        if self.verify is not None:
+            observed = self.verify()
+            _require(type(observed) is Intent and observed.encode() == self.claim.encode())
+        self._control()
 
     def _pin_source(self, expected: Stage | None) -> None:
         # Pin before the first slow survey, but open for data only after it
@@ -191,10 +310,11 @@ class _Writer:
         self._live()
         if final:
             self.io._validate_configs(self.configs, staged=True)
+        self._control()
         self._token()
         self._paths(parent, pending, created)
 
-    def _publish(self, parent: int, name: str, data: bytes) -> None:
+    def _publish(self, parent: int, name: str, data: bytes, *, terminal: Stage | None = None) -> None:
         """CAS the witnessed pair, no-replace the four files. Retain every uncertain entry."""
         self.at = name
         owner, mode = self._custody(name)
@@ -213,6 +333,10 @@ class _Writer:
             self._check(parent, pending)
             _require(os.fstat(fd).st_nlink == 1 and _named(parent, pending) == files.signature(os.fstat(fd)))
             os.fchown(fd, *owner)
+            if self.guard is not None:
+                self._control()
+                self._paths(parent, pending, None)
+                _require(_named(parent, pending) == files.signature(os.fstat(fd)))
             os.fchmod(fd, mode)
             os.fsync(fd)
             signature = files.signature(os.fstat(fd))
@@ -224,11 +348,18 @@ class _Writer:
                     _require(record._read(parent, self.io.root_owner, key) == expected)
             else:
                 _require(inventory._accounts().get('happyranch') == self.service)
+            if terminal is not None:
+                # The terminal witness rename releases exclusion. Complete
+                # the protected CAS while the torn pair and pending name
+                # still veto both writers, then renew every delayed check.
+                self._check(parent, pending, final=True)
+                self._advance(terminal, signature)
             self._check(parent, pending, final=True)
             _require(_named(parent, pending) == signature)
             self.io._rename_provision_entry(parent, pending, name, updating=parent == self.state)
             os.fsync(parent)
             final = files.signature(os.fstat(fd))
+            _require(final[:4] == signature[:4] and final[5] == signature[5])
             _checked(parent, name, final, owner, mode, data)
             if parent == self.state:
                 self.pair[name] = final
@@ -241,9 +372,12 @@ class _Writer:
 
     def _bind(self, binding: Stage) -> None:
         self._publish(self.state, NAME, binding.encode())
-        self._publish(self.state, ANCHOR, binding.anchor())
+        self._publish(self.state, ANCHOR, binding.anchor(), terminal=binding if binding.retired else None)
         _require(record.current(self.state, self.io.root_owner) == binding)
         self._check()
+        if self.guard is not None and not binding.retired:
+            self._advance(binding)
+            self._check()
 
     def _readback(self, binding: Stage) -> None:
         self.at = 'staged inventory'
@@ -257,6 +391,12 @@ class _Writer:
         _require(record.current(self.state, self.io.root_owner) == binding)
         self._check(final=True)
 
+    def _render(self, tenant: str, issued: str) -> None:
+        self.configs = self.io._identity_configs(tenant, self.claim.home_id, self.claim.connector_id,
+                                                 self.claim.control_plane_id, issued)
+        self.io._validate_configs(self.configs, staged=True)
+        self.data = {**self.configs, 'daemon.token': self.secret}
+
     def run(self, observe: bool) -> Stage:
         current = record.current(self.state, self.io.root_owner)
         if observe:
@@ -267,20 +407,18 @@ class _Writer:
         else:
             _require(current == self.claim)
             tenant, issued = uuid.uuid4().hex, datetime.now(timezone.utc).isoformat()
+        self._attach(current)
         self.expected = {NAME: current.encode(), ANCHOR: current.anchor()}
         self.at = 'live claim and custody'
         self._live()
         self._pin_source(current if observe else None)
         self.service = self._survey(current)
         self._check()
-        self.configs = self.io._identity_configs(tenant, self.claim.home_id, self.claim.connector_id,
-                                                 self.claim.control_plane_id, issued)
-        self.io._validate_configs(self.configs, staged=True)
-        self.data = {**self.configs, 'daemon.token': self.secret}
+        self._render(tenant, issued)
         binding = Stage(self.claim, tenant, issued, self.service, _identity(self.state), _identity(self.etc),
                         _identity(self.dest) if self.dest is not None else (), self.user_home, self.home, self.token,
                         tuple(hashlib.sha256(self.data[name]).hexdigest() for name in PROVISION),
-                        tuple(self.members.values()))
+                        tuple(self.members.values()), self.epoch, self.parent)
         if observe:
             _require(current == binding)
             # A former writer may have died after the last rename but before
@@ -299,16 +437,104 @@ class _Writer:
         self._readback(binding)
         return binding
 
+    def _remaining(self, binding: Stage) -> None:
+        """Check every surviving member before selecting even one for deletion."""
+        self.at = 'inventory'
+        _require(self._survey(binding) == self.service)
+        for name, identity in self.members.items():
+            self.at = name
+            owner, mode = self._custody(name)
+            _checked(self.dest, name, identity, owner, mode, self.data[name])
+        self.at = 'record and witness'
+        _require(record.current(self.state, self.io.root_owner) == binding)
+        self._check(final=True)
+
+    def _remove(self, name: str) -> None:
+        self.at = name
+        pin = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=self.dest)
+        try:
+            self._check(final=True)
+            info = os.fstat(pin)
+            owner, mode = self._custody(name)
+            _require(info.st_nlink == 1 and info.st_mode == stat.S_IFREG | mode
+                     and (info.st_uid, info.st_gid) == owner and files._mount(pin) == files._mount(self.dest)
+                     and files.signature(info) == self.members[name] == _named(self.dest, name))
+            # The independent read can block. Revalidate the literal
+            # directory, pair and all names after it, including this pin.
+            self._control()
+            self._token()
+            self._paths(None, '', None)
+            _require(files.signature(os.fstat(pin)) == self.members[name] == _named(self.dest, name))
+            os.unlink(name, dir_fd=self.dest)
+            _require(os.fstat(pin).st_nlink == 0)
+            del self.members[name]
+            self._paths(None, '', None)
+            os.fsync(self.dest)
+            self._check(final=True)
+        finally:
+            os.close(pin)
+
+    def retire(self) -> None:
+        current = record.current(self.state, self.io.root_owner)
+        _require(isinstance(current, Stage) and current.claim == self.claim and current.identities
+                 and self.dest is not None and current.destination == _identity(self.dest)
+                 and current.etc == _identity(self.etc) and current.state == _identity(self.state))
+        self._attach(current)
+        self.expected = {NAME: current.encode(), ANCHOR: current.anchor()}
+        remaining = len(PROVISION) - current.removed
+        self.members = dict(zip(PROVISION[:remaining], current.identities[:remaining], strict=True))
+        self.at = 'source custody'
+        self._pin_source(current)
+        self.at = 'staged inventory'
+        self.service = current.service
+        _require(self._survey(current) == self.service)
+        self._check()
+        self._render(current.tenant_id, current.issued_at)
+        _require(current.digests == tuple(hashlib.sha256(self.data[n]).hexdigest() for n in PROVISION))
+        self._remaining(current)
+        if current.retired:
+            # The last writer may have lost the reply just after rename.
+            os.fsync(self.state)
+            self._remaining(current)
+            return
+        while self.members:
+            if not current.removing:
+                current = replace(current, removing=True)
+                self._bind(current)
+            self._remaining(current)
+            self._remove(next(reversed(self.members)))
+            current = replace(current, removing=False, removed=current.removed + 1)
+            self._bind(current)
+            self._remaining(current)
+        # The count-four witness still excludes both writers. Only publish
+        # retirement after fresh durable absence, under the same guard.
+        os.fsync(self.dest)
+        os.fsync(self.state)
+        self._remaining(current)
+        self._bind(replace(current, retired=True))
+
+
+def _withdraw(io: ManagedInstaller, held: int, guard: _Guard) -> None:
+    writer = None
+    try:
+        _require(os.geteuid() == 0 and io.root == inventory._ROOT and io.root_owner == inventory._OWNER)
+        watch = _observe(guard, withdrawing=True)
+        with ExitStack() as stack:
+            writer = _Writer(io, held, watch.claim, None, stack, guard)
+            writer.retire()
+    except (OSError, ValueError, TypeError, LookupError, subprocess.SubprocessError, InstallerError, inventory._Stop):
+        raise _Partial(writer.at if writer else 'control or ownership') from None
+
 
 def _provision(io: ManagedInstaller, held: int, claim: Intent, verify: Callable[[], Intent],
-               *, observe: bool) -> Stage:
-    _require(os.geteuid() == 0 and type(claim) is Intent and claim.phase == 'intent'
+               *, observe: bool, guard: _Guard | None) -> Stage:
+    _require(os.geteuid() == 0 and callable(verify) and type(claim) is Intent and claim.phase == 'intent'
              and io.root == inventory._ROOT and io.root_owner == inventory._OWNER)
     claim.encode()
     writer = None
     try:
         with ExitStack() as stack:
-            writer = _Writer(io, held, claim, verify, stack)
+            writer = _Writer(io, held, claim, verify, stack, guard)
             return writer.run(observe)
     except _Residue:
         raise

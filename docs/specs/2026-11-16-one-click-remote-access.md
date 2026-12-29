@@ -89,8 +89,8 @@ or authorize a write on a connected socket.
 Linux [ownership before provisioning](../agent-guides/contracts/remote-access-and-remote-jobs.md#linux-source-home-ownership-before-provisioning)
 adds a staged read-only check and a private root-only intent under the existing
 activation lock. Installed and inert is eligible for this check. Active,
-retained, partial or uncertain custody refuses. Only a freshly verified
-same-operation abandonment before effects can release the claim.
+retained, partial or uncertain custody refuses. Abandonment requires fresh
+verification of the original operation and an empty intent before effects.
 Private staging replaces that intent and its witness under both locks
 before creating any configuration. From this point abandonment is unavailable.
 The same live, freshly authorized operation must prove both source directories,
@@ -100,6 +100,20 @@ deny-default policy and a protected service copy accompany them. A fresh
 reader can confirm the complete witnessed stage for that operation. Preserve
 partial or uncertain state and keep both new owners excluded. This private
 step cannot activate Home or authorize a connection.
+
+A separate private withdrawal can retire only a failed, completely staged
+setup monitored since before its first effect. The independent installed
+owner must persist the veto before waiting, inhibit all starts including
+sockets, drain writers and hold the guard through release. Require both
+continuous proof of no authority, trust, sidecar execution or persistent
+state and fresh quiescent inventory. Under both locks witness each exact
+removal intent, verify unlink, sync and check absence before recording
+progress. Only the same operation with intact proof can resume. Keep
+uncertain residue fenced. Verified retirement retains the generation
+across lost replies and successor claims. The installed owner and wiring
+remain outstanding. No live cleanup, revoke substitute, Turn off or
+`--home` availability follows.
+
 Both writers must still own the same activation directory and operation
 at each effect. Writers hold the directory and stable parent exclusively,
 then check the literal directory after reading the epoch and before each

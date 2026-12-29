@@ -692,7 +692,7 @@ def _state(package, held, expected):
         if expected is not None:
             _require(claim == expected, 'source-conflict')
         elif claim is not None:
-            _require(claim.phase == 'abandoned', 'source-intent')
+            _require(claim.phase in ('abandoned', 'retired'), 'source-intent')
         _state_members(fd, set(record.MEMBERS))
     finally:
         os.close(fd)

@@ -643,10 +643,16 @@ retirement. A multiport match without a port list or with an incompatible
 protocol such as GRE also blocks both transitions. Preserve both rule
 files and ownership records for inspection.
 The inspector limits each native reply to 4 MiB and four seconds.
-Treat an incomplete result as unknown. Keep any interrupted intent intact.
-`source-intent` also covers private inert staging and its completed readback.
-Neither state proves that Home is serving or that pre-provision abandonment
-is safe. Preserve the source pair, pending entries and configuration directory
+There is no overall deadline. Treat an incomplete result as unknown.
+Keep any interrupted intent intact. `source-intent` also covers private
+staging and unfinished withdrawal. A torn publication can instead yield
+`source-uncertain`. Neither result proves that Home served or that
+abandonment is safe. Only an independent installed owner with continuous
+history from before staging could withdraw an inert failed setup. That
+owner is unavailable here. Leave any `partial_cleanup` fenced. A retained
+retired pair can coexist with a free inspection result. It preserves the
+generation and supplies no proof of Turn off.
+Preserve the source pair, pending entries and configuration directory
 for the owning administrator. Never copy, display or remove a token to
 reconcile a lost reply. No operator stage, retry or cleanup command exists.
 

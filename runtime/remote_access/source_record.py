@@ -141,8 +141,21 @@ class Stage:
     digests: tuple[str, ...]
     identities: tuple[Identity, ...] = ()
 
+    # Only a watch established before any staging effect can issue @2.
+    epoch: str = ''
+    parent: Identity = ()
+    removed: int = 0
+    removing: bool = False
+    retired: bool = False
+
     @property
     def phase(self) -> str:
+        if self.retired:
+            return 'retired'
+        if self.removing:
+            return 'removing'
+        if self.removed:
+            return 'withdrawing'
         return 'staged' if self.identities else 'staging'
 
     def encode(self) -> bytes:
@@ -158,9 +171,24 @@ class Stage:
                              (self.token, 6), *((v, 6) for v in self.identities)):
             if len(values) != size or any(type(n) is not int or not 0 <= n < 2**64 for n in values):
                 raise Conflict()
+        extra = {}
+        if self.epoch:
+            if (not re.fullmatch('[0-9a-f]{32}', self.epoch) or len(self.parent) != 2
+                    or any(type(n) is not int or not 0 <= n < 2**64 for n in self.parent)
+                    or type(self.removed) is not int or not 0 <= self.removed <= len(PROVISION)
+                    or type(self.removing) is not bool or type(self.retired) is not bool
+                    or ((self.removing or self.removed) and not self.identities)
+                    or (self.removing and self.removed == len(PROVISION))
+                    or (self.retired and self.removed != len(PROVISION))):
+                raise Conflict()
+            extra = dict(epoch=self.epoch, parent=self.parent, removed=self.removed,
+                         removing=self.removing, retired=self.retired)
+        elif self.parent or self.removed or self.removing or self.retired:
+            raise Conflict()
         members = {name: dict(digest=self.digests[i], identity=self.identities[i] if self.identities else None)
                    for i, name in enumerate(PROVISION)}
-        return json.dumps(dict(format='source-stage@1', phase=self.phase, claim=json.loads(self.claim.encode()),
+        return json.dumps(dict(format='source-stage@2' if extra else 'source-stage@1', **extra,
+                               phase=self.phase, claim=json.loads(self.claim.encode()),
                                tenant_id=self.tenant_id, issued_at=self.issued_at, service=self.service,
                                state=self.state, etc=self.etc, destination=self.destination,
                                user_home=self.user_home, home=self.home,
@@ -172,10 +200,14 @@ class Stage:
             obj = json.loads(data)
             claim = Intent.parse(json.dumps(obj['claim'], sort_keys=True, separators=(',', ':')).encode())
             items = [obj['members'][name] for name in PROVISION]
+            progress = ()
+            if obj['format'] == 'source-stage@2':
+                progress = (obj['epoch'], tuple(obj['parent']), obj['removed'], obj['removing'], obj['retired'])
             result = cls(claim, obj['tenant_id'], obj['issued_at'],
                          *(tuple(obj[k]) for k in ('service', 'state', 'etc', 'destination', 'user_home', 'home', 'token')),
                          tuple(item['digest'] for item in items),
-                         tuple(tuple(item['identity']) for item in items) if obj['phase'] == 'staged' else ())
+                         tuple(tuple(item['identity']) for item in items) if obj['phase'] != 'staging' else (),
+                         *progress)
             if result.encode() == data:
                 return result
         except (ValueError, AttributeError, TypeError, KeyError, RecursionError, OverflowError):
@@ -235,6 +267,12 @@ def current(directory, owner) -> Intent | Stage | None:
             record = Stage.parse(data)
         if record.anchor() != anchor:
             raise Conflict()
+        if isinstance(record, Stage) and record.epoch:
+            state = os.fstat(directory)
+            parent = os.stat('..', dir_fd=directory, follow_symlinks=False)
+            if (record.state != (state.st_dev, state.st_ino)
+                    or record.parent != (parent.st_dev, parent.st_ino)):
+                raise Conflict()
         return record
     except OSError:
         raise Conflict() from None
@@ -244,6 +282,16 @@ def release_epoch(directory, owner):
     record = current(directory, owner)
     if record is None:
         return 0
+    if isinstance(record, Stage) and record.retired:
+        # A publisher can die after the terminal witness rename. Never use
+        # that generation until the completed publication is durable.
+        try:
+            os.fsync(directory)
+        except OSError:
+            raise Conflict() from None
+        if current(directory, owner) != record:
+            raise Conflict()
+        return record.claim.generation
     if record.phase != 'abandoned':
         raise Conflict()
     return record.generation
