@@ -99,6 +99,7 @@ class Startup:
         self.incomplete = False
         self.current = threading.local()
         self.owners = {}
+        self.boot = None
 
     def watch(self) -> object:
         from runtime.daemon import coding_startup_validation as validation
@@ -115,10 +116,18 @@ class Startup:
             sequential_jobs._receipt: 'receipt', sequential_jobs.discover_result: 'discover',
             validation.deadline_interrupt: 'predicate',
             owner.defer: 'defer', owner.event: 'audit',
+            **(self.boot.functions() if self.boot else {}),
         }, ('load',))
 
     def observe(self, name: str, event: str, frame: FrameType, value: object) -> None:
         from runtime.infrastructure.workflow_schema_load import SchemaCertificate
+        if self.boot and name not in ('structure','operational','receipt','discover','predicate'):
+            try:
+                self.boot.observe(name, event, frame, value)
+            except Exception:
+                self.boot.invalid = True
+            if name not in ('load','schema','layout','full','defer','audit'):
+                return
         args = frame.f_locals
         if name == 'audit':
             record = self.owners.get(id(args['self']))
@@ -217,6 +226,7 @@ class Publication:
         self.refusal = None
         self.incomplete = False
         self.lock = threading.Lock()
+        self.caught = self.completed_pair = self.witness = self.work = None
 
     def watch(self, allowed: Callable) -> object:
         from runtime.daemon import runner
@@ -229,7 +239,12 @@ class Publication:
         from runtime.platform.linux_systemd import LinuxSystemdBackend as Linux
         from runtime.workflows.recovery import classify_task
         self.publisher = runner.enqueue_task.__code__
-        self.filters = (Dispatcher.task_admission_allowed.__code__, type(self.org.orchestrator).run_step.__code__)
+        filters = (Dispatcher.task_admission_allowed, type(self.org.orchestrator).run_step)
+        self.filters = tuple(fn.__code__ for fn in filters)
+        self.callers = tuple(getattr(fn, 'original_code', None) for fn in filters)
+        from runtime.org_secrets.names import SecretError
+        self.secret_error = SecretError
+        self.ready_code = OrgSecrets.ready.__code__
         return watching(self, {
             persist_root_task: 'persist', runner.enqueue_task: 'publisher',
             TaskPauseStore.held_uncommitted: 'pause', classify_task: 'ownership',
@@ -242,7 +257,25 @@ class Publication:
             host.AdmissionController.acquire: 'grant', Linux.prepare: 'backend_prepare',
             Linux.launch: 'launch', Linux._session_limits_applied: 'enforcement',
             host._AttemptContext.bind_running: 'binding', host._AttemptContext.freeze_terminal: 'terminal',
-        })
+        }, ('ready',))
+
+    def caught_reason(self, frame):
+        # Only the except body's return False in the original ready().
+        error = sys.exception()
+        if (frame.f_lineno == self.ready_code.co_firstlineno + 5 and type(error) is self.secret_error
+                and type(error.code) is str and error.code in ('key_locked', 'store_unavailable')):
+            return error.code
+
+    def sample_catch(self, frame):
+        # No second acquisition on LINE. Consume once on the original return.
+        try:
+            if self.caught is None or self.caught[0] != id(frame):
+                return
+            reason = self.caught_reason(frame)
+            if reason:
+                self.caught = (id(frame), reason if len(self.caught) == 1 else None)
+        except Exception:
+            self.caught = None
 
     def mark(self, step: str, passed: bool | None, frame: FrameType | None = None) -> None:
         if self.steps.get(step) is not None:
@@ -257,6 +290,9 @@ class Publication:
             self.refusal = step
 
     def observe(self, name: str, event: str, frame: FrameType, result: object) -> None:
+        if event == 'line':
+            self.sample_catch(frame)
+            return
         with self.lock:
             self.transition(name, event == 'return', frame, result)
 
@@ -284,11 +320,29 @@ class Publication:
                 self.mark(name, item is self.item)
         elif name == 'attachment':
             if returned and obj is self.queue and local['item'] is self.item:
+                self.work = result
                 self.mark(name, result is not None and result.attachment is self.org)
         elif name == 'ready':
             if (obj is self.org.orchestrator._org_secrets and parent.f_locals.get('task_id') == self.task
                     and parent.f_code.co_name in ('task_admission_allowed', 'run_step')):
                 step = 'dispatcher_ready' if parent.f_code.co_name == 'task_admission_allowed' else 'run_ready'
+                try:
+                    index = int(step == 'run_ready')
+                    if not returned:
+                        self.caught = None
+                        if (parent.f_code is self.callers[index] and parent.f_back.f_code is self.filters[index]
+                                and self.work.item is self.item and self.work.attachment is self.org
+                                and parent.f_locals['metadata'] is self.item[2]
+                                and (parent.f_locals['self'] is self.org.orchestrator if index else
+                                     parent.f_locals['attachment'] is self.org)):
+                            self.caught = (id(frame),)
+                    else:
+                        pair, self.caught = self.caught, None
+                        if (result is False and pair and len(pair) == 2 and pair[0] == id(frame)
+                                and self.pending_calls.get(step) == (threading.get_ident(), frame)):
+                            self.completed_pair = (step, pair[1])
+                except Exception:
+                    self.caught = None
                 self.mark(step, result if returned else None, frame)
         elif name == 'eligible':
             if (local['orch'] is self.org.orchestrator and local['task'].id == self.task
@@ -390,7 +444,12 @@ class Publication:
             if joined and steps.get('prepare') and 'grant' not in steps:
                 missing = 'launch' if steps.get('commit') else 'commit'
             last = next((s for s in reversed(STEPS) if steps.get(s) is True), None)
-            trace = dict(joined=joined, steps=steps, refusal=self.refusal if joined else None,
+            reason = None
+            if (joined and self.witness is not None and self.witness is self.completed_pair
+                    and missing == self.refusal == self.witness[0] and steps.get(missing) is False
+                    and all(steps.get(s) is True for s in (*STEPS[:STEPS.index(missing)], 'receipt', 'publisher'))):
+                reason = self.witness[1]
+            trace = dict(joined=joined, steps=steps, ready_reason=reason, refusal=self.refusal if joined else None,
                          missing=missing, last=last, in_flight=self.in_flight(missing) if joined else False)
             return (trace, self.session if joined and self.invocation else None,
                     (self.backend, self.running, self.cg, self.generation) if joined and self.running else None)

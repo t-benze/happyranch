@@ -34,6 +34,9 @@ def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         directory.mkdir(mode=0o700)
         monkeypatch.setenv(key, str(directory))
     monkeypatch.setenv('PATH', '/usr/bin:/bin')
+    from runtime.org_secrets.keyring import OSKeyring
+    monkeypatch.setattr(OSKeyring, 'read', lambda self: None)
+    monkeypatch.setattr(OSKeyring, 'create', Mock(side_effect=AssertionError('unexpected key creation')))
 
 
 @pytest.fixture
@@ -44,9 +47,10 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
     live = user_home / ".happyranch"
     runtime = live / "runtime"
     agents = runtime / "orgs/family/org/agents"
-    agents.mkdir(parents=True)
+    skeleton(live, slug='family')
+    assert agents.is_dir()
     live.chmod(0o700)
-    (agents / "qa.md").write_text("---\nexecutor: codex\nrepos: []\n---\n")
+    assert (agents / "worker.md").is_file()
     (live / "runtimes.yaml").write_text(f"active: {runtime}\nregistered: [{runtime}]\n")
     (live / "adapters.yaml").write_text("{}\n")
     (live / "executors.json").write_text("{}\n")
@@ -55,6 +59,7 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
     monkeypatch.setattr(Path, "home", lambda: user_home)
     monkeypatch.setattr(module, "OWNED_SIGNALS", [])
     monkeypatch.setattr(module, "OWNED_CGROUP", None)
+    monkeypatch.setattr(module, "socket_identity", lambda _: [5, 6])
     monkeypatch.setattr(module, "live_snapshot", lambda path: {"admission": False, "pid": 123})
     monkeypatch.setattr(module, "compare_live", lambda before, after: {
         "daemon_identity_unchanged": True, "all_differences_attributed": True,
@@ -76,10 +81,6 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
         module.write_json(launched_root / "results/bwrap-launch.private.json", {
             "bwrap_exit_code": 0, "bwrap_reaped": True})
         module.write_json(launched_root / "results/launch.private.json", {"scope_child_reaped": True})
-        (launched_root / 'results/private.log').write_text(
-            'private_integrity_org_load_complete pending=1\n'
-            'workflow_logical_audit_attached org=family\n' * 2
-            + 'workflow_integrity_monitor_closed cleared=True\nApplication shutdown complete.\n')
         return subprocess.CompletedProcess(argv, 0)
 
     def query(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess:
@@ -102,7 +103,7 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
 
     def run(*flags: str) -> int:
         monkeypatch.setattr(sys, "argv", ["runtime_copy.py", "TASK-12345", "--live-home", str(live),
-            "--org", "family", "--agent", "qa", "--evidence", str(evidence), *flags])
+            "--org", "family", "--agent", "worker", "--evidence", str(evidence), *flags])
         return module.main()
 
     yield SimpleNamespace(module=module, run=run, target=target, evidence=evidence,
@@ -202,7 +203,8 @@ def test_failed_capture_deletes_owned_root_and_records_space(
     assert receipt["retained_path"] is None and receipt["retained_reason"] is None
 
 
-def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+                                                       probe, capsys) -> None:
     outside = harness.tmp_path / "outside"
     outside.mkdir(mode=0o500)
     sentinel = outside / "sentinel"
@@ -212,7 +214,7 @@ def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace,
     original_mode = outside.stat().st_mode
 
     def launch(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
-        result = harness.launch(*args, **kwargs)
+        result = harness.phases(*args, **kwargs)
         cache = harness.target / "home/gomod/pkg"
         cache.mkdir(parents=True)
         (cache / "module").write_bytes(b"synthetic go module")
@@ -221,9 +223,9 @@ def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace,
         cache.parent.chmod(0o555)
         return result
 
-    monkeypatch.setattr(harness.module, "private_command", launch)
+    harness.wrap_launch = launch
     try:
-        assert harness.run("--delete") == 0, "read-only copied directories must not defeat teardown"
+        phase_writers('full', harness, probe, monkeypatch, capsys)
         receipt = json.loads(harness.evidence.read_text())
         assert receipt["runtime_tree_deleted"] is True and not harness.target.exists()
         expected_size, = harness.measured_sizes
@@ -235,8 +237,9 @@ def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace,
 
 
 def test_tmp_target_is_refused_before_capture(harness: SimpleNamespace) -> None:
-    with TemporaryDirectory(prefix="hr-target-refusal-", dir="/tmp") as parent:
-        target = Path(parent) / "new-qa-root"
+    # Exercise the literal /tmp refusal without allocating outside task scratch.
+    with TemporaryDirectory(prefix="hr-target-refusal-") as parent:
+        target = Path('/tmp') / Path(parent).name / "new-qa-root"
         with pytest.raises(harness.module.QaRefusal, match="^target_outside_qa_root$"):
             harness.run("--target", str(target), "--delete")
         assert not target.exists()
@@ -427,10 +430,14 @@ def test_held_org_evidence_keeps_each_identity_and_its_own_failure(
     }}
     monkeypatch.setattr(probe, "STATE", SimpleNamespace(
         orgs_snapshot=lambda: {}, admission_health_snapshot=lambda: facts))
-    captured = []
-    monkeypatch.setattr(probe, "write_json", lambda path, value: captured.append(dict(value)))
+    writer = Mock(wraps=probe.write_json)
+    monkeypatch.setattr(probe, "write_json", writer)
     probe.observe({"org": "family"})
-    record, = captured
+    writer.assert_called_once()
+    published = probe.RUN / "observations.json"
+    assert not (probe.RUN / "observations.pending").exists()
+    assert stat.S_IMODE(published.stat().st_mode) == 0o600
+    record = json.loads(published.read_bytes())
     assert record.get("held_orgs") == [
         {"org": "danze", "reason": "unclassified_inherited_hold", "startup_diagnostics": []},
         {"org": "happyranch", "reason": "org_database_interrupted", "startup_diagnostics": [diagnostic]},
@@ -993,6 +1000,11 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
     from runtime.org_secrets.names import SecretError
 
     tmp = probe.RUN
+    timing = case
+    refusal = case.startswith('reason-')
+    if refusal:
+        case = 'run' if timing == 'reason-worker' else 'dispatch'
+    rejected = timing in ('reason-refused','reason-unavailable')
     orch = org.orchestrator
     queue = TaskQueue()
     loop = asyncio.get_running_loop()
@@ -1001,7 +1013,8 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
     state = SimpleNamespace(queue=queue, is_idle=False, get_org=lambda _: org, orgs_snapshot=lambda: {org.slug: org},
                             admission_health_snapshot=lambda: dict(host_blocked=False, blocks={}))
     if companion:
-        state.orgs_snapshot = lambda: {org.slug: org, companion.slug: companion}
+        others = companion if isinstance(companion, list) else [companion]
+        state.orgs_snapshot = lambda: {obj.slug:obj for obj in [org,*others]}
     if health:
         state.admission_health_snapshot = health
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(daemon=state)), headers={})
@@ -1020,13 +1033,52 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
     ready = []
     original = orch._org_secrets._values
     def values(*args: object, **kwargs: object) -> object:
-        if sys._getframe(2).f_code.co_name == 'ready':
+        if sys._getframe(3 if refusal else 2).f_code.co_name == 'ready':
             ready.append(True)
-            if (case, len(ready)) in [('dispatch', 1), ('run', 2)]:
+            if not refusal and (case, len(ready)) in [('dispatch', 1), ('run', 2)]:
                 raise SecretError('key_locked', 423)
         return original(*args, **kwargs)
     monkeypatch.setattr(orch._org_secrets, '_values', values)
     reached, release, response = threading.Event(), threading.Event(), threading.Event()
+    history = []
+    document = orch._org_secrets.directory / 'store.json'
+
+    def lose_store():
+        if document.exists():
+            document.unlink()
+        document.mkdir()
+
+    if refusal:
+        original_observe = probe.Publication.observe
+        snapshot = probe.Publication.snapshot
+        def observed(self, name, event, frame, result):
+            if name == 'ready':
+                if event == 'line' and type(sys.exception()) is SecretError:
+                    history.append(('catch', probe.time.now))
+                    if timing == 'reason-cross':
+                        probe.time.now = 40.
+                    if timing == 'reason-duplicate':
+                        original_observe(self, name, event, frame, result)
+                    if timing == 'reason-missing':
+                        return
+                if event == 'return':
+                    history.append(('return', result, probe.time.now))
+            if timing == 'reason-wrong' and name == 'ready' and event == 'enter':
+                self.callers = (None,None)
+            if timing == 'reason-item' and name == 'ready' and event == 'enter':
+                self.work = SimpleNamespace(item=tuple(list(self.item)), attachment=self.org)
+                assert self.work.item == self.item and self.work.item is not self.item
+            original_observe(self, name, event, frame, result)
+
+        def frozen(self, *args):
+            history.append(('freeze', self.steps.copy(), probe.time.now))
+            return snapshot(self, *args)
+        monkeypatch.setattr(probe.Publication, 'observe', observed)
+        monkeypatch.setattr(probe.Publication, 'snapshot', frozen)
+        if timing == 'reason-error':
+            def fail(*args):
+                raise ValueError('secret-canary')
+            monkeypatch.setattr(probe.Publication, 'caught_reason', fail, raising=False)
     children, witness, submissions, inserts, removals, workers = [], [], [], [], [], []
     probes = []
     def signal_zero(pid: int, sig: int) -> None:
@@ -1061,6 +1113,8 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
         original_call = getattr(instance, method)
         def counted(*args: object, fn: object = original_call, log: list = events, **kwargs: object) -> object:
             value = fn(*args, **kwargs)
+            if timing == 'reason-worker' and log is workers:
+                lose_store()
             log.append(args[0] if args else value)
             return value
         monkeypatch.setattr(instance, method, counted)
@@ -1073,22 +1127,44 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
             from runtime.daemon.routes.tasks import persist_root_task
             other = persist_root_task(org, SubmitTask(owner='worker', brief='wrong-nonce'), admit_attributes=True)
             assert not probe.task_allowed(org.slug, other.id, manifest)
-        reply = asyncio.run_coroutine_threadsafe(submit_task(SubmitTask(**payload), org, request), loop).result(5)
+        from runtime.daemon.content_boundary import _boundary
+        async def submit(request):
+            return await submit_task(SubmitTask(**payload), org, request)
+        request.scope = {}
+        request.close = lambda: asyncio.sleep(0)
+        command = _boundary(submit) if refusal else submit
+        reply = asyncio.run_coroutine_threadsafe(command(request), loop).result(5)
+        if rejected:
+            submissions.append((reply.status_code,json.loads(reply.body)['detail']['code']))
+            loop.call_soon_threadsafe(submitted.set)
+            return reply.status_code, {}
         submissions.append(reply['task_id'])
         loop.call_soon_threadsafe(submitted.set)
-        if case == 'before':
+        if case == 'before' or timing == 'reason-first':
             assert reached.wait(6)
         return 200, reply
 
     class Clock:
         now = 0.
         def monotonic(self) -> float:
+            if refusal:
+                history.append(('clock', sys._getframe(1).f_code.co_name, self.now))
             return self.now
 
         def sleep(self, seconds: float) -> None:
+            if refusal:
+                if timing == 'reason-after':
+                    self.now = 40.
+                    response.set()
+                    return
+                if response.is_set() or timing == 'reason-first':
+                    self.now = 40.
+                    return
+                self.now = {'reason-at': 40., 'reason-late': 40.01}.get(timing, 39.99)
             response.set()
             assert reached.wait(8)
-            self.now = 1. if case in MARKERS and not self.now else 40.
+            if not refusal or timing == 'reason-uncertain':
+                self.now = 1. if case in MARKERS and not self.now else 40.
     monkeypatch.setattr(probe, 'http', http)
     monkeypatch.setattr(probe, 'time', Clock())
     monkeypatch.setattr(probe, 'START', 0.)
@@ -1096,9 +1172,22 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
     work = None
     try:
         await asyncio.wait_for(submitted.wait(), 6)
+        if rejected:
+            await asyncio.wait_for(asyncio.shield(observer), 3)
+            output = json.loads((tmp / 'observations.json').read_text())
+            assert submissions == ([(503,'store_unavailable')] if timing == 'reason-unavailable'
+                                    else [(409,'org_secret_content_refused')])
+            assert not inserts and not removals and not ready and not workers and not probes
+            assert not org.db.execute('SELECT 1 FROM tasks LIMIT 1').fetchone()
+            assert output['failure'] == 'unfinished_task_create_failed' and 'unfinished_observation' not in output
+            return output
         tid, = submissions
-        if case != 'before':
+        if case != 'before' and timing != 'reason-first':
             assert await asyncio.to_thread(response.wait, 2)
+        if timing == 'reason-after':
+            await asyncio.wait_for(asyncio.shield(observer), 3)
+        if refusal and timing not in ('reason-first', 'reason-key', 'reason-worker'):
+            lose_store()
         if case in ('generation', 'closed', 'withheld'):
             reached.set()
         else:
@@ -1120,6 +1209,10 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
                 reached.set()
             elif case in ('dispatch', 'run', 'cancel', 'reject', 'exit'):
                 await asyncio.wait_for(asyncio.shield(work.task), 5)
+                if refusal:
+                    await asyncio.wait_for(queue._queue.join(), 2)
+                    assert not org._native_task_users and not work.failures
+                    assert orch._team_moves._deferred == {tid: item[2]}
                 reached.set()
             elif case in MARKERS:
                 marker = tmp / (tid + '.json')
@@ -1237,7 +1330,11 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
         assert info['session_present'] == bool(task.current_session_id)
         steps = trace['steps']
         assert steps['persist'] and steps['pause'] and steps['ownership'] and steps['publisher']
-        if case in ('generation', 'closed', 'withheld'):
+        if timing == 'reason-after':
+            assert trace['missing'] == 'dequeue' and trace['refusal'] is trace['ready_reason'] is None
+            assert 'dispatcher_ready' not in steps and not trace['in_flight']
+            assert history[-1][0] == 'freeze' and history[-1][2] == 40.
+        elif case in ('generation', 'closed', 'withheld'):
             assert trace['missing'] == {'generation':'classification', 'closed':'put', 'withheld':'dequeue'}[case]
             assert trace['refusal'] == {'generation':'classification', 'closed':'put', 'withheld':None}[case]
             if case != 'generation':
@@ -1249,6 +1346,21 @@ async def selected(probe: ModuleType, org: object, case: str, monkeypatch: pytes
             if case in ('dispatch', 'run'):
                 assert trace['refusal'] == ('dispatcher_ready' if case == 'dispatch' else 'run_ready')
                 assert 'prepare' not in steps
+                if refusal:
+                    step = trace['refusal']
+                    freeze, = [e for e in history if e[0] == 'freeze']
+                    assert freeze[1][step] is False and freeze[2] >= 40 and trace['missing'] == step
+                    assert not trace['in_flight'] and not info['marker_present']
+                    assert len(ready) == int(case == 'run') + int(timing in ('reason-key', 'reason-first'))
+                    assert sum(e[0] == 'return' and not e[1] for e in history) == 1
+                    expected = {'reason-key':'key_locked', 'reason-first':'key_locked',
+                                'reason-worker':'store_unavailable', 'reason-stale':'store_unavailable',
+                                'reason-foreign':'store_unavailable'}.get(timing)
+                    assert 'ready_reason' in trace and trace['ready_reason'] == expected, history
+                    end = next(i for i,e in enumerate(history) if e[0] == 'return' and not e[1])
+                    ticks = [e for e in history[end+1:] if e[0] == 'clock' and e[2] < 40]
+                    assert bool(ticks) == (timing not in ('reason-cross','reason-at','reason-late','reason-uncertain'))
+                    assert history[end-1][0] == 'catch'
             else:
                 assert steps['worker'] and steps['run_filter'] and steps['run_ready'] and steps['eligible']
                 if case in ('before', 'deferred'):
@@ -1350,6 +1462,96 @@ def test_selected_publication(probe: ModuleType, tmp_path: Path, monkeypatch: py
         assert result['runtime_tree_deleted'] and not harness.target.exists()
 
 
+@pytest.mark.parametrize('timing', ['first','key','worker','stale','at','late','cross','uncertain',
+                                    'missing','error','after','wrong','item','duplicate','foreign','refused','unavailable'])
+def test_ready_reason(timing, harness, probe, tmp_path, monkeypatch, capsys):
+    from scripts.test_org_secrets import MemoryKeyring, OSKeyring, OrgSecrets, operation
+    ring = MemoryKeyring()
+    monkeypatch.setattr(OSKeyring, 'read', lambda key: ring.read(key))
+    monkeypatch.setattr(OSKeyring, 'create', lambda key: ring.create(key))
+    root = skeleton(tmp_path, slug='family')
+    if timing not in ('worker','foreign'):
+        value = 'private-nonce' if timing == 'refused' else 'invented-long-value'
+        writer = OrgSecrets(root)
+        writer.mutate('create', 'PRIVATE_SAMPLE', value, operation())
+        ring.locked = timing != 'refused'
+        if timing == 'unavailable':
+            (writer.directory / 'store.json').write_text('malformed')
+    calls = []
+    for method in ('current_values', 'content_snapshot', '_publish_output'):
+        original = getattr(OrgSecrets, method)
+        def counted(self, *args, fn=original, **kwargs):
+            if self.root == root:
+                calls.append(fn.__name__)
+            return fn(self, *args, **kwargs)
+        monkeypatch.setattr(OrgSecrets, method, counted)
+    held = timing in ('stale','worker')
+    with ExitStack() as stack:
+        health = None
+        if held:
+            state, startup = stack.enter_context(interrupted_load(
+                probe, skeleton(tmp_path / 'independent'), 'sql', monkeypatch))
+            monkeypatch.setattr(probe, 'STARTUP', startup)
+            def health():
+                return dict(host_blocked=False, blocks={'org_admission:'+slug: {'cause': cause}
+                            for slug, cause in state.broken_orgs.items()})
+        stack.enter_context(probe.STARTUP.watch())
+        org = stack.enter_context(closing(load_org(root)))
+        if timing == 'foreign':
+            ring.locked = True
+            OrgSecrets(tmp_path / 'foreign')
+        setup = asyncio.run(selected(probe, org, 'reason-'+timing, monkeypatch, health=health))
+    rejected = timing in ('refused','unavailable')
+    repeats = 0 if rejected else 2 if timing == 'worker' else 1
+    assert calls == ['_publish_output','content_snapshot','_publish_output'] + [
+        'current_values','_publish_output'] * repeats
+    assert not probe.STARTUP.incomplete
+    if not rejected:
+        trace = json.loads(json.dumps(setup['unfinished_observation']['trace']))
+        if timing in ('wrong','missing'):
+            setup['unfinished_observation']['trace']['ready_reason'] = (
+                'secret-canary' if timing == 'wrong' else {'hidden-key': 'secret-canary'})
+    intents = []
+    recovery = Mock(side_effect=AssertionError('unexpected recovery'))
+    monkeypatch.setattr(harness.module, 'private_command',
+                        inner_command(harness, setup, recovery, intents, timing, monkeypatch))
+    capsys.readouterr()
+    assert harness.run() == 1
+    assert len(intents) == 1 and not recovery.called
+    public = exports(harness, capsys)
+    for result in (public, json.loads(harness.evidence.read_text())):
+        assert result['end_to_end'] == 'FAIL' and result['failure'] == 'unfinished_session_setup_failed'
+        boot = result['unfinished_session_setup']
+        if rejected:
+            assert boot['failure'] == 'unfinished_task_create_failed' and 'unfinished_observation' not in boot
+        else:
+            assert boot['failure'] == 'unfinished_session_not_observed'
+            observation = boot['unfinished_observation']
+            assert observation['trace'] == trace
+            assert observation['status'] == 'pending' and not observation['session_present']
+            assert not observation['timely'] and not observation['marker_present']
+            assert all(observation[key] is None for key in ('marker_valid','task_match','digest_match',
+                'claim_match','scope_flag','identity','live','generation','membership',*probe.LIMITS))
+        if held:
+            assert boot['orgs_held'] == boot['orgs_held_after_validation'] == 1
+            for key in ('held_orgs','held_orgs_after_validation'):
+                hold, = boot[key]
+                assert hold['reason'] == 'org_database_interrupted'
+                reader = hold['reader']
+                assert reader['transaction'] is reader['deadline_predicate'] is reader['installed'] is False
+                assert reader['defer_attempted'] is reader['eligible'] is False
+                assert reader['error']['dimension'] == 'sql' and reader['error']['sqlite_code'] == 9
+                assert reader['error']['steps'] == 2_001_000 and reader['error']['limit'] == 2_000_000
+                if result is public:
+                    assert set(hold) == {'reason','reader'}
+                else:
+                    assert hold['org'] == 'scratch' and hold['startup_diagnostics'][0]['org'] == 'scratch'
+        assert result['runtime_tree_deleted'] and result['bytes_freed'] == harness.measured_sizes[0] > 0
+        assert result['daemon_reaped'] and result['private_manager_reaped'] and result['private_bus_reaped']
+        assert 'copy_crash_exit_code' not in result and 'unfinished_session_recovery' not in result
+        assert result['runtime_tree_deleted'] and not harness.target.exists()
+
+
 def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, intents: list,
                   case: str, monkeypatch: pytest.MonkeyPatch) -> object:
     """Supply only namespace, manager and process effects to the actual phase owner."""
@@ -1407,13 +1609,18 @@ def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, inten
                 scope[phase]['hidden-key'] = 'private-sql-value'
                 if 'unfinished_observation' in obs:
                     obs['unfinished_observation']['trace']['steps']['hidden-key'] = True
+                if 'unfinished_session' in setup:
+                    # Reopen the same invented runtime in fresh interpreters, using
+                    # the parent's original log FD. Only the signal sink is inert.
+                    directory = tmp / 'run/hr-qa'
+                    qualified['active_runtime'] = str(harness.target / 'home/runtime')
+                    module.write_json(directory / 'qualified.json', qualified)
+                    pid, facts = run_component(case, directory, kwargs['stdout'])
+                    process.pid = pid
+                    (tmp / f'proc/{pid}').mkdir()
+                    (tmp / f'proc/{pid}/cgroup').write_text('0::/owned')
+                    obs['integrity_private'] = facts
                 module.write_json(tmp / 'run/hr-qa/observations.json', obs)
-                with (results / 'private.log').open('a') as log:
-                    print('private_integrity_org_load_complete pending=1', file=log)
-                    print('workflow_logical_audit_attached org=light', file=log)
-                    if qualified['scenario_phase'] == 'recovery':
-                        print('workflow_integrity_monitor_closed cleared=True', file=log)
-                        print('Application shutdown complete.', file=log)
             return process
 
         with monkeypatch.context() as local:
@@ -1460,6 +1667,32 @@ def inner_command(harness: SimpleNamespace, setup: dict, recovery: object, inten
         module.write_json(results / 'launch.private.json', {'scope_child_reaped': True})
         receipt = results / 'bwrap-launch.private.json'
         module.write_json(receipt, dict(bwrap_reaped=True, bwrap_exit_code=code))
+        if case in ('missing-match','copy-child','copy-role','copy-commit','copy-bytes','copy-attempt'):
+            path = results / 'integrity.private.json'
+            proof = json.loads(path.read_text())
+            facts = proof['phases'][1]['facts']
+            binding = facts['identity']
+            if case == 'missing-match':
+                facts['rows']['light']['match'] = None
+            elif case == 'copy-child':
+                binding['pid'] += 1
+            elif case == 'copy-role':
+                binding['role'] = 'companion'
+            elif case == 'copy-attempt':
+                binding['challenge']['attempt'] = 'secret-canary'
+            else:
+                binding['challenge']['build']['commit' if case == 'copy-commit' else 'digest'] = '0'*40
+            module.write_json(path, proof)
+        if case in ('borrow-full','borrow-mixed'):
+            inner['integrity_lifecycle'] = dict(status='PASS', copy=True, shutdown=True,
+                companion=dict(status='PASS', pages=60, rows=2, build_match=True, outcome='incomplete', reaped=True))
+            module.write_json(results / 'observations.json', inner)
+        if case in MISSING_REAPS:
+            assert code == 0
+            filename, field = MISSING_REAPS[case]
+            (results / filename).unlink()
+            inner[field] = True
+            module.write_json(results / 'observations.json', inner)
         if case == 'teardown':
             (results / 'launch.private.json').write_text('malformed secret-canary')
         return subprocess.CompletedProcess(argv, code)
@@ -1563,7 +1796,7 @@ def test_early_hold_writers(smoke: str, refusal: str, harness: SimpleNamespace, 
 
 
 def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case: str,
-              monkeypatch: pytest.MonkeyPatch) -> dict:
+              monkeypatch: pytest.MonkeyPatch, recovery_gap: float | None) -> dict:
     assert manifest['unfinished_session'] == setup['unfinished_session']
     tid = manifest['unfinished_session']['task_id']
     db = org.db
@@ -1591,7 +1824,7 @@ def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case:
             return 200, {'task_id':tid}
         return 200, {'messages':[dict(body_markdown='Private synthetic QA reply.', speaker=m['agent'])]}
 
-    output = dict(boot_seconds=.1, max_loop_gap_seconds=.25)
+    output = dict(boot_seconds=.1, max_loop_gap_seconds=recovery_gap)
     monkeypatch.setattr(probe, 'OBSERVATIONS', output)
     monkeypatch.setattr(probe, 'time', Clock())
     monkeypatch.setattr(probe, 'http', smoke)
@@ -1606,13 +1839,46 @@ def recovered(probe: ModuleType, org: object, setup: dict, manifest: dict, case:
     return output
 
 
-@pytest.mark.parametrize('case', ['success','unattributed','teardown','sql','sid','zero','two'])
+MISSING_REAPS = {
+    'missing-scope-reap': ('launch.private.json', 'scope_child_reaped'),
+    'missing-bwrap-reap': ('bwrap-launch.private.json', 'bwrap_reaped'),
+}
+# Setup sample, recovery sample, expected combined maximum.
+GAP_CASES = {
+    'missing-recovery-gap': (.75, None, None),
+    'missing-setup-gap': (None, .25, None),
+    'invalid-recovery-gap': (.75, False, None),
+    'gap-limit': (0, 2, 2),
+    'over-gap-limit': (2.000001, .25, 2.000001),
+}
+PASS_CASES = ('success','full','double','delay','idle-job','deadline-first','deadline-second',
+              'full-mixed','mixed-full','swap','engine1')
+DEFERRED_FAILURES = ('lost-commit','failed-finish','failed-tail','pending-tail')
+FAIL_CASES = ('copy-child','copy-role','copy-commit','copy-bytes','copy-attempt',
+              'missing-sample','lost-registration','lost-handler','hidden-registration','hidden-handler',
+              'wrong-root','lost-binding','busy','late-job','borrow-full','borrow-mixed','omitted',
+              'hidden','later','hidden-full','invalid-read','different-commit','missing-parent',
+              'missing-match','missing-ack','missing-close','missing-completion',
+              *DEFERRED_FAILURES)
+
+
+@pytest.mark.parametrize('case', [*PASS_CASES, *FAIL_CASES, *MISSING_REAPS, *GAP_CASES,
+                                  'unattributed', 'teardown', 'sql', 'sid', 'zero', 'two'])
 def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    phase_writers(case, harness, probe, monkeypatch, capsys)
+
+
+def phase_writers(case, harness, probe, monkeypatch, capsys):
     from runtime.daemon.queue import TaskQueue
-    from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
     from scripts.workflow_storage_fixture import populate_sequential
 
+    passes = case in PASS_CASES or case == 'gap-limit'
+    retain = case == 'teardown' or case in MISSING_REAPS
+    lights = 0 if case in (*MISSING_REAPS, *GAP_CASES,
+                           'missing-sample','full','idle-job','late-job','hidden-full','borrow-full','invalid-read',
+                           'missing-close','missing-ack','missing-completion') else (
+        2 if case in ('double','wrong-root','lost-binding','swap') else 1)
     with ExitStack() as stack:
         tmp = probe.RUN
         root = skeleton(tmp / 'primary', slug='family')
@@ -1641,28 +1907,21 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                         await asyncio.wait_for(owner.task, 6)
                     asyncio.run(validate())
                     assert owner.reason is None and startup.records['family']['final_audit'] == 'validated'
-            light_root = skeleton(tmp / 'other', light=True, slug='light')
-            (harness.user_home / '.happyranch/runtime/orgs/light/org').mkdir(parents=True)
-
-            light_stack = stack.enter_context(ExitStack())
-            def attach_light() -> object:
-                attached = light_stack.enter_context(closing(load_org(light_root)))
-                async def attach() -> None:
-                    monitor = OrgIntegrityMonitor(state)
-                    async def helper(*args: object) -> dict:
-                        return {'outcome':'incomplete'}
-                    monitor.invoke = helper
-                    try:
-                        monitor.launch_light_attach(attached)
-                        assert len(monitor.tasks) == 1 and not attached._workflow_light_audit_pending
-                        await asyncio.gather(*monitor.tasks)
-                    finally:
-                        await monitor.close()
-                asyncio.run(asyncio.wait_for(attach(), 3))
-                return attached
-            light = attach_light()
+            live = harness.user_home / '.happyranch'
+            light = []
+            for slug in ('light','other')[:lights]:
+                light_root = skeleton(live, light=True, slug=slug)
+                attachment = stack.enter_context(closing(load_org(light_root)))
+                if case == 'engine1':
+                    with attachment.db._lock:
+                        populate_sequential(attachment.db, settled=True, org_slug=slug)
+                light.append(attachment)
+            if case.startswith('deadline-') or case in DEFERRED_FAILURES:
+                with closing(load_org(live / 'runtime/orgs/family')) as initial, initial.db._lock:
+                    populate_sequential(initial.db, settled=True, org_slug='family')
         monkeypatch.setattr(probe, 'STARTUP', startup)
-        probe.OBSERVATIONS['max_loop_gap_seconds'] = .75
+        setup_gap, recovery_gap, expected_gap = GAP_CASES.get(case, (.75, .25, .75))
+        probe.OBSERVATIONS['max_loop_gap_seconds'] = setup_gap
         private = {}
         setup = asyncio.run(selected(probe, org, 'dispatch' if health else 'timely', monkeypatch,
                                      companion=light, health=health, private=private))
@@ -1673,40 +1932,73 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
         setup['startup_reads'][0]['values'] = ['private-parameter-canary', private]
         def recovery(manifest: dict) -> dict:
             assert light is not None
-            light_stack.close()
-            fresh = attach_light()
-            probe.STATE.orgs_snapshot = lambda: {org.slug:org, fresh.slug:fresh}
-            return recovered(probe, org, setup, manifest, case, monkeypatch)
+            return recovered(probe, org, setup, manifest, case, monkeypatch, recovery_gap)
         intents = []
-        monkeypatch.setattr(harness.module, 'private_command',
-                            inner_command(harness, setup, recovery, intents, case, monkeypatch))
+        harness.phases = inner_command(harness, setup, recovery, intents, case, monkeypatch)
+        monkeypatch.setattr(harness.module, 'private_command', getattr(harness, 'wrap_launch', harness.phases))
+        imported = []
+        if case in ('borrow-full','borrow-mixed'):
+            original_report = harness.module.report
+            def observe_report(data, *, local):
+                if local and 'integrity_lifecycle' in data and 'end_to_end' not in data:
+                    imported.append(data['integrity_lifecycle']['companion']['status'])
+                return original_report(data, local=local)
+            monkeypatch.setattr(harness.module, 'report', observe_report)
+        if case in ('missing-parent','borrow-full','borrow-mixed','different-commit'):
+            companion = harness.module.companion
+            grade = companion.grade_companion
+            def lose(receipt, challenge):
+                if harness.target.exists():
+                    assert (harness.target / 'capture').is_dir()
+                    if case == 'different-commit':
+                        receipt[0]['identity']['challenge']['build']['commit'] = '0'*40
+                    else:
+                        receipt = None
+                return grade(receipt, challenge)
+            monkeypatch.setattr(companion, 'grade_companion', lose)
         diff = dict(row_sha256='c'*64, session_sha256='d'*64, audit_id=42, start_audit_id=39,
                     kind='unit', direction='removed', attributed=case != 'unattributed', action='session_end')
         monkeypatch.setattr(harness.module, 'compare_live', lambda *_: dict(daemon_identity_unchanged=True,
             all_differences_attributed=case != 'unattributed', differences=[dict(diff, alias='secret-canary')],
             admission_observed=True, admission_before=False, admission_after=False))
         capsys.readouterr()
-        code = harness.run()
+        code = harness.run('--delete') if hasattr(harness, 'wrap_launch') else harness.run()
+        if case in ('borrow-full','borrow-mixed'):
+            assert imported == ['PASS']
         diagnostic = intents.pop()
         assert (case == 'sql' or 'Traceback' not in diagnostic), diagnostic
         public = exports(harness, capsys, private=private)
         local = json.loads(harness.evidence.read_text())
-        assert code == (0 if case == 'success' else 1), (local.get('failure'), local.get('teardown_observation_failure'))
+        if case in MISSING_REAPS:
+            _, field = MISSING_REAPS[case]
+            assert [r.get(field) is True for r in (local, public)] == [False, False]
+            assert local['retained_reason'] == 'unsafe_teardown:' + field
+            assert 'retained_reason' not in public and not harness.measured_sizes
+        if case != 'sql':
+            assert [r['max_loop_gap_seconds'] for r in (local, public)] == [expected_gap, expected_gap]
+        assert code == (0 if passes else 1), (local.get('failure'), local.get('integrity_lifecycle'))
         assert local['live_comparison']['differences'] == [diff]
         assert local['runtime_tree_path'] == str(harness.target)
-        assert local['runtime_tree_deleted'] is (case != 'teardown')
-        assert not harness.target.exists() if case != 'teardown' else harness.target.exists()
+        assert local['runtime_tree_deleted'] is public['runtime_tree_deleted'] is (not retain)
+        assert harness.target.is_dir() if retain else not harness.target.exists()
         assert len(intents) == int(case != 'sql')
         if intents:
             assert intents == [('kill', '/tmp/hr-source/scripts/qa/runtime_copy_daemon.py')]
             assert local['owned_signal_audit'][0] == dict(operation='kill', direct_popen_child=True, within_owned_cgroup=True)
-        if case == 'teardown':
+        if retain:
             assert local['retained_reason'].startswith('unsafe_teardown:')
             assert local['retained_path'] == str(harness.target)
+            assert local['bytes_freed'] == public['bytes_freed'] == 0
         else:
-            assert local['bytes_freed'] == local['runtime_tree_bytes_before_delete'] > 0
+            assert local['bytes_freed'] == local['runtime_tree_bytes_before_delete'] == harness.measured_sizes[0] > 0
+            assert local['retained_path'] is local['retained_reason'] is None
         for result in (local, public):
-            assert result['end_to_end'] == ('PASS' if case == 'success' else 'FAIL')
+            assert result['end_to_end'] == ('PASS' if passes else 'FAIL')
+            assert result['daemon_reaped'] and result['private_manager_reaped'] and result['private_bus_reaped']
+            if not retain:
+                assert result['scope_child_reaped'] is result['bwrap_reaped'] is True
+                assert result['bytes_freed'] == harness.measured_sizes[0]
+                assert all(type(result[k]) is int for k in ('target_free_bytes_before','target_free_bytes_after'))
             assert result['live_comparison']['all_differences_attributed'] is (case != 'unattributed')
             boot = result['unfinished_session_setup']
             observation = boot['unfinished_observation']
@@ -1716,7 +2008,7 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                 'membership', 'memory.high', 'memory.max', 'pids.max',
             }
             trace = observation['trace']
-            assert set(trace) == {'joined', 'steps', 'refusal', 'missing', 'last', 'in_flight'}
+            assert set(trace) == {'joined', 'steps', 'refusal', 'missing', 'last', 'in_flight', 'ready_reason'}
             assert trace['joined'] is True and trace['in_flight'] is False
             steps = {'persist', 'pause', 'ownership', 'publisher', 'classification', 'receipt', 'enqueue',
                      'put', 'dequeue', 'attachment', 'filter', 'dispatcher_ready', 'admission'}
@@ -1747,6 +2039,7 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                 assert result['failure'] == 'unfinished_session_setup_failed'
                 assert not observation['session_present'] and observation['status'] == 'pending'
                 assert observation['trace']['refusal'] == 'dispatcher_ready'
+                assert observation['trace']['ready_reason'] is None
                 assert observation['trace']['steps']['dequeue'] and 'worker' not in observation['trace']['steps']
                 assert boot['orgs_held'] == boot['orgs_held_after_validation'] == 1
                 for name in ('held_orgs','held_orgs_after_validation'):
@@ -1768,8 +2061,22 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                     else:
                         assert set(hold) == {'reason','reader'}
             else:
-                assert result['max_loop_gap_seconds'] == .75
-                assert result['integrity_lifecycle']['status'] == 'PASS'
+                assert boot['max_loop_gap_seconds'] == setup_gap
+                if retain:
+                    grade = result['integrity_lifecycle']
+                    assert grade['status'] == 'FAIL' and not grade['copy_build_match']
+                    assert grade['monitor_clear_close_before_shutdown_complete']
+                    if case == 'teardown':
+                        assert len(grade['boots']) == 2 and all(b['load_before_light_attach'] for b in grade['boots'])
+                    else:
+                        # Without both receipts the raw full-only logs cannot prove zero obligations.
+                        other = 'bwrap_reaped' if case == 'missing-scope-reap' else 'scope_child_reaped'
+                        assert result[other] is True
+                        assert grade['copy'] is grade['shutdown'] is False
+                        assert grade['boots'] == [dict(pending=0, attached=0, load_before_light_attach=False)] * 2
+                    assert grade['companion']['status'] == 'PASS'
+                else:
+                    check_grade(result['integrity_lifecycle'], case, lights)
                 assert observation['timely']
                 if validated:
                     assert boot['startup_reads'][0]['final_audit'] == 'validated'
@@ -1783,3 +2090,543 @@ def test_phase_writers(case: str, harness: SimpleNamespace, probe: ModuleType,
                     assert result['unfinished_session_recovery']['same_session']
                     assert result['unfinished_session_recovery']['restart_failure_audits'] == 1
         assert public['unfinished_session_setup']['unfinished_observation'] == local['unfinished_session_setup']['unfinished_observation']
+
+
+def component_child():
+    """Disposable socket-free component. Never enter daemon.main or start a server."""
+    import logging
+    import uvicorn
+    from uvicorn.lifespan.on import LifespanOn
+    import runtime_copy_daemon as probe
+    import runtime_copy_integrity as integrity
+    from runtime_copy_companion import attest
+    from runtime.config import Settings
+    from runtime.daemon import __main__ as daemon, app, jobs_runner, thread_queue
+    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+    from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
+    from runtime.org_secrets import output
+    from runtime.org_secrets.keyring import OSKeyring
+    from runtime.org_secrets.names import SecretError
+    from runtime.orchestrator.dashboard_projection import DashboardProjectionManager
+    from runtime.platform import backend_factory
+    from runtime.platform.linux_systemd import LinuxSystemdBackend
+    from runtime.runtime import RuntimeDir
+
+    def isolate(event, args):
+        if event in ('socket.connect','socket.bind','subprocess.Popen','os.system','os.posix_spawn'):
+            raise AssertionError(event)
+        if event == 'os.kill' and args != (os.getpid(), 0):
+            raise AssertionError(event)
+    sys.addaudithook(isolate)
+    case, directory = sys.argv[1], Path(sys.argv[2])
+    probe.RUN = directory
+    manifest = json.loads((directory / 'qualified.json').read_text())
+    phase = manifest['scenario_phase']
+    last = phase == 'recovery'
+    manifest['binding'] = attest(manifest['challenge'], 'copy', phase)
+    probe.qualified = lambda: manifest
+    probe.threading = SimpleNamespace(Thread=Mock())
+    probe.install_cgroup_diagnostics = Mock()
+    daemon._ordinary_runtime = lambda: RuntimeDir(Path(manifest['active_runtime']))
+    daemon._initialize_runnable_startup = Mock()
+    backend_factory.select_session_backend = LinuxSystemdBackend
+    HostCleanupRecovery.start = Mock()
+    HostCleanupRecovery.bind_orgs = Mock()
+    app.ensure_workers_started = Mock()
+    thread_queue.thread_worker_loop = probe.parked
+    DashboardProjectionManager.warm = probe.parked
+    def read(key):
+        if (case.startswith('hidden') or case == 'later') and key.account == family_account:
+            raise SecretError('key_locked',423)
+    family_account = OSKeyring(Path(manifest['active_runtime']) / 'orgs/family').account
+    OSKeyring.read = read
+    OSKeyring.create = Mock(side_effect=AssertionError('key creation'))
+    release = asyncio.Event()
+    cleaning = asyncio.Event()
+    settled = asyncio.Event()
+    async def helper(self, kind, request, deadline):
+        assert kind == 'logical'
+        if last and case in ('delay','busy'):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                settled.set()
+        return {'outcome':'incomplete'}
+    OrgIntegrityMonitor.invoke = helper
+    if last and case == 'wrong-root':
+        schedule = asyncio.create_task
+        def redirected(coro, *args, **kwargs):
+            if coro.cr_code is OrgIntegrityMonitor._light_attach.__code__:
+                args_in = coro.cr_frame.f_locals
+                if args_in['slug'] == 'other':
+                    wrong = args_in['root'].parent / 'light'
+                    monitor = args_in['self']
+                    coro.close()
+                    coro = monitor._light_attach('other', wrong)
+            return schedule(coro, *args, **kwargs)
+        asyncio.create_task = redirected
+    if last and case in ('lost-registration','hidden-registration'):
+        integrity.Boot.registration = lambda self, caller: self.handoff[1].org.slug
+    if last and case == 'lost-binding':
+        original_match = integrity.target_matches
+        integrity.target_matches = lambda task,m,s,r,c: None if s == 'other' else original_match(task,m,s,r,c)
+    if case in ('full-mixed','mixed-full','swap'):
+        # Leave the same DB, fences and request in place. Decline only the
+        # optional optimization on one load. The original complete fallback
+        # must run and return its own inventory. engine1 below separately
+        # exercises the real operational exclusion with default selection.
+        from runtime.infrastructure.workflow_schema_load import _LoadValidation
+        compatible = _LoadValidation.compatible_budget
+        def fallback(self, budget):
+            if case == 'swap':
+                excluded = 'light' if last else 'other'
+            else:
+                excluded = 'light' if last == (case == 'mixed-full') else None
+            return self.org_slug != excluded and compatible(self, budget)
+        _LoadValidation.compatible_budget = fallback
+    if last and case == 'lost-commit':
+        validation = integrity.Boot.validation
+        def lost_commit(self, name, returned, frame, value):
+            if name == 'insert' and returned and (frame.f_locals['payload'] or {}).get('outcome') == 'validated':
+                return
+            validation(self,name,returned,frame,value)
+        integrity.Boot.validation = lost_commit
+    if last and case == 'failed-finish':
+        from runtime.daemon.coding_startup_validation import CodingStartupValidation, EXHAUSTED
+        from runtime.workflows import sequential_builtin
+        inspect_definition = sequential_builtin.inspect_definition
+        interrupted = []
+        def timeout_in_finish(*args, **kwargs):
+            if sys._getframe(2).f_code is CodingStartupValidation.finish.__code__:
+                interrupted.append(sys._getframe(2).f_locals['self'])
+                raise TimeoutError('synthetic finish timeout')
+            return inspect_definition(*args, **kwargs)
+        sequential_builtin.inspect_definition = timeout_in_finish
+    if last and case in ('failed-tail','pending-tail'):
+        from runtime.daemon.queue import _AttachmentNotificationQueue
+        original_join = _AttachmentNotificationQueue.join_puts
+        async def controlled_join(self):
+            await original_join(self)
+            if asyncio.current_task().get_name() == 'coding-startup:family':
+                if case == 'failed-tail':
+                    raise ValueError('synthetic notification failure')
+                cleaning.set()
+                await release.wait()
+        _AttachmentNotificationQueue.join_puts = controlled_join
+    if last and case == 'invalid-read':
+        original_reader = integrity.Boot.reader
+        def lost_read(self, name, event, frame, value):
+            if name != 'full' or event != 'return':
+                original_reader(self,name,event,frame,value)
+        integrity.Boot.reader = lost_read
+    if last and case in ('missing-ack','missing-close','missing-completion','lost-handler','hidden-handler'):
+        original_event = integrity.Boot.observe
+        def lose_event(self, name, event, frame, value):
+            if case == 'missing-ack' and name == 'ack':
+                return
+            if name == 'emit' and event == 'return':
+                msg = frame.f_locals['msg']
+                if ((case == 'lost-handler' and 'workflow_logical_audit_attached' in msg)
+                        or (case == 'hidden-handler' and msg == output._CLOSED and self.handoff)
+                        or (case == 'missing-close' and 'monitor_closed' in msg)
+                        or (case == 'missing-completion' and 'shutdown complete.' in msg)):
+                    return
+            original_event(self, name, event, frame, value)
+        integrity.Boot.observe = lose_event
+
+    async def exercise(state):
+        if last and case == 'omitted':
+            snapshot = state.orgs_snapshot
+            def omit():
+                values = snapshot()
+                if sys._getframe(1).f_code is probe.STARTUP.boot.app_code and state._workflow_integrity_monitor:
+                    values.pop('light',None)
+                return values
+            state.orgs_snapshot = omit
+        server = LifespanOn(uvicorn.Config(app.create_app(state), lifespan='on', log_level='info'))
+        await server.startup()
+        assert not server.should_exit
+        boot = probe.STARTUP.boot
+        orgs = state.orgs_snapshot()
+        assert not state.broken_orgs and sorted(orgs) == manifest['roster']
+        if case == 'engine1':
+            reader = probe.STARTUP.records['light']
+            assert reader['pending'] and reader['operational'] is False and reader['selection'] == 'full'
+        if case == 'swap':
+            assert [s for s, o in orgs.items() if boot.members[s].pending] == ['other' if last else 'light']
+        for index in range(2):
+            held = [key for key in state.admission_health_snapshot()['blocks'] if key.startswith('org_admission:')]
+            if not (last and index == 1 and case == 'missing-sample'):
+                boot.sample(state.orgs_snapshot(), held)
+            if index == 0:
+                for org in orgs.values():
+                    if owner := getattr(org.db, '_coding_startup_validation', None):
+                        if case == 'failed-tail' and last:
+                            with pytest.raises(ValueError, match='synthetic notification failure'):
+                                await asyncio.wait_for(asyncio.shield(owner.task), 8)
+                        elif case == 'pending-tail' and last:
+                            await asyncio.wait_for(cleaning.wait(), 8)
+                            assert not owner.task.done() and owner.reason is None
+                        else:
+                            await asyncio.wait_for(asyncio.shield(owner.task), 8)
+                        rows = org.db.execute("SELECT payload FROM audit_log WHERE action="
+                            "'workflow_startup_validation' ORDER BY id").fetchall()
+                        degraded, final = [json.loads(row[0]) for row in rows][-2:]
+                        assert degraded['org_slug'] == final['org_slug'] == org.slug
+                        assert degraded['outcome'] == 'degraded'
+                        if last and case == 'failed-finish':
+                            assert len(interrupted) == 1 and interrupted[0] is owner
+                            assert owner.task.done() and owner.task.exception() is None
+                            assert final['outcome'] == 'unavailable' and final['reason'] == owner.reason == EXHAUSTED
+                        else:
+                            assert final['outcome'] == 'validated' and final['reason'] is None
+        if last and case == 'pending-tail':
+            owner = orgs['family'].db._coding_startup_validation
+            assert not owner.task.done()
+            release.set()
+            await asyncio.wait_for(asyncio.shield(owner.task), 8)
+            assert boot.members['family'].audit[-2:] == ['notifications','run']
+        monitor = state._workflow_integrity_monitor
+        assert not monitor.attempted
+        if not last or case not in ('busy','delay'):
+            await asyncio.gather(*monitor.tasks)
+        if last and case == 'later':
+            orgs['family'].orchestrator._org_secrets.content_snapshot()
+        frozen = boot.freeze()
+        probe.write_json(directory / 'boot.json', dict(identity=manifest['binding'], **frozen))
+        if not last:
+            # Simulate interruption of this process only. No graceful records or signals.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
+        async def finalizer():
+            await release.wait()
+            settled.set()
+        pending = None
+        if case in ('late-job','idle-job'):
+            pending = asyncio.create_task(finalizer())
+            jobs_runner._RUNNER_TASKS['invented'] = SimpleNamespace(task=pending)
+            if case == 'idle-job':
+                release.set()
+                await pending
+        registered = tuple(monitor.tasks)
+        try:
+            shutdown = asyncio.create_task(server.shutdown())
+            if case in ('delay','busy'):
+                await asyncio.wait_for(cleaning.wait(), 1)
+                assert state._workflow_integrity_monitor is None and boot.stop == ['clear']
+                assert not state._shutdown_complete and not server.shutdown_event.is_set()
+                if case == 'delay':
+                    release.set()
+            await asyncio.wait_for(shutdown, 10)
+            assert not server.should_exit and state._shutdown_complete and not state.orgs
+            if case in ('busy','late-job'):
+                assert not settled.is_set()
+                assert not (pending or registered[0]).done()
+            if case in ('idle-job','delay'):
+                assert settled.is_set()
+        finally:
+            release.set()
+            await asyncio.gather(*registered, *([pending] if pending else []), return_exceptions=True)
+            jobs_runner._RUNNER_TASKS.clear()
+            assert not monitor.tasks and not monitor.in_flight
+        probe.write_json(directory / 'checks.json', dict(order=boot.stop, invalid=boot.invalid,
+            incomplete=probe.STARTUP.incomplete, audits=[m.audit for m in boot.members.values()]))
+
+    def main(argv):
+        logging.basicConfig(level=logging.INFO)
+        output.install_closed_secret_logging()
+        defer = case == ('deadline-second' if last else 'deadline-first') or last and case in DEFERRED_FAILURES
+        with deadline_input(defer):
+            state = daemon._build_state(Settings())
+        asyncio.run(asyncio.wait_for(exercise(state), 24))
+        raise SystemExit(0)
+    daemon.main = main
+    probe.main()
+
+
+def run_component(case, directory, log):
+    source = Path(__file__).resolve().parents[1]
+    env = {name: os.environ[name] for name in ('HOME','HAPPYRANCH_DAEMON_HOME','XDG_CACHE_HOME','TMPDIR','PATH')}
+    env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
+               PYTHONPATH=f'{source}:{source}/scripts/qa', LC_ALL='C.UTF-8')
+    with subprocess.Popen([sys.executable, '-B', '-c',
+            'from scripts.test_runtime_copy_diagnostics import component_child; component_child()',
+            case, str(directory)], cwd=directory, env=env, stdout=log, stderr=log) as child:
+        try:
+            status = child.wait(timeout=38)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+        assert status == 0, status
+        facts = json.loads((directory / 'boot.json').read_text())
+        assert facts['identity']['pid'] == child.pid
+        (directory / 'boot.json').unlink()
+        return child.pid, facts
+
+
+def check_grade(grade, case, lights):
+    assert grade['status'] == ('FAIL' if case in FAIL_CASES else 'PASS'), grade
+    assert grade['raw_log_exported'] is False
+    if case.startswith('copy-'):
+        assert not grade['copy'] and not grade['copy_build_match'] and not grade['shutdown']
+        assert grade['companion'] == dict(status='PASS',build_match=True,reaped=True,
+                                          pages=60, rows=2, outcome='incomplete')
+        assert grade['monitor_clear_close_before_shutdown_complete']
+        assert len(grade['boots']) == 2
+        assert all(b['pending'] == b['attached'] == 1 and b['load_before_light_attach'] for b in grade['boots'])
+        return
+    assert grade['copy_build_match'] is True
+    assert set(grade) == {'status','copy','shutdown','copy_build_match','tasks_idle','jobs_idle',
+                          'helpers_idle','companion','boots','raw_log_exported',
+                          'monitor_clear_close_before_shutdown_complete'}
+    lost = case in ('missing-parent','borrow-full','borrow-mixed','different-commit')
+    if lost:
+        assert grade['companion'] == dict(status='FAIL',build_match=False,reaped=False,
+                                           pages=None, rows=None, outcome=None)
+        assert grade['copy']
+    else:
+        assert grade['companion'] == dict(status='PASS',build_match=True,reaped=True,
+                                          pages=60, rows=2, outcome='incomplete')
+    assert grade['monitor_clear_close_before_shutdown_complete'] is (not case.startswith('hidden'))
+    if case in ('busy','late-job','missing-ack','missing-close','missing-completion'):
+        assert grade['copy'] is True
+    if case.startswith('hidden') or case in ('missing-sample','invalid-read',*DEFERRED_FAILURES,'wrong-root','lost-binding',
+                'missing-match','lost-registration','lost-handler','omitted','later'):
+        assert grade['copy'] is False
+    assert grade['tasks_idle'] is (case != 'busy') and grade['helpers_idle'] is True
+    assert grade['jobs_idle'] is (case != 'late-job')
+    assert grade['shutdown'] is (not case.startswith('hidden') and case not in (
+        'busy','late-job','missing-ack','missing-close','missing-completion'))
+    assert len(grade['boots']) == 2
+    for i, boot in enumerate(grade['boots']):
+        assert set(boot) == {'pending','attached','configured','full','deferred','light','registered',
+                             'matched','mismatched','suppressed','validation','zero_proved','load_before_light_attach'}
+        pending = {'engine1':0, 'full-mixed':i, 'mixed-full':1-i, 'swap':1}.get(case, lights)
+        omitted = case == 'omitted' and i
+        hidden = case in ('hidden','later','hidden-registration','hidden-handler')
+        assert boot['configured'] == lights + 1
+        assert boot['light'] == boot['pending'] == pending
+        unknown = case in ('lost-registration','hidden-registration') and i == 1
+        assert boot['registered'] == (None if unknown else pending - int(omitted))
+        assert boot['attached'] == (0 if hidden or omitted else pending)
+        mismatch = i and case == 'wrong-root'
+        assert boot['mismatched'] == int(mismatch)
+        assert boot['matched'] == pending - int(omitted or mismatch or unknown or
+                                                i and case in ('lost-binding','missing-match'))
+        assert boot['deferred'] == int(case == ('deadline-second' if i else 'deadline-first')
+                                       or i and case in DEFERRED_FAILURES)
+        invalid = case in ('invalid-read',*DEFERRED_FAILURES) and i == 1
+        assert boot['validation'] is (not invalid)
+        assert boot['full'] == lights + 1 - pending - int(invalid)
+        unproved = invalid or (case == 'missing-sample' and i == 1)
+        assert boot['zero_proved'] is (not pending and not unproved)
+        assert boot['load_before_light_attach'] is (not hidden and not omitted and (not unproved or pending > 0))
+        if case in ('lost-handler','hidden-handler') and i:
+            assert boot['suppressed'] is None
+        else:
+            assert boot['suppressed'] == (int(hidden) + int(i and case.startswith('hidden')))
+
+
+def pending_logical(control: Path, fault: str) -> None:
+    """Stand in for the failing companion, with a real separate-session helper blocked on input."""
+    from runtime.daemon.org_integrity_monitor import helper_argv
+
+    with (control / 'input').open('rb') as stream:
+        helper = subprocess.Popen(helper_argv('logical'), stdin=stream, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+    assert helper.poll() is None and os.getsid(helper.pid) == helper.pid
+    (control / 'owned').write_text(str(helper.pid))
+    if fault == 'outer-timeout':
+        helper.wait(timeout=15)  # The real outer timeout must cut this short.
+    elif fault == 'inner-wait':
+        try:
+            helper.wait(timeout=.02)
+        except subprocess.TimeoutExpired:
+            (control / 'wait-failed').touch()
+            raise
+    os._exit(17)
+
+
+def observe_adoption(control: Path, fault: str) -> None:
+    """Run the real private owner. Record kernel waits independently of its report."""
+    import runpy
+
+    waitpid = os.waitpid
+    def observe(pid: int, flags: int) -> tuple[int, int]:
+        result = waitpid(pid, flags)
+        if pid == -1 and flags == os.WNOHANG:
+            if result[0] == 0:
+                (control / 'pending').touch()
+                if fault == 'lost-wait':
+                    raise OSError('secret-canary')
+            else:
+                (control / 'reap').write_text(str(result[0]))
+        return result
+    os.waitpid = observe
+    subprocess.Popen = observe_launch(control, fault)
+    runpy.run_module('scripts.qa.runtime_copy_companion', run_name='__main__')
+
+
+def observe_launch(control: Path, fault: str) -> type:
+    class Launch(subprocess.Popen):
+        def __init__(self, argv: list, *args: object, **kwargs: object) -> None:
+            self.worker = self.owner = False
+            if isinstance(argv, list) and argv[1:4] == ['-B', '-m', 'scripts.qa.runtime_copy_companion']:
+                self.owner = bool(argv[4:])
+                self.worker = not self.owner
+                entry = 'observe_adoption' if self.owner else 'pending_logical'
+                bootstrap = (f'from scripts.test_runtime_copy_diagnostics import {entry}, Path\n'
+                             f'{entry}(Path({str(control)!r}), {fault!r})')
+                argv = [argv[0], '-B', '-c', bootstrap, *argv[4:]]
+                (control / 'root').write_text(str(kwargs.get('cwd', Path.cwd())))
+            super().__init__(argv, *args, **kwargs)
+
+        def communicate(self, *args: object, **kwargs: object) -> tuple:
+            if self.worker and fault == 'outer-timeout':
+                until = time.monotonic() + 10
+                while not (control / 'owned').exists() and time.monotonic() < until:
+                    time.sleep(.01)
+                assert (control / 'owned').exists()
+                kwargs['timeout'] = .02
+                try:
+                    return super().communicate(*args, **kwargs)
+                except subprocess.TimeoutExpired:
+                    (control / 'timed-out').touch()
+                    raise
+            return super().communicate(*args, **kwargs)
+    return Launch
+
+
+@contextmanager
+def outstanding_helper(control: Path, fault: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[list]:
+    """Adopt any escape from the old implementation. Only reap the recorded fixture."""
+    import ctypes
+    import shutil
+    libc = ctypes.CDLL(None)
+    prior = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(prior), 0, 0, 0) == 0
+    os.mkfifo(control / 'input', 0o600)
+    gate = os.open(control / 'input', os.O_RDWR)
+    observations = []
+    remove = shutil.rmtree
+    def disposal(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path).name.startswith('qa-integrity-'):
+            observations.append('reaped' if (control / 'reap').exists() else 'removed before reap')
+        remove(path, *args, **kwargs)
+
+    stop = threading.Event()
+    def release() -> None:
+        try:
+            until = time.monotonic() + 20
+            while not stop.wait(.005) and time.monotonic() < until:
+                if (control / 'pending').exists() and fault != 'lost-wait':
+                    assert Path((control / 'root').read_text()).is_dir()
+                    observations.append('retained')
+                    break
+        finally:
+            os.close(gate)
+
+    monkeypatch.setattr(shutil, 'rmtree', disposal)
+    monkeypatch.setattr(subprocess, 'Popen', observe_launch(control, fault))
+    thread = threading.Thread(target=release)
+    assert libc.prctl(36, 1, 0, 0, 0) == 0
+    try:
+        thread.start()
+        yield observations
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        try:
+            if (control / 'owned').exists() and not (control / 'reap').exists():
+                pid = int((control / 'owned').read_text())
+                until = time.monotonic() + 8
+                while os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    assert time.monotonic() < until
+                    time.sleep(.01)
+                root = Path((control / 'root').read_text())
+                assert root.parent == control and root.name.startswith('qa-integrity-')
+                if root.exists():
+                    remove(root)
+                assert not os.path.lexists(root)
+        finally:
+            assert libc.prctl(36, prior.value, 0, 0, 0) == 0
+
+
+@pytest.mark.parametrize('fault', ['empty','wrong-attempt','role','phase','child','bytes','commit',
+                                   'unsettled','zero-pages','zero-rows','malformed','already-attempted',
+                                   'child-refusal','child-death','outer-timeout','inner-wait','lost-wait'])
+def test_companion_preflight(harness, monkeypatch, capsys, fault):
+    module = harness.module
+    companion = module.companion
+    original = companion.run_companion
+    capture = Mock(side_effect=AssertionError('unexpected capture'))
+    private = {}
+    outstanding = fault in ('child-death','outer-timeout','inner-wait','lost-wait')
+    def damaged(challenge):
+        private.update(attempt=challenge['attempt'], digest=challenge['build']['digest'],
+                       commit=challenge['build']['commit'])
+        if outstanding:
+            return original(challenge)
+        if fault == 'child-refusal':
+            return original(dict(challenge, build=dict(challenge['build'], commit='0'*40)))
+        data, pid = original(challenge)
+        binding = data['identity']
+        if fault == 'empty':
+            return None
+        if fault == 'wrong-attempt':
+            binding['challenge']['attempt'] = 'secret-canary'
+        elif fault in ('role','phase'):
+            binding[fault] = 'copy'
+        elif fault == 'child':
+            binding['pid'] += 1
+        elif fault in ('bytes','commit'):
+            binding['challenge']['build']['digest' if fault == 'bytes' else 'commit'] = '0'*40
+        elif fault == 'unsettled':
+            data['retired'] = False
+        elif fault == 'malformed':
+            data['rows'] = True
+        elif fault == 'already-attempted':
+            data['outcome'] = 'already_attempted'
+        else:
+            data[fault.removeprefix('zero-')] = 0
+        return data, pid
+    monkeypatch.setattr(companion, 'run_companion', damaged)
+    monkeypatch.setattr(module, 'copy_tree', capture)
+    scratch = Path(os.environ['TMPDIR']).parent
+    assert not list(scratch.glob('qa-integrity-*'))
+    with ExitStack() as stack:
+        if outstanding:
+            events = stack.enter_context(outstanding_helper(scratch, fault, monkeypatch))
+        assert harness.run() == 1
+        if outstanding:
+            pid = int((scratch / 'owned').read_text())
+            root = Path((scratch / 'root').read_text())
+            private.update(path=str(root), name=root.name, pid=pid)
+            assert (scratch / 'timed-out').exists() == (fault == 'outer-timeout')
+            assert (scratch / 'wait-failed').exists() == (fault == 'inner-wait')
+            if fault == 'lost-wait':
+                assert events == []
+                assert stat.S_IMODE(root.stat().st_mode) == 0o700
+                assert (scratch / 'pending').exists() and os.waitpid(pid, os.WNOHANG) == (0, 0)
+            else:
+                assert events == ['retained', 'reaped']
+                assert int((scratch / 'reap').read_text()) == pid
+                assert not os.path.lexists(root)
+    assert not list(scratch.glob('qa-integrity-*'))
+    assert private and not capture.called and not harness.target.exists()
+    public = exports(harness, capsys, private=private)
+    for result in (public, json.loads(harness.evidence.read_text())):
+        expected = 'integrity_companion_cleanup_unresolved' if fault == 'lost-wait' else 'integrity_companion_failed'
+        assert result['failure'] == expected
+        assert result['phase'] == 'companion' and result['end_to_end'] == 'FAIL'
+        assert 'venue_exit_code' not in result and 'unfinished_session_setup' not in result
+        grade = result['integrity_lifecycle']
+        assert grade['status'] == grade['companion']['status'] == 'FAIL'
+        assert 'boots' not in grade and not grade['copy']
+        assert grade['companion']['reaped'] is False
+        assert result['bytes_freed'] == 0

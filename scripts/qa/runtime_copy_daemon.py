@@ -20,6 +20,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from runtime_copy import QaRefusal, install_cgroup_diagnostics, redacted_scope_blocks, require, write_json
+from runtime_copy_companion import attest
+from runtime_copy_integrity import Boot
 from runtime_copy_recorder import LIMITS, Startup, Publication, native_sample
 
 RUN = Path("/run/hr-qa")
@@ -113,6 +115,7 @@ def qualified() -> dict:
     require(os.environ.get("DBUS_SESSION_BUS_ADDRESS") == f"unix:path=/run/user/{os.getuid()}/bus",
             "qa_requires_private_bus")
     require(not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"), "qa_host_credentials")
+    manifest['binding'] = attest(manifest['challenge'], 'copy', manifest['scenario_phase'])
     return manifest
 
 
@@ -184,6 +187,7 @@ def install_consumers(manifest: dict) -> None:
     def filtered_admission(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> bool:
         return task_allowed(slug, task_id, manifest) and admission(self, slug, task_id, metadata, **kwargs)
 
+    filtered_admission.original_code = admission.__code__
     Dispatcher.task_admission_allowed = filtered_admission
     from runtime.orchestrator.orchestrator import Orchestrator
     run_step = Orchestrator.run_step
@@ -193,6 +197,7 @@ def install_consumers(manifest: dict) -> None:
             return run_step(self, task_id, metadata, **kwargs)
         return None
 
+    filtered_run.original_code = run_step.__code__
     Orchestrator.run_step = filtered_run
 
 def http(manifest: dict, route: str, body: dict | None = None) -> tuple[int, dict]:
@@ -212,7 +217,10 @@ def http(manifest: dict, route: str, body: dict | None = None) -> tuple[int, dic
 def observe_unfinished(manifest: dict, publication: Publication, db: object, task_id: str, deadline: float) -> None:
     path = RUN / (task_id + ".json")
     while True:
+        candidate = publication.completed_pair
         now = time.monotonic()
+        if now < deadline:
+            publication.witness = candidate
         present = path.is_file()
         if present or now >= deadline:
             trace, claimed, handle = publication.snapshot(task_id)
@@ -306,6 +314,8 @@ def observe(manifest: dict) -> None:
             return holds
 
         OBSERVATIONS["held_orgs"] = held_sample(facts["blocks"])
+        if STARTUP.boot:
+            STARTUP.boot.sample(orgs, OBSERVATIONS["held_orgs"])
         OBSERVATIONS["held_org_startup_diagnostics"] = ORG_STARTUP_DIAGNOSTICS
         print(json.dumps({"private_held_org_observation": {"count": OBSERVATIONS["orgs_held"],
               "reason": OBSERVATIONS["held_org_reason"], "startup": ORG_STARTUP_DIAGNOSTICS}}), flush=True)
@@ -338,10 +348,13 @@ def observe(manifest: dict) -> None:
         # A later invalid-data hold must not disappear behind the initial count.
         facts = STATE.admission_health_snapshot()
         require(facts is not None, "org_admission_observation_unavailable")
-        OBSERVATIONS["orgs_loaded_after_validation"] = len(STATE.orgs_snapshot())
+        after = STATE.orgs_snapshot()
+        OBSERVATIONS["orgs_loaded_after_validation"] = len(after)
         OBSERVATIONS["orgs_held_after_validation"] = len(
             [key for key in facts["blocks"] if key.startswith("org_admission:")])
         OBSERVATIONS["held_orgs_after_validation"] = held_sample(facts["blocks"])
+        if STARTUP.boot:
+            STARTUP.boot.sample(after, OBSERVATIONS["held_orgs_after_validation"])
         prefix = "orgs/" + manifest["org"] + "/"
         if manifest.get("scenario_phase") == "unfinished":
             selected = orgs[manifest["org"]]
@@ -349,6 +362,7 @@ def observe(manifest: dict) -> None:
             with publication.watch(task_allowed):
                 status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
                     "brief": manifest["nonce"]})
+                publication.witness = publication.completed_pair
                 deadline = time.monotonic() + 40
                 require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
                 observe_unfinished(manifest, publication, selected.db, task["task_id"], deadline)
@@ -408,7 +422,14 @@ def observe(manifest: dict) -> None:
             matches = [item for item in CGROUP_DIAGNOSTICS if item.get("phase") == phase]
             if matches:
                 OBSERVATIONS[key] = matches[-1]
-        write_json(RUN / "observations.json", OBSERVATIONS)
+        if STARTUP.boot:
+            try:
+                OBSERVATIONS['integrity_private'] = dict(identity=manifest['binding'], **STARTUP.boot.freeze())
+            except Exception:
+                OBSERVATIONS['integrity_private'] = None
+        pending = RUN / "observations.pending"
+        write_json(pending, OBSERVATIONS)
+        pending.replace(RUN / "observations.json")
 
 
 def main() -> int:
@@ -445,8 +466,9 @@ def main() -> int:
     def capture_state(*args: object, **kwargs: object):
         global STATE
         STATE = build(*args, **kwargs)
-        pending = sum(bool(getattr(org, '_workflow_light_audit_pending', False))
-                      for org in STATE.orgs_snapshot().values())
+        orgs = STATE.orgs_snapshot()
+        pending = sum(bool(getattr(org, '_workflow_light_audit_pending', False)) for org in orgs.values())
+        STARTUP.boot.built(STATE, manifest, orgs)
         print(f'private_integrity_org_load_complete pending={pending}', flush=True)
         return STATE
 
@@ -492,8 +514,18 @@ def main() -> int:
     RuntimeHealthMonitor.serving = record_serving
     RuntimeHealthMonitor.sample = record_freeze
     threading.Thread(target=observe, args=(manifest,), daemon=True, name="private-qa-observer").start()
+    STARTUP.boot = Boot(STARTUP)
     with STARTUP.watch():
-        return daemon.main([])
+        try:
+            return daemon.main([])
+        finally:
+            if manifest.get('scenario_phase') == 'recovery':
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    write_json(RUN / 'shutdown.json', dict(identity=manifest['binding'], **STARTUP.boot.final()))
+                except Exception:
+                    pass  # Absent evidence refuses qualification. Preserve the original exit.
 
 
 if __name__ == "__main__":
