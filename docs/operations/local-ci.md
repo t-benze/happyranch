@@ -4220,8 +4220,18 @@ boot, or any unloaded/held org before or after deferred validation. The same
 focused command covers real synthetic-file capture and teardown through the
 harness CLI: deletion on failed runs and by default, read-only directories,
 symlink safety, `/tmp` target refusal, explicit diagnosis retention, missing
-process-reap proofs, malformed private receipts and nested-mount refusal. Only
-native launch/observations are isolated; no live runtime is read or started.
+process-reap proofs, malformed private receipts and nested-mount refusal. The
+socket-free paired fixtures use real startup, protected logging, registration,
+shutdown and ASGI acknowledgement with controlled native effects. They include
+full-only, mixed and deferred validation, missing or misdirected work,
+suppressed delivery, unsettled bounded returns and loss of either producer.
+A fresh private companion runs real bounded logical helpers against separate
+invented storage. Check the incomplete outcome, checkpoint and row advance,
+retained data, reap and deletion. Both writers must fail a missing gate even
+when log order is correct. Refusal cases check the original selected catch,
+both response orders and the strict cutoff. Use a durable job for the full
+file, with private task scratch and a clean environment before imports.
+These diagnostics grant no live-copy or release credit.
 Safe teardown deletes the owned QA root on every run, pass or fail. Intentional
 retention requires `--retain-for-diagnosis` with a written manager hold and an
 active disposal task; it reports FAIL/incomplete. See
@@ -7378,8 +7388,10 @@ containment. It also observes exactly one INFO `workflow_logical_audit_attached`
 after the task is registered. This means successful report-only scheduling,
 not completed audit coverage. The lifespan shutdown keeper above observes
 `workflow_integrity_monitor_closed cleared=True` after the monitor's close
-returns, before database close. The existing copy harness separately measures
-these events around actual org loading and final daemon shutdown; see
+returns, before database close. The copy harness separately binds
+these events to per-object validation, actual scheduling and settled final
+shutdown. Every attempt also requires independent positive logical work on
+the same build, including when both authentic boots prove zero owed. See
 [protected-core evidence](../agent-guides/protected-core.md).
 Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
 and startup-isolation post_load/main_restore. Audit predicates/checkpoint format
