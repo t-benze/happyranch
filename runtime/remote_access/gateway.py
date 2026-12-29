@@ -21,7 +21,7 @@ from __future__ import annotations
 import http.client
 import uuid
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from runtime.remote_access.release_verifier import VerificationRefused
@@ -396,21 +396,24 @@ class ConnectorGateway:
                 if isinstance(handle, ManagedSSE):
                     exchange = handle
                     handle = None  # only the registry may close this exchange
+                    exchange.registered = True
                     if tracked.closed:
                         raise StreamClosed(stream_id)
                     try:
                         exchange.reader = ctx.forwarder.open_stream(*args, sse=exchange)
-                    except Exception:
+                    except Exception as exc:
                         if tracked.closed:
                             raise StreamClosed(stream_id) from None
-                        _close_partial(tracked)
-                        raise
+                        # A seal can still race the error response. Keep it on
+                        # the same guarded delivery path as ordinary SSE data.
+                        return replace(self._redact(_forward_failure(exc)), stream=tracked)
                     if tracked.closed:
                         raise StreamClosed(stream_id)
             except StreamClosed:
-                # The seal won at registration or during the managed SSE
-                # open. The registry owns all transport cleanup in either case.
-                return self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+                # A refused registration has no wrapper and gets a normal
+                # denial. An already registered, sealed exchange ends silently.
+                denial = self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+                return replace(denial, stream=tracked)
             if request.stream_type == "http":
                 try:
                     chunks: list[bytes] = []

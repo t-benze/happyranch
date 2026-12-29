@@ -549,7 +549,11 @@ def test_legacy_diy_credential_unaffected(monkeypatch):
         assert not adapter.handle_request(replace(req, headers=()), now).allowed
 
 
-@pytest.mark.parametrize("case", ["selected", "all", "lost", "quiet", "read", "sealed", "opening", "failed"])
+@pytest.mark.parametrize("case", [
+    "selected", "all", "lost", "quiet", "read", "sealed", "opening", "failed",
+    "worker-eof", "worker-eof-all", "worker-read", "worker-read-all",
+    "worker-open", "worker-open-all", "worker-failed", "headers", "header-error", "before",
+])
 def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Exercise the real reader, ingress worker and control acknowledgement together."""
     from contextlib import ExitStack
@@ -560,14 +564,24 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
     from runtime.remote_access import forwarding, helper_control, httpd, streams
     from scripts.test_invite_control import DIGEST, serving_control
 
-    both = case in {"all", "lost", "failed"}
+    worker_first = case.startswith("worker-")
+    opening = case in {"opening", "headers", "header-error"}
+    both = case in {"all", "lost", "failed"} or case.endswith("-all")
+    failed = case in {"failed", "worker-failed"}
     owners = {"a", "b"} if both else {"a"}
-    affected = owners | ({"late"} if case == "opening" else set())
+    affected = owners | ({"late"} if opening else set())
     workers = {}
+    registered = {}
     upstream = {}
     clients = {}
     seals = {}
+    seal_times = {}
     receipts = []
+    finishing = threading.Event()
+    before_registration = threading.Event()
+    resume = threading.Event()
+    joins = []
+    late_open = []
     reading = {name: threading.Event() for name in ("a", "b")}
     lines = dict.fromkeys(reading, 0)
     held = threading.Event()
@@ -575,6 +589,8 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
     returned = threading.Event()
     released_after_return = []
     parse = httpd.parse_request
+    finish = httpd.BaseConnectorHandler.finish
+    register = streams.StreamRegistry.open
     readline = http.client.HTTPResponse.readline
     receive = streams._TrackedStream.receive
     close_inner = streams._TrackedStream._close_inner
@@ -585,6 +601,24 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         if label := handler.headers.get("X-Case"):
             workers[label] = threading.current_thread()
         return parsed
+
+    def observe_registration(registry: StreamRegistry, stream_id: str, handle: streams.StreamHandle,
+                             **kwargs: object) -> streams._TrackedStream:
+        name = next((k for k, t in workers.items() if t is threading.current_thread()), None)
+        if name == "before" and registry is supervisor.registry:
+            before_registration.set()
+            assert resume.wait(4)
+        tracked = register(registry, stream_id, handle, **kwargs)
+        if name in affected and registry is supervisor.registry:
+            registered[name] = tracked
+        return tracked
+
+    def hold_finish(handler: httpd.BaseConnectorHandler) -> None:
+        if worker_first and threading.current_thread() is workers.get("a"):
+            # Past pump cleanup, still inside the actual socketserver worker.
+            finishing.set()
+            assert resume.wait(4)
+        finish(handler)
 
     def observe_line(response: http.client.HTTPResponse, limit: int = -1) -> bytes:
         name = next((k for k, t in workers.items() if t is threading.current_thread()), None)
@@ -613,7 +647,17 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         if name in owners and name not in seals:
             state, generation = supervisor.state_store.snapshot()
             seals[name] = (handle._sealed, state.devices[handle.device_id].revoked, generation)
-            if case == "sealed":
+            seal_times[name] = time.monotonic()
+            if worker_first and name == "a":
+                assert workers[name] is threading.current_thread()
+            elif case in {"headers", "header-error"}:
+                # Both wrappers are sealed, neither transport interrupted yet.
+                late_sealed = registered["late"]._sealed
+                progress("b", b"data: during-cleanup\n\n")
+                upstream["late"].sendall(head if case == "headers" else b"invalid\r\n\r\n")
+                workers["late"].join(1)
+                late_open.append((late_sealed, workers["late"].is_alive()))
+            elif case == "sealed":
                 # Let the pump attempt delivery while *both* sockets are
                 # still intact. Shutdown alone cannot protect this interval.
                 sealed.set()
@@ -628,6 +672,7 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
             ready = select.select(peers, [], [], 0)[0]
             receipts.append((value.get("result", value.get("error")), supervisor.registry.open_count(),
                              sorted(k for k in affected if workers[k].is_alive()), len(ready)))
+            print(case, "terminal at", time.monotonic(), receipts[-1])
             if case == "lost" and value.get("result") == "ok":
                 connection.shutdown(socket.SHUT_RDWR)
                 return
@@ -652,7 +697,10 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         return peer
 
     def progress(name: str, marker: bytes) -> None:
-        upstream[name].sendall(marker)
+        if name == "a" and case.startswith("worker-read"):
+            upstream[name].sendall(b"%x\r\n" % len(marker) + marker + b"\r\n")
+        else:
+            upstream[name].sendall(marker)
         received = bytearray()
         while not received.endswith(marker):
             chunk = clients[name].recv(4096)
@@ -668,17 +716,25 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         forwarder = forwarding.HttpLoopbackForwarder(forwarding.LoopbackTarget(*listener.getsockname()))
         monkeypatch.setattr(supervisor_module, "HttpLoopbackForwarder", lambda *a, **kw: forwarder)
         monkeypatch.setattr(httpd, "parse_request", observe_worker)
+        monkeypatch.setattr(httpd.BaseConnectorHandler, "finish", hold_finish)
+        monkeypatch.setattr(StreamRegistry, "open", observe_registration)
         monkeypatch.setattr(http.client.HTTPResponse, "readline", observe_line)
         monkeypatch.setattr(streams._TrackedStream, "receive", observe_read)
         control, supervisor, path = stack.enter_context(serving_control(monkeypatch))
         listeners = (supervisor._control_listener._thread, supervisor._provider._thread)
         devices, credentials = {}, {}
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
         for name in ("a", "b"):
             devices[name], credentials[name] = grant(supervisor, path, "node-" + name, "synthetic-" + name)
             clients[name] = stack.enter_context(connect(path, "node-" + name, credentials[name], "sse", name))
             upstream[name] = accept()
             # Connection: close detaches HTTPConnection.sock during getresponse.
-            upstream[name].sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+            if name == "a" and case.startswith("worker-open"):
+                continue  # malformed response head after the control snapshot
+            if name == "a" and case.startswith("worker-read"):
+                upstream[name].sendall(head[:-2] + b"Transfer-Encoding: chunked\r\n\r\n")
+            else:
+                upstream[name].sendall(head)
             progress(name, b"data: start\n\n")
             progress(name, b"data: progress\n\n")
             assert reading[name].wait(2)
@@ -689,22 +745,59 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
             assert result(call(path, "node-c", "/pair/invite", body=b"synthetic-invite-secret"))[0] == 200
         snapshot = control.status()
         assert bool(snapshot.pending) == both
-        if case == "opening":
+        stack.callback(resume.set)
+        if opening:
             clients["late"] = stack.enter_context(connect(path, "node-a", credentials["a"], "sse", "late"))
-            upstream["late"] = accept()  # withhold headers indefinitely
+            upstream["late"] = accept()
+            assert registered["late"].device_id == devices["a"] and supervisor.registry.open_count() == 3
+        if case == "before":
+            clients["before"] = stack.enter_context(connect(path, "node-a", credentials["a"], "sse", "before"))
+            assert before_registration.wait(2)
+            assert supervisor.registry.open_count() == 2
         if case in {"read", "sealed"}:
             upstream["a"].sendall(b"data: held\n\n")
             assert held.wait(2)
-        if case == "failed":
+        if failed:
             close = forwarding.HttpStreamHandle.close
 
             def fail_close(handle: forwarding.HttpStreamHandle) -> None:
                 close(handle)
-                raise OSError("synthetic physical close failure")
+                if both or threading.current_thread() is workers["a"]:
+                    raise OSError("synthetic physical close failure")
 
             monkeypatch.setattr(forwarding.HttpStreamHandle, "close", fail_close)
         monkeypatch.setattr(streams._TrackedStream, "_close_inner", at_close)
         monkeypatch.setattr(helper_control, "_send", terminal)
+        if worker_first:
+            if case.startswith("worker-open"):
+                upstream["a"].sendall(b"invalid\r\n\r\n")
+                # This ordinary daemon failure precedes revocation. Account
+                # for its entire redacted response before measuring the tail.
+                with http.client.HTTPResponse(clients["a"]) as response:
+                    response.begin()
+                    assert response.status == 403
+                    assert json.loads(response.read()) == {"error": "daemon_unavailable"}
+            elif case.startswith("worker-read"):
+                upstream["a"].sendall(b"bad-chunk-size\r\n")
+            else:
+                upstream["a"].shutdown(socket.SHUT_WR)
+            assert finishing.wait(2)
+            assert supervisor.registry.open_count() == 1 and workers["a"].is_alive()
+            join = workers["a"].join
+
+            def observe_join(timeout: float | None = None) -> None:
+                # Release on a real independent wait, or in the caller's
+                # finally on premature return. Never depend on a sleep.
+                if not resume.is_set():
+                    child = registered["a"]._registry
+                    denied, generation = supervisor.state_store.snapshot()
+                    joins.append((workers["a"] is not threading.current_thread(),
+                                  not child._lock.locked(), not supervisor.registry._lock.locked(),
+                                  denied.devices[devices["a"]].revoked, generation))
+                    resume.set()
+                join(timeout)
+
+            monkeypatch.setattr(workers["a"], "join", observe_join)
         outcome = "ok"
         start = time.monotonic()
         try:
@@ -718,32 +811,49 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         finally:
             elapsed = time.monotonic() - start
             returned.set()
+            resume.set()
+        if case == "before":
+            assert result(read_all(clients["before"])) == (403, {"error": "revocation_stream_closed"})
+            assert not select.select([listener], [], [], 0)[0]
         state, generation = supervisor.state_store.snapshot()
-        assert set(seals) == owners and all(closed and denied and snapshot.generation < at <= generation
-                                          for closed, denied, at in seals.values())
+        assert set(seals) == owners
+        for name, (closed, denied, at) in seals.items():
+            assert closed
+            if worker_first and name == "a":
+                assert not denied and at == snapshot.generation and seal_times[name] < start
+            else:
+                assert denied and snapshot.generation < at <= generation and seal_times[name] >= start
         assert {k for k, device in devices.items() if state.devices[device].revoked} == owners
         assert state.invite_record is state.pending_approval is state.delivery is None
         # Observe both sockets through EOF/reset. Include bytes sent before the
         # reply but still queued, and writes racing the return to the caller.
-        tails = {k: len(drain(clients[k])) for k in sorted(affected) if not workers[k].is_alive()
-                 or select.select([clients[k]], [], [], .5)[0]}
-        print(case, "seals", seals, "terminal", receipts, "return", outcome, round(elapsed, 3),
+        tails = {}
+        for name in sorted(affected):
+            if not workers[name].is_alive() or select.select([clients[name]], [], [], .5)[0]:
+                tail = drain(clients[name])
+                tails[name] = len(tail)
+                if name == "late":
+                    print(case, "late HTTP 403", tail.startswith(b"HTTP/1.1 403"))
+        print(case, "seals", seals, "observed at", seal_times, "joins", joins, "late", late_open,
+              "return", outcome, start + elapsed, "elapsed", round(elapsed, 3),
               "generation", generation, "client tail bytes", tails, "held past return", released_after_return)
-        assert outcome == ("unavailable" if case in {"lost", "failed"} else "ok")
+        assert outcome == ("unavailable" if case == "lost" or failed else "ok")
         assert elapsed < 2
-        assert tails == dict.fromkeys(affected, 0)
+        if case in {"headers", "header-error"}:
+            assert late_open == [(True, False)]
         if case == "read":
             assert released_after_return == [False]
-        assert receipts == [("unavailable" if case == "failed" else "ok", 0 if both else 1, [], 2 * len(affected))]
+        if worker_first:
+            workers["a"].join(2)  # after recording liveness at the terminal reply
         for name in affected:
             assert drain(upstream[name]) == b""
             assert not workers[name].is_alive()
-        if case == "all":
+        if case == "all" or case.endswith("-all"):
             assert committed == generation
-        if case == "failed":
+        if failed:
             with pytest.raises(RevocationIncomplete) as incomplete:
                 supervisor._reconcile_revocation()
-            assert len(set(incomplete.value.stream_ids)) == 2
+            assert set(incomplete.value.stream_ids) == {registered[k].stream_id for k in owners}
         for name in owners:
             for route in (HTTP_PATH, STREAM_PATH):
                 headers = ("Accept: text/event-stream",) if route == STREAM_PATH else ()
@@ -761,3 +871,7 @@ def test_managed_sse_revocation_on_wire(monkeypatch: pytest.MonkeyPatch, case: s
         assert supervisor.registry.open_count() == 0
     assert not path.parent.exists()
     assert not any(thread.is_alive() for thread in listeners)
+    assert receipts == [("unavailable" if failed else "ok", 0 if both else 1, [], 2 * len(affected))]
+    assert tails == dict.fromkeys(affected, 0)
+    if worker_first:
+        assert len(joins) == 1 and all(joins[0][:4]) and snapshot.generation < joins[0][4] <= generation

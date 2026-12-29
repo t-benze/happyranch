@@ -282,7 +282,8 @@ class ManagedSSE:
     def __init__(self, stream_id: str, client: socket.socket) -> None:
         self.stream_id = stream_id
         self._client = client
-        self._worker = threading.current_thread()
+        self.worker = threading.current_thread()
+        self.registered = False
         self._lock = threading.Lock()
         self._transport: socket.socket | None = None
         self.opening: http.client.HTTPConnection | None = None
@@ -303,22 +304,25 @@ class ManagedSSE:
         return self.reader.receive()
 
     def close(self) -> None:
-        # Called exactly once by the registry. The worker itself owns ordinary
-        # EOF/open failure. A competing seal owns interruption and must join
-        # that worker before closing its reader or acknowledging cleanup.
+        # A rejected registration has no upstream and still owes the client
+        # an ordinary denial. A registered worker may close both endpoints
+        # itself, but only an independent caller can observe its exit.
         with self._lock:
             self.closed = True
             transport = self._transport
+        on_worker = self.worker is threading.current_thread()
+        if on_worker and not self.registered:
+            return
         failure = None
-        if self._worker is not threading.current_thread():
-            for peer in (self._client, transport):
-                if peer is not None:
-                    try:
-                        peer.shutdown(socket.SHUT_RDWR)
-                    except OSError as exc:
-                        if peer.fileno() >= 0 and exc.errno != errno.ENOTCONN:
-                            failure = exc  # still settle the other end and report incomplete
-            self._worker.join()
+        for peer in (self._client, transport):
+            if peer is not None:
+                try:
+                    peer.shutdown(socket.SHUT_RDWR)
+                except OSError as exc:
+                    if peer.fileno() >= 0 and exc.errno != errno.ENOTCONN:
+                        failure = exc  # still settle the other end and report incomplete
+        if not on_worker:
+            self.worker.join()
         if self.reader is not None:
             self.reader.close()
         elif self.opening is not None:

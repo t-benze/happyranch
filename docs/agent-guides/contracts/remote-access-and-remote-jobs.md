@@ -2659,10 +2659,12 @@ Every ordinary request, SSE or WebSocket admission calls authorization.admit
 through the pinned manager using the device bearer and this exact node tuple.
 Wrong-node/valid-bearer requests deny, regardless of forged identity headers.
 The device credential is consumed before forwarding. Successful verdicts carry
-device ID and epoch through the existing route/policy/readiness and release
-verification gates to StreamRegistry.open, including in-flight HTTP. The
-shipped route policy still denies unsupported upgrades (currently all
-WebSocket routes); this wiring adds no allowed route.
+device ID and epoch through the route, policy and readiness gates to
+StreamRegistry.open, including for in-flight HTTP. Pinned managed SSE registers
+the Unix request worker before loopback resolution and verification. The
+forwarder must still verify the connection before transmitting the upstream
+request. The shipped route policy still denies unsupported upgrades (currently
+all WebSocket routes). This wiring adds no allowed route.
 
 Supervisor reconciliation of persisted managed revocation fences and closes
 the revoked or removed device's attributed epochs without stopping the listener or
@@ -2671,13 +2673,18 @@ can open new requests. Removal through the shipped CLI deletes the device row;
 reconciliation also closes attributed owners absent from the trust snapshot and
 fences their old epochs, including a delayed first registration. Stale admissions
 racing transport allocation fail at registration; later approved epochs remain
-eligible. For managed SSE the gateway registers the Unix request worker before
-dialing loopback. The registry owns the exchange through the final client write.
-Each nonblocking send checks the same seal under the membership lock. Reads,
-writability waits and shutdown run outside that lock. Revocation interrupts
-the client and the captured upstream socket, including a pending response head
-or a quiet, close-delimited body. It waits for the worker to exit and the reader
-to close before success. A line read before the seal cannot start a send after it.
+eligible. A refusal before registration returns the ordinary denial. Once
+registered, managed SSE sends headers, events and any redacted open error
+through the same nonblocking send under the membership lock. No new send can
+start after the seal, even if upstream headers arrive during another stream's
+cleanup. The sealed exchange ends silently. Already queued bytes can arrive later.
+
+Revocation interrupts the client and captured upstream socket, including a
+pending response head or a quiet, close-delimited body. If EOF or a read or
+open failure closes the exchange first, the registry retains the worker until
+an independent observer confirms exit. Empty membership alone cannot confirm
+completion. Reads, writability waits, shutdown and joins run outside the
+membership lock. Success requires both endpoints closed and the worker gone.
 Cleanup failures retain RevocationIncomplete rather than acknowledging
 success. The serving loop reports that incomplete result and retries reconciliation
 on each pass while keeping unaffected devices serving. Other exceptions retain

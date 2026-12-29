@@ -312,8 +312,24 @@ class StreamRegistry:
         # failure that becomes terminal after a re-entrant rejection is never
         # erased (REV-008).
         self._inflight_failed_ids: set[str] = set()
+        # A worker that closes its own SSE reader still has to return through
+        # handler.finish and socketserver.shutdown_request. Membership alone
+        # no longer describes those outstanding exits.
+        self._finishing_sse: dict[threading.Thread, str] = {}
 
     # ── revocation acknowledgement barrier (lifecycle steps) ─────────────
+
+    def _retain_sse_exit(self, worker: threading.Thread, stream_id: str) -> None:
+        # The explicit close is still in flight, so the revocation runner
+        # cannot pass its barrier during this handoff. Reap earlier exits on
+        # normal turnover rather than retaining one thread per past request.
+        with self._lock:
+            previous = tuple(self._finishing_sse)
+        exited = [thread for thread in previous if not thread.is_alive()]
+        with self._lock:
+            for thread in exited:
+                self._finishing_sse.pop(thread, None)
+            self._finishing_sse[worker] = stream_id
 
     def _begin_inflight_close(self) -> None:
         """Register an outside-lock transport close on the revocation
@@ -469,6 +485,8 @@ class StreamRegistry:
                 child.close(stream_id)
             return
         try:
+            if tracked.managed_sse and tracked._inner.worker is threading.current_thread():
+                self._retain_sse_exit(threading.current_thread(), stream_id)
             tracked._close_inner()
         except Exception:
             # Persist the failed id on the registry: a pre-seal explicit-close
@@ -520,6 +538,8 @@ class StreamRegistry:
         and no post-seal admission can return usable.
         """
         with self._lock:
+            if threading.current_thread() in self._finishing_sse:
+                raise RuntimeError("SSE worker cannot acknowledge its own exit")
             children_inflight = any(
                 getattr(child._self_inflight, "count", 0) > 0 or getattr(child._in_cleanup, "active", False)
                 for child in self._device_registries.values()
@@ -585,6 +605,13 @@ class StreamRegistry:
             failed: list[str] = []
             self._in_cleanup.active = True
             try:
+                with self._lock:
+                    finishing = tuple(self._finishing_sse.items())
+                for worker, stream_id in finishing:
+                    try:
+                        worker.join()
+                    except Exception:
+                        failed.append(stream_id)
                 for stream_id, tracked in pending:
                     try:
                         tracked._close_inner()
@@ -602,6 +629,7 @@ class StreamRegistry:
                         sorted(self._inflight_failed_ids)
                     )
                     self._inflight_failed_ids.clear()
+                    self._finishing_sse.clear()
                     self._cleanup_done.set()
                 self._in_cleanup.active = False
             # Raise on the PERSISTED terminal result (snapshot failures folded
