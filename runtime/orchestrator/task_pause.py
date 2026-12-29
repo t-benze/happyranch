@@ -98,7 +98,9 @@ def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: An
     if task.block_kind == BlockKind.DELEGATED:
         from runtime.orchestrator.workflow_continuation import delegated_entry
         event, children = delegated_entry(orch, task, ordinary_return=True, admission=True,
-                                          manager=manager, invocation=invocation, refusal_check=refusal)
+                                          manager=manager, invocation=invocation,
+                                          refusal_check=refusal and 'ordinary_return' in invocation.metadata,
+                                          compare_event=refusal and 'ordinary_return' not in invocation.metadata)
         if event:
             return True
         # An empty active set is a clear ordinary barrier. Historical settled
@@ -186,6 +188,7 @@ class TaskInvocation:
     reclaim_enabled: bool = False
     recovery_deadline: float | None = None
     recovery_proof: dict | None = field(default=None, repr=False)
+    refused_origin: str | None = None
     admission_effects: Callable[[], None] | None = None
     publish_binding: Callable[[], None] | None = None
     final_prompt: Callable[[], Any] | None = None
@@ -202,6 +205,9 @@ class TaskInvocation:
     journal_entered: bool = False
     prepare_complete: bool = False
     return_reason: str = "claim_lost"
+    # Comparison witnesses only. Neither changes the durable refusal key.
+    event_owner: tuple | None = None
+    admission_generation: tuple[str, int] | None = None
     preparation_effects_entered: bool = False
     _repository_preparations: dict = field(default_factory=dict, repr=False)
     _repository_effect_intervals: list = field(default_factory=list, repr=False)
@@ -295,6 +301,9 @@ class TaskInvocation:
                         or fingerprint(current) != fingerprint(self.task)
                         or current.revision_count != self.task.revision_count):
                     raise DeferredRootPause("ordinary return changed")
+            from runtime.orchestrator.launch_refusals import check_allowance
+            self.admission_generation = (root["id"], row["generation"] if row else 0)
+            check_allowance(self)
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)
@@ -1189,6 +1198,19 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
                         continuation = getattr(invocation.orch, '_workflow_continuation', None)
                         if continuation is not None:
                             continuation.settled(invocation.task.id)
+                            if (invocation.refused_origin and not failed and active_error is None
+                                    and close_disposition and close_disposition['removed']
+                                    and release_disposition and release_disposition['removed']
+                                    and release_disposition['owner_id'] == native_entry['id'] == invocation.identity
+                                    and release_disposition['task_id'] == native_entry['task_id'] == invocation.task.id
+                                    and release_disposition['session_id'] == invocation.session_id
+                                    and native_entry['session_id'] == invocation.session_id
+                                    and native_entry['owner'] == invocation.owner == 'recovery'
+                                    and native_entry['context']['recovery_return'] == invocation.recovery_proof
+                                    and native_entry['context']['recovery_return']['origin_session_id']
+                                    == invocation.refused_origin):
+                                from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
+                                _enqueue_parent_if_waiting(invocation.orch, invocation.task.id)
                     except BaseException as exc:
                         if active_error is None:
                             raise

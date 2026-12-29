@@ -678,7 +678,17 @@ def case03(base: Path) -> None:
     for phase in ('absent', 'compare'):
         if phase == 'compare':
             attempt(org, 'lookup-install')
-        for key, (damage, restore) in cases.items():
+        # Rebuild drops table-owned triggers. Restore the complete installed
+        # lookup before admission so the extra CHECK is the only difference.
+        audit = originals['audit_log']
+        constrained = audit.replace('payload TEXT,', 'payload TEXT CHECK(length(payload)>0),')
+        assert constrained != audit
+        triggers = [sql for kind, _, table, sql in installed['objects']['main']
+                    if kind == 'trigger' and table == 'audit_log']
+        assert len(triggers) == 3
+        rebuild(org, 'audit_log', constrained)
+        setup_sql(org, triggers)
+        for key, (damage, restore) in [('audit-check', ([], [])), *cases.items()]:
             setup_sql(org, damage)
             before = observe(org)
             try:
@@ -690,6 +700,9 @@ def case03(base: Path) -> None:
                 raise AssertionError(('unsafe lookup accepted', phase, key))
             assert before == observe(org)
             record('lookup-' + phase + '-' + key, refused=True, preservation=True)
+            if key == 'audit-check':
+                rebuild(org, 'audit_log', audit)
+                setup_sql(org, triggers)
             setup_sql(org, restore)
         if phase == 'compare':
             unchanged = observe(org)

@@ -4691,8 +4691,16 @@ Actual non-hold refusals before durable preparation allow at most THREE consecut
 attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
-first safe cause; the latest three bounded payloads suffice without new schema or
-journal fields. Reconstruction/redelivery does not reset this count. A genuine
+first safe cause. For a pending ordinary worker or a manager returning on
+a child delivery or workflow event, the writer checks the latest three
+bounded payloads before preparation, at debit and at conditional failure.
+Pause fences each writer without resetting the count. A third debit that
+outlives a lost failure stays spent on Resume. Only a fresh current owner
+can fail the task, without new pricing, preparation, launch or debit.
+A rival that already priced cannot borrow the winning receipt. Contradictory
+evidence authorizes neither launch nor failure. The separate parent reader
+checks the entire bounded child history, including the prefix before any
+saturated counts. Reconstruction and redelivery preserve this limit. A genuine
 positive-PID native launch callback records a zero-count boundary before fallible
 phase persistence. A reserved SID and memory telemetry never prove launch.
 

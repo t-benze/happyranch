@@ -4421,6 +4421,15 @@ retained join uses the ordinary return query. Mail, a drained wait or
 control, and native joins retain their original reads. An unreadable
 inbox cannot establish absence.
 
+For an untagged manager take, unread keys take priority even beside a
+consumed wait or control receipt. Only an empty inbox and cleared work
+permit the final control wake. At refusal debit and again at failure the
+current roster and deciding snapshot must match the take's source session,
+step, result, receipt, unread keys and active join with its members.
+Another eligible event with the same task fingerprint cannot replace it.
+These comparisons leave the accounting key unchanged. A tagged child
+delivery still requires its own exact dispatch proof.
+
 For an ordinary return to a delegated wait-set owner, select at most 257
 candidate rowids once per observation, then read each in rowid order with
 the layout's strict field projection. Keep the live-child index and separate

@@ -144,7 +144,7 @@ def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
                  wait_id: str, budget: _ReadBudget, metadata: dict, *,
                  after: int = 0, capture_page: bool = False, ordinary_wake: bool = False
-                 ) -> tuple[list[dict], bool, int | None, _ValidatedPage | None]:
+                 ) -> tuple[list[dict], tuple[str, ...], int | None, _ValidatedPage | None]:
     """Fixed unfinished headers + page custody; run replay belongs to its writer."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import _read_selected
@@ -197,4 +197,4 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         _require(len(row) == 1, 'initiator_membership_conflict')
         order[run['id']] = row[0][0]
     selected.sort(key=lambda run: order[run['id']])
-    return selected, bool(pending), continuation, page
+    return selected, tuple(row['notification_id'] for row in pending), continuation, page

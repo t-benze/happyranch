@@ -90,7 +90,7 @@ def _progress_passive_chain_owner(orch: "Orchestrator", task: "TaskRecord") -> b
     return True
 
 
-def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> bool:
+def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord", *, manager=None) -> bool:
     """After sibling evaluation, retain passive owners or handle terminal aborts.
 
     Re-read after chain progression: its snapshot may still contain the chain
@@ -108,7 +108,7 @@ def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> 
         return True
     if current.active_chain is not None:
         from runtime.orchestrator.workflow_continuation import ordinary_children
-        children = ordinary_children(orch, current)
+        children = ordinary_children(orch, current, manager=manager)
         newest = children[-1] if children else None
         if (newest is None or newest.status not in TERMINAL_STATES
                 or newest.status == TaskStatus.COMPLETED):

@@ -15,6 +15,7 @@ from runtime.models import TaskStatus
 
 _ACTION = "task_native_launch_boundary"
 _LIMIT = 3
+_STARTED_FIELDS = frozenset({'kind', 'logical_owner', 'attempt_id', 'invocation_id', 'session_id', 'count'})
 
 
 def safe_cause(stage: str, exc: BaseException | None = None, *,
@@ -152,13 +153,103 @@ def _logical_owner(invocation) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class AdmissionSpent(Exception):
+    """A previous debit committed, but the failure may have lost to Pause."""
+
+    def __init__(self, payload: dict) -> None:
+        super().__init__("launch_refusal_allowance_spent")
+        self.payload = payload
+
+
+class RefusalHistoryUnavailable(RuntimeError):
+    pass
+
+
+def _bounded_owner(invocation: Any) -> bool:
+    return invocation.owner == 'ordinary' and (
+        invocation.event_owner is not None or 'ordinary_return' in invocation.metadata
+        or invocation.task.status == TaskStatus.PENDING and invocation.task.task_type == 'subtask')
+
+
+def _history(invocation: Any, owner: str) -> list[dict]:
+    """Latest three only. A clipped saturated suffix cannot authorize another price."""
+    import re
+    from runtime.models import decode_authority_policy_v2_json
+    from runtime.workflows.coding_start_history import same
+
+    rows = invocation.orch._db.execute(
+        "SELECT CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=8192 "
+        "THEN payload END,agent=? FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 3",
+        (invocation.agent, invocation.task.id, _ACTION)).fetchall()
+    try:
+        bounded = _bounded_owner(invocation)
+        decode = decode_authority_policy_v2_json if bounded else json.loads
+        history = [decode(row[0]) for row in rows]
+        if any(not isinstance(row, dict) or row.get("kind") not in {"started", "refused"}
+               or type(row.get("count")) is not int or not 0 <= row["count"] <= _LIMIT
+               or not isinstance(row.get("logical_owner"), str)
+               or not isinstance(row.get("attempt_id"), str)
+               or (row["kind"] == "refused" and (row["count"] == 0 or not isinstance(row.get("first_cause"), dict)))
+               or (row["kind"] == "started" and row["count"] != 0) for row in history):
+            raise ValueError
+        if not bounded:
+            return history
+        streak = []
+        seen = set()
+        for row, (_, actor) in zip(history, rows):
+            if not re.fullmatch(r'[0-9a-f]{64}', row['logical_owner']):
+                raise ValueError
+            if row['logical_owner'] != owner:
+                break
+            if not actor:
+                raise ValueError
+            for key in ('attempt_id', 'invocation_id', 'session_id'):
+                pattern = r'sess-[0-9a-f]{32}' if key == 'session_id' else r'[0-9a-f]{32}'
+                if not re.fullmatch(pattern, row[key]) or row[key] in seen:
+                    raise ValueError
+                seen.add(row[key])
+            if row['kind'] == 'started':
+                if row.keys() != _STARTED_FIELDS:
+                    raise ValueError
+                break
+            if row['disposition'] not in ('bounded_admission', 'unclosed_preparation'):
+                raise ValueError
+            first = validate_preparation_cause(row['first_cause'])
+            refusal = validate_preparation_cause(row['refusal'])
+            if (refusal['stage'] != 'native_admission'
+                    or row['disposition'] == 'bounded_admission' and first['stage'] != 'native_admission'
+                    or row['count'] == 1 and row['disposition'] == 'bounded_admission' and not same(first, refusal)
+                    or streak and (row['disposition'] != 'bounded_admission'
+                        or not same(first, streak[0]['first_cause'])
+                        or streak[-1]['count'] != min(_LIMIT, row['count'] + 1))):
+                raise ValueError
+            streak.append(row)
+        if streak and streak[-1]['count'] != 1 and len(streak) != _LIMIT:
+            raise ValueError
+        return streak
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise RefusalHistoryUnavailable("launch_refusal_history_unavailable") from None
+
+
+def check_allowance(invocation: Any) -> None:
+    """Run inside the admission writer, before even staging an entry."""
+    if not _bounded_owner(invocation):
+        return
+    history = _history(invocation, _logical_owner(invocation))
+    if history:
+        if history[0]['disposition'] != 'bounded_admission':
+            raise RefusalHistoryUnavailable("launch_refusal_unclosed_preparation")
+        if history[0]['count'] == _LIMIT:
+            raise AdmissionSpent(history[0])
+
+
 @contextmanager
-def _refusal_owner(invocation, prepared):
+def _refusal_owner(invocation, prepared, expected=None):
     """Reacquire manager evidence before each DB gate. Never hold it over the tail."""
     from runtime.orchestrator.task_pause import DeferredRootPause
     with ExitStack() as stack:
         manager = None
-        if 'ordinary_return' in invocation.metadata and not invocation.admitted:
+        if ('ordinary_return' in invocation.metadata or invocation.event_owner is not None) and not invocation.admitted:
             try:
                 manager = stack.enter_context(invocation._manager_view())
             except DeferredRootPause:
@@ -166,7 +257,56 @@ def _refusal_owner(invocation, prepared):
             if manager is None:
                 yield lambda: False
                 return
-        yield lambda: _current(invocation, refusal=True, manager=manager, prepared=prepared)
+        def current() -> bool:
+            if not _current(invocation, refusal=True, manager=manager, prepared=prepared):
+                return False
+            if expected is None or not _bounded_owner(invocation):
+                return True
+            from runtime.workflows.coding_start_history import same
+            history = _history(invocation, _logical_owner(invocation))
+            return bool(history and same(history[0], expected))
+
+        yield current
+
+
+def _ordinary_custody(invocation: Any, row: dict, prepared: bool) -> bool:
+    """Untagged events and pending workers have no tagged child dispatch."""
+    from runtime.orchestrator.task_pause import fingerprint
+    orch, store, key = invocation.orch, invocation.store, invocation.task.id
+    if invocation.event_owner is not None:
+        bridge, _, event = invocation.event_owner
+        if (bridge is not orch._workflow_continuation or bridge.org is not orch._db._workflow_continuation.org
+                or bridge.org.orchestrator is not orch or bridge.org.db is not orch._db
+                or orch._sessions is not bridge.org.sessions or orch._sessions.get_active(key, invocation.agent)
+                or not event[2] or not (event[4] or event[3])):
+            return False
+    entries = [e for e in row['journal']['entries'] if e['task_id'] == key and e['owner'] != 'job']
+    moves = orch._team_moves._reservations
+    own = invocation.identity
+    if any(r.task_id == key and k != own for k, r in moves.items()):
+        return False
+    if not prepared:
+        return (not entries and own not in store._live and own not in moves
+                and not invocation.reserve_entered and invocation.move_reservation is None
+                and (own, invocation.session_id) not in store._promises)
+    if len(entries) != 1:
+        return False
+    entry, = entries
+    move = moves.get(own)
+    return (store._live.get(own) is invocation and store._live_tasks.get(key, {}).get(own) is invocation
+            and entry['id'] == own and entry['owner'] == 'ordinary' and not entry['owner_identity']
+            and entry['agent'] == invocation.agent and entry['session_id'] == invocation.session_id
+            and entry['generation'] == row['generation'] and entry['fingerprint'] == fingerprint(invocation.task)
+            and entry['started_at'] is None and entry['captured_generation'] is None
+            and entry['retry'].get('ordinal', 0) == 0
+            and move is not None and move is invocation.move_reservation and move.owner_id == own
+            and move.task_id == key and move.session_id == invocation.session_id
+            and move.coordinator is orch._team_moves and move.identity.org_slug == orch._slug
+            and move.identity.agent_id == invocation.agent and move.owner_live
+            and not move.possible_launch and not move.quiescent
+            and (entry['phase'] == 'prepared' and not entry['context']
+                 or move.cleanup_failed and entry['phase'] == 'unknown'
+                 and entry['context'] == {'execution_unknown': True}))
 
 
 def _current(invocation, *, refusal: bool = False, manager=None, prepared=False) -> bool:
@@ -203,7 +343,7 @@ def _current(invocation, *, refusal: bool = False, manager=None, prepared=False)
             return False
         if "authority_v2_generation" in entry["owner_identity"]:
             _authenticate_deferred_v2(store, entry)
-    elif refusal and 'ordinary_return' in invocation.metadata:
+    elif refusal and ('ordinary_return' in invocation.metadata or invocation.event_owner is not None):
         if (manager is None or invocation.owner != 'ordinary' or invocation.launch_observed
                 or invocation.attempt_committed or invocation.commit_unknown
                 or prepared != invocation.prepare_complete or invocation.agent != task.assigned_agent
@@ -221,7 +361,15 @@ def _current(invocation, *, refusal: bool = False, manager=None, prepared=False)
         from runtime.orchestrator.team_move import DeferredTeamMove
         try:
             if refusal:
-                store.held_uncommitted(task.id)
+                root, row = store.held_uncommitted(task.id)
+                if _bounded_owner(invocation) and 'ordinary_return' not in invocation.metadata:
+                    if (task.revision_count != invocation.task.revision_count
+                            or task.active_chain != invocation.task.active_chain
+                            or row is None or invocation.admission_generation != (root['id'], row['generation'])
+                            or invocation.prepare_complete != prepared or invocation.launch_observed
+                            or invocation.commit_unknown or invocation.attempt_committed or invocation.admitted
+                            or not _ordinary_custody(invocation, row, prepared)):
+                        return False
             if getattr(invocation, "deferred_adoption_pending", False):
                 current = deferred_invocation(invocation.orch, task, invocation.metadata, adopt=False)
                 if current is None or not _same_deferred_owner(invocation, current):
@@ -308,7 +456,6 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
     Call only outside a Pause writer, before release_live or any terminal tail.
     """
     from runtime.infrastructure.task_pause_controls import PauseControlError
-    from runtime.orchestrator.run_step import _fail, _enqueue_parent_if_waiting, _maybe_post_thread_followup
     if (invocation.launch_observed or invocation.owner not in {"ordinary", "v2", "recovery"}
             or isinstance(exc, PauseControlError) and exc.detail["code"] == "root_paused"):
         return False
@@ -319,29 +466,29 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
         if db.in_transaction:
             raise RuntimeError("launch_refusal_persistence_unavailable") from exc
         owner = _logical_owner(invocation)
-        # Existing task-id index; at most three bounded payloads are decoded.
-        rows = db.execute(
-            "SELECT CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=8192 "
-            "THEN payload END FROM audit_log WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 3",
-            (invocation.task.id, _ACTION)).fetchall()
-        try:
-            history = [json.loads(row[0]) for row in rows]
-            if any(not isinstance(row, dict) or row.get("kind") not in {"started", "refused"}
-                   or type(row.get("count")) is not int or not 0 <= row["count"] <= _LIMIT
-                   or not isinstance(row.get("logical_owner"), str)
-                   or not isinstance(row.get("attempt_id"), str)
-                   or (row["kind"] == "refused" and (row["count"] == 0 or not isinstance(row.get("first_cause"), dict)))
-                   or (row["kind"] == "started" and row["count"] != 0) for row in history):
-                raise ValueError
-        except (ValueError, TypeError):
-            raise RuntimeError("launch_refusal_history_unavailable") from None
+        history = _history(invocation, owner)
         prior = history[0] if history and history[0]["logical_owner"] == owner else None
         duplicate = next((row for row in history if row["logical_owner"] == owner
                           and row["attempt_id"] == invocation.refusal_attempt_id and row["kind"] == "refused"), None)
+        if _bounded_owner(invocation):
+            for prior_attempt in history:
+                if prior_attempt is duplicate:
+                    if (prior_attempt['invocation_id'] != invocation.identity
+                            or prior_attempt['session_id'] != invocation.session_id):
+                        return False
+                elif (invocation.identity in (prior_attempt['invocation_id'], prior_attempt['attempt_id'])
+                      or invocation.session_id == prior_attempt['session_id']
+                      or invocation.refusal_attempt_id == prior_attempt['invocation_id']):
+                    return False
         if duplicate is not None:
             payload = duplicate
             count, first = payload["count"], payload["first_cause"]
         else:
+            if prior and _bounded_owner(invocation) and (
+                    prior['count'] == _LIMIT or prior['disposition'] != 'bounded_admission'):
+                # A rival paid while this price was rolling back. Its receipt
+                # neither belongs to this invocation nor retires this take.
+                return False
             count = min(_LIMIT, prior["count"] + 1) if prior is not None else 1
             first = (prior["first_cause"] if prior is not None and prior["count"] else
                      invocation.preparation_cause or safe_cause("native_admission", exc))
@@ -366,17 +513,25 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
                 (invocation.task.id, _ACTION)).fetchone()
             if receipt is None or json.loads(receipt[0]) != payload:
                 raise RuntimeError("launch_refusal_persistence_unavailable")
-        if count < _LIMIT and not prepared:
-            if capacity:
+            # Pure capacity has no remaining custody. Losing a later failure
+            # to a hold cannot undo this invocation's exact committed debit.
+            if count < _LIMIT or _bounded_owner(invocation):
                 exc.retired = True
+        if count < _LIMIT and not prepared:
             return False
-        note = (f"launch_refused: {payload['disposition']}; attempts={count}; "
-                f"first_stage={first['stage']}; inspect task_native_launch_boundary audit "
-                "and resolve preparation/storage failure before an explicit manager retry")
+    return fail_refusal(invocation, payload, prepared=prepared)
+
+
+def fail_refusal(invocation: Any, payload: dict, *, prepared: bool) -> bool:
+    from runtime.orchestrator.run_step import _fail, _enqueue_parent_if_waiting, _maybe_post_thread_followup
+    db = invocation.orch._db
+    note = (f"launch_refused: {payload['disposition']}; attempts={payload['count']}; "
+            f"first_stage={payload['first_cause']['stage']}; inspect task_native_launch_boundary audit "
+            "and resolve preparation/storage failure before an explicit manager retry")
     # Recheck the winner inside _fail; slow terminal effects stay outside
     # the ledger lock. Audit COMMIT by itself never proves terminal failure.
     won = _fail(invocation.orch, invocation.task.id, note=note,
-                refusal_view=_refusal_owner(invocation, prepared))
+                refusal_view=_refusal_owner(invocation, prepared, payload))
     if not won:
         return False
     with db._lock:

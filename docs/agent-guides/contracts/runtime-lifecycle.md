@@ -830,8 +830,16 @@ Actual non-hold refusals before durable preparation allow at most THREE consecut
 attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
-first safe cause; the latest three bounded payloads suffice without new schema or
-journal fields. Reconstruction/redelivery does not reset this count. A genuine
+first safe cause. For a pending ordinary worker or a manager returning on
+a child delivery or workflow event, the writer checks the latest three
+bounded payloads before preparation, at debit and at conditional failure.
+Pause fences each writer without resetting the count. A third debit that
+outlives a lost failure stays spent on Resume. Only a fresh current owner
+can fail the task, without new pricing, preparation, launch or debit.
+A rival that already priced cannot borrow the winning receipt. Contradictory
+evidence authorizes neither launch nor failure. The separate parent reader
+checks the entire bounded child history, including the prefix before any
+saturated counts. Reconstruction and redelivery preserve this limit. A genuine
 positive-PID native launch callback records a zero-count boundary before fallible
 phase persistence. A reserved SID and memory telemetry never prove launch.
 
@@ -1834,10 +1842,19 @@ launch or cleanup uncertainty, including a local cleanup failure before
 a journal write, prevents this exclusion. An admitted retry retains its
 existing owner and retry budget.
 
-A consumed recovery can hand off a completed child synchronously under
-the exact receipt lock. For an ordinary return, take the parent roster
-first and carry the manager evidence through the sibling and dispatch
-reads. Release the roster before queue publication. An original handoff
+Live and startup handoffs retain the consumed child receipt through job
+cleanup, even when there are no jobs. Validate content and attachments and
+drain cancellations outside the roster and receipt locks. For a wait-set
+parent, take the current roster before the dependent DB reads. Carry its
+manager through the newest-leg, sibling, passive wake and readiness checks.
+Compare the selected parent, original and recovery sessions, settlement,
+accepted result and join at the effect. Both chain advance and conditional
+clear recheck the reviewer policy and receipt in their writer. A lost
+advance has no effect. A rolled-back insertion still needs a matching
+clear before a wake. Fanout keeps both members through the last sibling
+until the manager claim records and clears the join. Release the roster
+before publication. Enter the final receipt check on the bound loop so
+the caller never waits for the loop under either lock. An original handoff
 can overlap its own quiescent result-processing tail when the live
 invocation, journal, movement and consumed episode agree. Repair still
 requires retirement.
@@ -1845,8 +1862,12 @@ requires retirement.
 An ordinary return manager's native refusal is charged only after
 rechecking that same delivery and manager under roster-before-DB order.
 Repeat the check for the conditional failure write. Duplicate attempts
-retain the existing debit and first cause. The third consecutive pure
-admission refusal ends the task. An unclosed preparation can fail on
+retain the existing debit and first cause. With three pure admission
+refusals the current owner can only fail. A pure capacity loser may
+retire its own delivery after exact committed debit readback and proof
+of zero custody, even if Pause wins the subsequent failure race. Queue
+acknowledgement alone cannot retire a failed native worker or release
+its attachment. An unclosed preparation can fail on
 its first refusal. Recognizing that preparation for accounting preserves
 all cleanup uncertainty and grants no launch or release. Run terminal
 effects after releasing both locks.

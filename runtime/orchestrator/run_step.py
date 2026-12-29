@@ -1286,6 +1286,7 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
     from runtime.orchestrator.task_pause import (
         TaskInvocation, DeferredRootPause, _invocation, eligible, deferred_invocation, adopt_deferred_invocation,
     )
+    from runtime.orchestrator.launch_refusals import AdmissionSpent, RefusalHistoryUnavailable, fail_refusal
     from runtime.infrastructure.task_pause_controls import PauseControlError
     from runtime.orchestrator.team_move import DeferredTeamMove
     store = getattr(orch._db, "_task_pause_store", None)
@@ -1334,6 +1335,11 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
                     delivery.observe('worker', invocation.return_reason)
                 return
             invocation.prepare()
+    except AdmissionSpent as spent:
+        fail_refusal(invocation, spent.payload, prepared=False)
+        return
+    except RefusalHistoryUnavailable:
+        raise
     except DeferredTeamMove as exc:
         if delivery is not None:
             delivery.observe('worker', 'move')
@@ -1790,6 +1796,15 @@ def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason)
     from runtime.infrastructure.task_pause_controls import PauseControlError
     db, tid, origin = orch._db, task.id, result.session_id
     note = f"Completion recovery refused: {reason}"
+
+    def needs_retirement() -> bool:
+        from runtime.workflows.recovery import classify_task
+        if claimed_sid is not None or invocation is None or invocation.owner != 'recovery' or not task.parent_task_id:
+            return False
+        parent = db.get_task(task.parent_task_id)
+        return (parent is not None and parent.active_chain is None and parent.active_fanout is None
+                and classify_task(db, parent.id, org_slug=orch._slug).kind == 'seq_source_wait_set')
+
     transitions = _RootWorktreeTransitions()
     with _recovery_writer(db, invocation) as (entry, row):
         current = db.get_task(tid)
@@ -1802,6 +1817,19 @@ def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason)
         if current.current_session_id == origin:
             accepted = db.get_callback_result_row(tid, agent, origin)
             if accepted is not None:
+                # Match recover_return's earlier no-claim callback branch. A
+                # late winner also ends this deferred return. The callback
+                # remains the sole result and the existing consumer owns it.
+                if (needs_retirement() and entry['phase'] == 'recovery_deferred'
+                        and invocation.store._live.get(invocation.identity) is invocation
+                        and entry['session_id'] == invocation.session_id
+                        and entry['context'].get('recovery_return') == invocation.recovery_proof
+                        and invocation.recovery_proof and invocation.recovery_proof['origin_session_id'] == origin
+                        and invocation.recovery_proof['recovery_session_id'] == invocation.session_id
+                        and invocation.recovery_proof['deadline_at'] is None):
+                    entry['phase'] = 'result_processing'
+                    invocation.store.save_journal_uncommitted(row)
+                    invocation.refused_origin = origin
                 return accepted, False
         if claimed_sid is not None:
             accepted = db.get_accepted_task_completion_recovery_result(task_id=tid, agent=agent)
@@ -1842,7 +1870,12 @@ def _refuse_recovery(orch, task, agent, result, invocation, claimed_sid, reason)
         raise PauseControlError("pause_control_unavailable")
     _fail_terminal_tail(orch, tid, reclaim_terminal_worktree=True, root_transitions=transitions,
                         expected_note=note)
-    _enqueue_parent_if_waiting(orch, tid, root_auto_revisit_spawned=False)
+    if needs_retirement():
+        # The original worker is terminal but the converted recovery owner
+        # still holds its journal and move. Carry no delivery authority.
+        invocation.refused_origin = origin
+    else:
+        _enqueue_parent_if_waiting(orch, tid, root_auto_revisit_spawned=False)
     _maybe_post_thread_followup(orch, tid, status=TaskStatus.FAILED, auto_revisit_spawned=False)
 
 
@@ -2650,11 +2683,18 @@ def _consume_accepted_completion_recovery(
                 verdict=report.verdict if report.verdict is not None else "approved",
             )
         if transitioned:
+            parent = db.get_task(current.parent_task_id) if current.parent_task_id else None
+            episode = db.execute(
+                "SELECT origin_session_id,provider_session_id,settled_at FROM task_completion_recoveries "
+                "WHERE task_id=? AND agent=? AND recovery_session_id=? AND accepted_result_id=?",
+                (task_id, agent, session_id, result_row_id)).fetchone()
             orch._update_task_history(task_id)
             _handoff_consumed_recovery_terminal_effects(
                 orch, task_id, agent, session_id, result_row_id,
                 TaskStatus.COMPLETED.value,
-                after_recovery_cleanup=_RecoveredChildWake(orch, task_id, current.parent_task_id),
+                after_recovery_cleanup=_RecoveredChildWake(
+                    orch, task_id, current.parent_task_id, _join_identity(parent) if parent else None,
+                    tuple(episode) if episode else None),
                 root_transitions=root_transitions,
             )
         return
@@ -5065,36 +5105,189 @@ def _fail_terminal_tail(
 
 
 
+@command_scope()
+def _prepare_chain_inputs(orch: "Orchestrator", leg: Any, child_task_id: str,
+                          report: Any) -> tuple[str, list[dict] | None] | None:
+    from runtime.orchestrator.chain import build_prior_leg_context
+    prior_context = build_prior_leg_context(
+        child_task_id=child_task_id, report=report,
+    )
+    full_brief = leg.prompt + prior_context
+
+    from runtime.org_secrets.names import SecretError
+    try:
+        admit(orch._paths.root, leg.prompt, full_brief, leg.attributes)
+        decision_attachments(orch._paths.root, orch._db, leg.model_dump(mode='json'))
+    except SecretError:
+        return None
+    chain_att_params: list[dict] | None = None
+    if leg.attachments:
+        from runtime.infrastructure.task_attachment_store import (
+            TaskAttachmentStore,
+            validate_task_attachment_refs,
+        )
+        store = TaskAttachmentStore(orch._paths.task_attachments_dir)
+        try:
+            prevalidated = validate_task_attachment_refs(
+                store=store, db=orch._db, refs=list(leg.attachments),
+            )
+            if prevalidated:
+                chain_att_params = _prepare_attachment_params(orch, prevalidated)
+        except ValueError:
+            # Attachment validation failed — do NOT spawn the leg.
+            # A carrier must fail; a manager wakes to handle the failure.
+            return None
+
+    return full_brief, chain_att_params
+
+
+def _join_identity(parent: Any) -> tuple:
+    return (parent.current_session_id, parent.orchestration_step_count, parent.active_chain, parent.active_fanout)
+
+
 @dataclass(frozen=True)
 class _RecoveredChildWake:
     orch: "Orchestrator"
     child: str
     parent: str | None
+    selected: tuple | None
+    episode: tuple | None
 
-    def __call__(self, *, manager=None, release=None):
-        _enqueue_parent_if_waiting(self.orch, self.child, recovery_manager=manager, release_roster=release)
+    def __call__(self) -> None:
+        _enqueue_parent_if_waiting(self.orch, self.child)
 
 
-def _handoff_recovery_parent(db, *, effect, **receipt):
-    """Keep the exact consumed-owner fence inside the parent roster, after job drain."""
+@dataclass
+class _RecoveredJoin:
+    current: Callable[[], bool]
+    report: Any
+    leg: Any
+    inputs: tuple | None
+    known_agents: frozenset[str]
+    manager: tuple
+    publications: list[Callable[[], None]] = field(default_factory=list)
+
+
+def _handoff_recovery_parent(db: Any, *, effect: Callable, **receipt: Any) -> bool:
+    """Prepare outside locks. Recheck the consumed result at each join effect."""
+    from runtime.workflows.recovery import classify_task
+    from runtime.orchestrator.workflow_continuation import _source_roster
+    from runtime.orchestrator.prompt_loader import load_agent_with_revision
+    from runtime.orchestrator.org_config import resolve_known_agent_names
+    from runtime.orchestrator.chain import ChainState
+    from runtime.daemon.coding_startup_validation import reason
+
     handoff = db.handoff_consumed_task_completion_recovery_parent_effect
     if not isinstance(effect, _RecoveredChildWake) or effect.parent is None:
         return handoff(effect=effect, **receipt)
-    from runtime.orchestrator.workflow_continuation import _source_roster
-    with ExitStack() as roster:
-        if not roster.enter_context(_source_roster(db, effect.parent)):
-            return handoff(effect=effect, **receipt)
-        parent = db.get_task(effect.parent)
-        if (parent is None or not parent.assigned_agent or parent.block_kind != BlockKind.DELEGATED
-                or parent.active_chain is not None or parent.active_fanout is not None):
-            roster.close()
-            return handoff(effect=effect, **receipt)
-        from runtime.orchestrator.prompt_loader import load_agent_with_revision
+    orch = effect.orch
+    child = db.get_task(effect.child)
+    if not child or child.parent_task_id != effect.parent or child.id != receipt['task_id']:
+        return False
+    if classify_task(db, effect.parent, org_slug=orch._slug).kind != 'seq_source_wait_set':
+        def ordinary() -> None:
+            if db.get_task(effect.child) == child:
+                effect()
+        return handoff(effect=ordinary, **receipt)
+    parent = db.get_task(effect.parent)
+    if (not parent or parent.task_type != 'task'
+            or parent.status != TaskStatus.IN_PROGRESS or parent.block_kind != BlockKind.DELEGATED
+            or parent.cancelled_at or not parent.assigned_agent or child.team != parent.team
+            or child.current_session_id != receipt['recovery_session_id']
+            or effect.selected != _join_identity(parent)):
+        return False
+    report = _child_landed_terminal_report(orch, child)
+    if report is None:
+        return False
+
+    def matches(expected: Any) -> bool:
+        live = db.get_task(child.id)
+        owner = db.get_task(parent.id)
+        if (owner != expected or live != child or not db.consumed_task_completion_recovery_owner_is_current(**receipt)
+                or db.get_callback_result_id(child.id, child.assigned_agent, child.current_session_id)
+                != receipt['result_row_id'] or _child_landed_terminal_report(orch, live) != report):
+            return False
+        current = db.execute(
+            "SELECT r.origin_session_id,r.provider_session_id,r.settled_at "
+            "FROM task_completion_recoveries r JOIN task_results tr ON tr.id=r.accepted_result_id "
+            "WHERE r.task_id=? AND r.agent=? AND r.recovery_session_id=? AND r.accepted_result_id=? "
+            "AND r.accepted_result_session_id=r.recovery_session_id "
+            "AND r.settled_at=(SELECT completed_at FROM tasks WHERE id=r.task_id) "
+            "AND r.origin_session_id<>r.recovery_session_id AND length(r.origin_session_id)>0 "
+            "AND length(r.provider_session_id)>0 AND tr.status='completed' "
+            "AND NOT EXISTS (SELECT 1 FROM task_results WHERE task_id=r.task_id AND session_id=r.origin_session_id)",
+            (child.id, child.assigned_agent, child.current_session_id, receipt['result_row_id'])).fetchone()
+        return current is not None and tuple(current) == effect.episode
+
+    if not matches(parent):
+        return False
+    leg = inputs = None
+    try:
+        if parent.active_chain is not None:
+            chain = ChainState.deserialize(parent.active_chain)
+            # Pre-version chains have no pointer. ordinary_children still
+            # checks their actual newest member under the receipt lock.
+            if (chain.current_child_id not in (None, child.id) or type(chain.step_index) is not int
+                    or not 0 <= chain.step_index <= len(chain.legs)):
+                return False
+            if chain.step_index < len(chain.legs):
+                leg = chain.legs[chain.step_index]
+        if parent.active_fanout is not None:
+            from runtime.orchestrator.fanout import FanoutState
+            if child.id not in FanoutState.child_ids(parent.active_fanout):
+                return False
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    if leg is not None:
+        inputs = _prepare_chain_inputs(orch, leg, child.id, report)
+    continuation = orch._workflow_continuation
+    if reason(db) or not continuation.prepare_wake(parent.id):
+        return False
+
+    with _source_roster(db, parent.id) as held:
+        if not held:
+            return False
         try:
-            manager = load_agent_with_revision(effect.orch._paths, parent.assigned_agent)
+            manager = load_agent_with_revision(orch._paths, parent.assigned_agent)
+            known = resolve_known_agent_names(orch._paths) if parent.active_chain else frozenset()
         except (OSError, ValueError, TypeError, KeyError):
-            manager = None  # No proof. The nested reader refuses and discovery can retry.
-        return handoff(effect=lambda: effect(manager=manager, release=roster.close), **receipt)
+            return False
+        if (manager is None or manager[0].role != 'manager' or manager[0].team != parent.team
+                or manager[0].name != parent.assigned_agent
+                or orch.teams.executable_manager_for_team(parent.team) != parent.assigned_agent):
+            return False
+        recovery = _RecoveredJoin(lambda: matches(parent), report, leg, inputs, known, manager)
+        committed = None
+
+        def apply() -> None:
+            nonlocal committed
+            if recovery.current():
+                _enqueue_parent_if_waiting(orch, child.id, recovery=recovery)
+                committed = db.get_task(parent.id)
+
+        if not handoff(effect=apply, **receipt) or committed is None:
+            return False
+
+    if not recovery.publications:
+        return True
+
+    def publish() -> bool:
+        delivered = False
+
+        def deliver() -> None:
+            nonlocal delivered
+            if (committed.status == TaskStatus.IN_PROGRESS and committed.cancelled_at is None
+                    and matches(committed)):
+                for put in recovery.publications:
+                    put()
+                delivered = True
+
+        return handoff(effect=deliver, **receipt) and delivered
+
+    # Generation-aware publication stays synchronous under the rechecked
+    # receipt, but dispatch to the loop happens before acquiring that fence.
+    on_loop = getattr(orch._queue, 'publish_recovery', None)
+    return on_loop(db._lock, publish) if on_loop else publish()
 
 
 def _handoff_consumed_recovery_terminal_effects(
@@ -5282,7 +5475,7 @@ def _kill_jobs_for_terminating_task(
                 agent, session_id, result_row_id, terminal_status = recovery_owner
                 handed_off = False
                 if after_recovery_cleanup is not None:
-                    handed_off = _handoff_recovery_parent(db,
+                    handed_off = await joined_thread(_handoff_recovery_parent, db,
                         task_id=task_id, agent=agent,
                         recovery_session_id=session_id, result_row_id=result_row_id,
                         terminal_status=terminal_status,
@@ -5420,6 +5613,7 @@ def _advance_chain_for_completed_child(
     child_task_id: str,
     expected_active_chain_json: str,
     report=None,
+    recovery: _RecoveredJoin | None = None,
 ) -> str:
     """Inspect the parent's active_chain against the just-completed subtask's
     report, distinguishing a normal wake from failed next-leg admission.
@@ -5449,7 +5643,6 @@ def _advance_chain_for_completed_child(
     from runtime.models import TaskRecord
     from runtime.orchestrator.chain import (
         ChainState,
-        build_prior_leg_context,
         compute_advance_action,
     )
 
@@ -5463,8 +5656,19 @@ def _advance_chain_for_completed_child(
     ):
         return "lost_race"
 
+    recovery_current = None
+    if recovery is not None:
+        # Recheck inside the same writer as both CAS operations. A policy
+        # replacement must not apply a verdict computed for the prior pair.
+        policy = orch._db.get_reviewer_agents_pair()
+
+        def same_policy_and_receipt() -> bool:
+            return recovery.current() and orch._db.get_reviewer_agents_pair() == policy
+
+        recovery_current = same_policy_and_receipt
+
     def clear_chain(outcome: str) -> str:
-        if orch._db.try_clear_chain(parent_task_id, expected_active_chain_json):
+        if orch._db.try_clear_chain(parent_task_id, expected_active_chain_json, recovery_current=recovery_current):
             return outcome
         return "lost_race"
 
@@ -5481,7 +5685,12 @@ def _advance_chain_for_completed_child(
         return clear_chain("wake")
 
     try:
-        reviewer_agents = _reviewer_agents_for(orch)
+        if recovery is None:
+            reviewer_agents = _reviewer_agents_for(orch)
+        else:
+            from runtime.orchestrator.org_config import resolve_org_setting_reviewer_agents
+            reviewer_agents = frozenset(resolve_org_setting_reviewer_agents(
+                orch._db, known_agents=recovery.known_agents))
     except (OrgConfigError, sqlite3.Error, OSError) as exc:
         logger.warning("chain %s reviewer configuration unavailable: %s", parent_task_id, exc)
         return clear_chain("admission_failed")
@@ -5499,34 +5708,15 @@ def _advance_chain_for_completed_child(
     # THR-109: validate attachments FIRST, before any state change.
     # If validation fails the chain is cleared and admission fails — no
     # child, no link/audit, no queue entry, no advanced active_chain.
-    prior_context = build_prior_leg_context(
-        child_task_id=child_task_id, report=report,
-    )
-    full_brief = action.next_leg.prompt + prior_context
-
-    from runtime.org_secrets.names import SecretError
-    try:
-        admit(orch._paths.root, action.next_leg.prompt, full_brief, action.next_leg.attributes)
-        decision_attachments(orch._paths.root, orch._db, action.next_leg.model_dump(mode='json'))
-    except SecretError:
+    if recovery is None:
+        inputs = _prepare_chain_inputs(orch, action.next_leg, child_task_id, report)
+    else:
+        if not recovery.current() or recovery.report != report or recovery.leg != action.next_leg:
+            return "lost_race"
+        inputs = recovery.inputs
+    if inputs is None:
         return clear_chain("admission_failed")
-    chain_att_params: list[dict] | None = None
-    if action.next_leg.attachments:
-        from runtime.infrastructure.task_attachment_store import (
-            TaskAttachmentStore,
-            validate_task_attachment_refs,
-        )
-        store = TaskAttachmentStore(orch._paths.task_attachments_dir)
-        try:
-            prevalidated = validate_task_attachment_refs(
-                store=store, db=orch._db, refs=list(action.next_leg.attachments),
-            )
-            if prevalidated:
-                chain_att_params = _prepare_attachment_params(orch, prevalidated)
-        except ValueError:
-            # Attachment validation failed — do NOT spawn the leg.
-            # A carrier must fail; a manager wakes to handle the failure.
-            return clear_chain("admission_failed")
+    full_brief, chain_att_params = inputs
 
     # Atomic chain advance: update parent active_chain + insert next child +
     # attachment links/audit in a single transaction. A crash or write failure
@@ -5580,11 +5770,13 @@ def _advance_chain_for_completed_child(
             uploaded_by="orchestrator",
             attribute_targets=attribute_targets,
             attributes_actor_id=chain.attributes_actor_id,
+            recovery_current=recovery_current,
         )
     except AttributeValidationError as exc:
         reason = f"Invalid task attributes: {exc}; no next leg created"
         cleared = orch._db.try_clear_chain(parent_task_id, expected_active_chain_json,
-            attributes_refusal=reason, expected_owner=parent, expected_outer_owner=outer)
+            attributes_refusal=reason, expected_owner=parent, expected_outer_owner=outer,
+            recovery_current=recovery_current)
         if not cleared:
             return "lost_race"
         if outer is not None:
@@ -5608,7 +5800,10 @@ def _advance_chain_for_completed_child(
         triggering_verdict=report.verdict,
         chain_origin_step_audit_id=chain.step_audit_id,
     )
-    _enqueue_task_generation_aware(orch, next_child_id)
+    if recovery is not None:
+        recovery.publications.append(lambda: _enqueue_task_generation_aware(orch, next_child_id))
+    else:
+        _enqueue_task_generation_aware(orch, next_child_id)
     return "advance"
 
 
@@ -5926,8 +6121,7 @@ def _enqueue_parent_if_waiting(
     root_auto_revisit_spawned: bool = False,
     current_owner: Callable[[], bool] | None = None,
     queue=None,
-    recovery_manager=None,
-    release_roster: Callable[[], None] | None = None,
+    recovery: _RecoveredJoin | None = None,
 ) -> None:
     """Idempotent: advance the parent only if it's actually waiting on THIS
     lineage (in_progress+delegated) AND all its children are now terminal.
@@ -5979,10 +6173,11 @@ def _enqueue_parent_if_waiting(
     parent_kind = classify_task(orch._db, task.parent_task_id, org_slug=getattr(orch, "_slug", None)).kind
     if parent_kind not in ('legacy', 'seq_source_wait_set'):
         return
+    recovery_manager = recovery.manager if recovery is not None else None
     if parent_kind == 'seq_source_wait_set':
         continuation = getattr(orch, '_workflow_continuation', None)
         if continuation is not None:
-            continuation.wake(task.parent_task_id, queue=queue)
+            continuation.wake(task.parent_task_id, queue=queue, recovery=recovery)
     parent = orch._db.get_task(task.parent_task_id)
     # Path B: a delegating parent is in_progress(delegated). The non-cascading
     # failure-recovery contract (TASK-573/THR-028) below is otherwise unchanged.
@@ -5991,17 +6186,19 @@ def _enqueue_parent_if_waiting(
     if parent.block_kind != BlockKind.DELEGATED:
         return
 
+    selected_queue = queue if queue is not None else getattr(orch, "_queue", None)
+
     def enqueue_parent_once() -> None:
         """Keep a restart-reconstructed wake from duplicating a live tail."""
         if current_owner is not None and not current_owner():
             return
-        if _passive_parent_wake_handled(orch, parent):
+        if _passive_parent_wake_handled(orch, parent, manager=recovery_manager):
             return
-        selected_queue = queue if queue is not None else getattr(orch, "_queue", None)
         if selected_queue is None:
             return
         enqueue_if_absent = getattr(selected_queue, "enqueue_if_absent", None)
         if callable(enqueue_if_absent):
+            delivery = None
             if parent_kind == 'seq_source_wait_set' and continuation is not None:
                 from runtime.infrastructure.task_pause_controls import PauseControlError
                 try:
@@ -6009,23 +6206,23 @@ def _enqueue_parent_if_waiting(
                         parent.id, child_id=task_id, manager=recovery_manager)
                 except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
                     return
-                if release_roster is not None:
-                    # Keep the native receipt lock through the synchronous
-                    # effect, but release the roster before queue publication.
-                    release_roster()
                 if event:
                     return  # workflow owner already tried its own wake
-                if delivery is not None:
+
+            def publish() -> None:
+                if delivery is None:
+                    enqueue_if_absent(orch._slug, parent.id,
+                        publisher=lambda: _enqueue_task_generation_aware(orch, parent.id, queue=queue))
+                else:
                     put = enqueue_if_absent(orch._slug, parent.id,
                         publisher=lambda: _enqueue_task_generation_aware(orch, parent.id,
                             metadata=dict(ordinary_return=delivery), legacy='enqueue', queue=queue))
                     delivery.observe('put', 'published' if put else 'refused')
-                    return
-            enqueue_if_absent(
-                orch._slug,
-                parent.id,
-                publisher=lambda: _enqueue_task_generation_aware(orch, parent.id, queue=queue),
-            )
+
+            if recovery is None:
+                publish()
+            else:
+                recovery.publications.append(publish)
             return
         # Lightweight test adapters predate TaskQueue's atomic boundary. The
         # production daemon always wires TaskQueue; retain adapter compatibility
@@ -6060,7 +6257,7 @@ def _enqueue_parent_if_waiting(
         )
         if is_chain_trigger:
             from runtime.orchestrator.workflow_continuation import ordinary_children
-            ordinary = ordinary_children(orch, parent)
+            ordinary = ordinary_children(orch, parent, manager=recovery_manager)
             if ordinary is None:
                 return
             children_ids = [record.id for record in ordinary if record is not None]
@@ -6087,7 +6284,7 @@ def _enqueue_parent_if_waiting(
                 outcome = _advance_chain_for_completed_child(
                     orch=orch, parent_task_id=parent.id, child_task_id=task_id,
                     expected_active_chain_json=chain_snapshot,
-                    report=authenticated_report,
+                    report=authenticated_report, recovery=recovery,
                 )
                 if outcome in ("advance", "lost_race", "carrier_refused"):
                     return  # spawned next leg, or parent ownership/state changed

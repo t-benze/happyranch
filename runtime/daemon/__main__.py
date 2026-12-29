@@ -382,15 +382,19 @@ def _sweep_on_startup(
                 )
                 if recovery_job_ids is None:
                     continue
-                from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
+                from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task, _RecoveredChildWake
+                after_cleanup = None
+                if task_id in consumed_parent_cleanup_ids:
+                    if selected_owner['task_type'] == 'subtask':
+                        after_cleanup = _RecoveredChildWake(orchestrator, task_id, selected_owner['parent_task_id'],
+                            tuple(selected_owner[k] for k in ('parent_sid', 'parent_step', 'parent_chain', 'parent_fanout')),
+                            tuple(selected_owner[k] for k in ('origin_session_id', 'provider_session_id', 'settled_at')))
+                    else:
+                        after_cleanup = lambda task_id=task_id: _enqueue_parent_if_waiting(
+                            orchestrator, task_id, root_auto_revisit_spawned=False)
                 _kill_jobs_for_terminating_task(
                     orchestrator, task_id, recovery_owner=recovery_owner,
-                    recovery_job_ids=recovery_job_ids,
-                    after_recovery_cleanup=(
-                        lambda task_id=task_id: _enqueue_parent_if_waiting(
-                            orchestrator, task_id, root_auto_revisit_spawned=False,
-                        ) if task_id in consumed_parent_cleanup_ids else None
-                    ),
+                    recovery_job_ids=recovery_job_ids, after_recovery_cleanup=after_cleanup,
                 )
 
             # THR-247 recovery is not an ordinary THR-079 subprocess.  Its claim

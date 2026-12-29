@@ -12,7 +12,8 @@ Empty == <<0,0>>
 Current == <<due,epoch>>
 Ids == {1,2}
 Messages == {Empty} \cup (Ids \X {0,1})
-Controls == {"held","mail","control","busy","changed","ancestor","accepted","partial"}
+Controls == {"held","mail","control","busy","changed","ancestor","accepted","partial",
+             "admissionMismatch","ambiguousOrigin","unknown","badPrefix"}
 \* The epoch includes the live outer fanout path and the actual root's
 \* Pause generation. A consumed recovery or a definitive no-launch failure
 \* can be current. A partial refusal or merely accepted recovery cannot.
@@ -22,7 +23,9 @@ Ready == due \in Ids /\ Clear /\ wired /\ valid
 \* Start the cold case with the sole original delivery already taken.
 \* Losing this take models both a drop and a preclaim read failure.
 NewAccount == [count |-> 0, first |-> 0, attempt |-> 1, phase |-> "take",
-               sticky |-> FALSE, current |-> TRUE, wrong |-> FALSE]
+               sticky |-> FALSE, current |-> TRUE, wrong |-> FALSE,
+               held |-> FALSE, resumed |-> FALSE, priced |-> 0,
+               purpose |-> "original", evidence |-> "complete", rival |-> "none"]
 Init == /\ account = NewAccount
         /\ storage \in {[raw |-> v, key |-> "gone", ready |-> FALSE,
                          prepared |-> FALSE, claimed |-> FALSE, wrong |-> FALSE] :
@@ -103,35 +106,65 @@ NoStaleClaim == ~stale
 ExactlyOnce == \A i \in Ids : claims[i] = (IF i < due THEN 1 ELSE 0)
 Progress == <>(due = 3)
 
-\* Independent fault cut for one fixed ordinary return. The attempt is
-\* never a PID or release proof. Changing owner stands for a competing
-\* claim, hold, cancellation, callback or supersession at either fence.
-Fault == /\ account.phase = "take" /\ account.current
+\* One logical fingerprint. Changing the receipt, join or mail can lose
+\* the take even when the actor, task and fingerprint are unchanged.
+Owns == account.current /\ account.purpose = "original" /\ account.evidence = "complete"
+Available == Owns /\ ~account.held
+Fault == /\ account.phase = "take" /\ Available
          /\ \E preparedFault \in BOOLEAN :
-              account' = [account EXCEPT !.phase = "debit", !.sticky = preparedFault]
-Change == /\ account.current /\ account.phase \in {"debit","fail"}
-          /\ account' = [account EXCEPT !.current = FALSE]
-Debit == /\ account.phase = "debit" /\ account.current
+              account' = [account EXCEPT !.phase = "debit", !.sticky = preparedFault,
+                              !.priced = @+1]
+Change == /\ Available /\ account.phase \in {"debit","fail"}
+          /\ \/ account' = [account EXCEPT !.current = FALSE]
+             \/ \E p \in {"mail","control","join"} :
+                    account' = [account EXCEPT !.purpose = p]
+             \/ account' = [account EXCEPT !.evidence = "partial"]
+Debit == /\ account.phase = "debit" /\ Available
          /\ account' = [account EXCEPT !.count = @+1,
                          !.first = IF @ = 0 THEN account.attempt ELSE @,
                          !.phase = IF account.sticky \/ account.count = 2 THEN "fail" ELSE "retry"]
-Duplicate == /\ account.phase \in {"retry","fail"} /\ account.current
+Duplicate == /\ account.phase \in {"retry","fail"} /\ Available
              /\ account' = account
-Retry == /\ account.phase = "retry" /\ account.current /\ ~account.sticky
+Retry == /\ account.phase = "retry" /\ Available /\ ~account.sticky
          /\ account' = [account EXCEPT !.phase = "take", !.attempt = @+1]
-Fail == /\ account.phase = "fail" /\ (account.current \/ ~FinalFence)
-        /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~account.current]
-RefusalNext == Fault \/ Change \/ Debit \/ Duplicate \/ Retry \/ Fail
-RefusalSpec == Init /\ [][RefusalNext /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
-               /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Retry) /\ WF_account(Fail)
+\* B priced at two. A commits three first. B cannot borrow A's receipt.
+PriceRival == /\ Available /\ account.count = 2 /\ account.phase = "take"
+              /\ account.rival = "none"
+              /\ account' = [account EXCEPT !.rival = "priced"]
+LoseDebit == /\ account.rival = "priced" /\ account.count = 3
+             /\ account' = [account EXCEPT !.rival = "lost"]
+Pause == /\ Available /\ account.phase = "fail" /\ account.count = 3
+         /\ ~account.sticky /\ ~account.resumed
+         /\ account' = [account EXCEPT !.held = TRUE]
+\* Resume republishes a fresh take for the same spent owner. The negative
+\* control routes it back to pricing despite the durable third debit.
+Resume(fenced) == /\ account.held
+                  /\ account' = [account EXCEPT !.held = FALSE, !.resumed = TRUE,
+                                  !.phase = IF fenced THEN "fail" ELSE "take",
+                                  !.attempt = IF fenced THEN @ ELSE @+1]
+Fail == /\ account.phase = "fail" /\ ~account.held /\ (Owns \/ ~FinalFence)
+        /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~Owns]
+RefusalNext(fenced) == Fault \/ Change \/ Debit \/ Duplicate \/ Retry \/ Fail
+                       \/ PriceRival \/ LoseDebit \/ Pause \/ Resume(fenced)
+RefusalSpec ==
+    /\ Init
+    /\ [][RefusalNext(TRUE) /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
+    /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Retry) /\ WF_account(Fail)
+    /\ WF_account(Resume(TRUE)) /\ WF_account(LoseDebit)
+RepriceSpec ==
+    /\ Init
+    /\ [][RefusalNext(FALSE) /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
+    /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Retry) /\ WF_account(Fail)
+    /\ WF_account(Resume(FALSE)) /\ WF_account(LoseDebit)
 OnlyOwner == ~account.wrong
 BoundedDebit ==
-    /\ account.count \in 0..3
+    /\ account.count \in 0..3 /\ account.priced \in 0..3
     /\ account.first = (IF account.count = 0 THEN 0 ELSE 1)
     /\ account.count = (IF account.phase \in {"take","debit"} THEN account.attempt-1 ELSE account.attempt)
     /\ (account.phase \in {"fail","failed"} => account.count = 3 \/ account.sticky)
     /\ (account.sticky => account.phase \notin {"take","retry"})
-Stops == <>(~account.current \/ account.phase = "failed")
+Stops == <>(~Owns \/ account.phase = "failed")
+SpentProgress == account.held ~> (account.resumed /\ (~Owns \/ account.phase = "failed"))
 
 \* One changing audit ID among arbitrarily many unrelated covered misses.
 \* A key represents the disjunction of every conflict, including invalid

@@ -963,6 +963,36 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | retained_ids | Old hash, carrier, first-task and visit IDs stay linked through full and scoped history. |
 | numbering | Atomic run numbers, replay, rollback, legacy rows, views, briefs, CLI and wake labels. |
 
+In `ordinary_failures`, distinguish admission from a later first set and
+clear, including a same-actor edit. Check live and startup recovery through
+the next chain leg, rollback and conditional clear, both fanout orders,
+stale owners and pre-claim refusal on the original SID. On a plain
+recovered-child boot, let cleanup publish the original after the repair
+leaves the queue. Require one manager claim and native retirement of
+the late original without another effect. Observe native retirement
+independently from queue acknowledgement. Check both unread
+mail and drained controls at refusal debit and failure, including held
+takes, real Resume, competing pricing and no fourth preparation. An
+unread second page takes priority even with a consumption receipt. The
+retained-error case checks refused drain and close inside the disposable
+child and verifies external resource release after exit.
+
+**Cross-version refusal history.** Use the private child procedure below
+with `--sequential=ordinary_failures` and the current keeper, child and
+selector input for both processes. In a separate private source root
+use production from `364e3ae494929de0c9e1ba4eddd913721dab9404` for
+`lose:periodic:escalate:saturated-child`. Its actual third failure loses
+to Pause and its fourth refusal after Resume produces counts 1, 2, 3, 3.
+After close, run `periodic:periodic:escalate:saturated-child`, then
+`reopen:periodic:escalate:saturated-child` on current source in that same
+home. Independently repeat with `boot` replacing each `periodic` field.
+Keep the two production trees off each other's import paths and verify the
+printed file digests against each tree. Check both layouts and interpreters.
+Require the unchanged file identity and receipt bytes, prefix vetoes with
+an identical suffix at both gates, one manager claim before POST, applied
+escalation and idle reopen. Periodic delivery must have no earlier startup
+publication. The boot arm gets one wired sweep without periodic rescue.
+
 **Cross-version ordinary volume.** The normal `ordinary_volume` selector
 starts all three `physical` phases on current source. For an upgrade check,
 use the same child from `scripts/workflow_ordinary_return_cases.py::run_cases`

@@ -1188,6 +1188,12 @@ changed path, cancelled or superseded ancestor, cycle or conflicting
 control prevents use of that delivery. Finishing the nested task still
 leaves the enclosing join to its original owner.
 
+Match the original attribute map to the immutable initial values,
+admission events, historical definitions and post-delegation set audits.
+A first edit of a previously unset attribute can also have revision one,
+even from the same actor. It needs its own edit event and audit. A later
+clear leaves both the edit history and the original admission intact.
+
 The child can complete through a consumed Codex recovery. Match its
 original worker and recovery starts, ends, agent, exact accepted result,
 ordinary and consumption audits and terminal settlement. Neither an
@@ -1196,7 +1202,25 @@ reached admission can also fail after three distinct bounded refusals.
 Verify the native pending owner, ordered consecutive refusal records
 after delegation, first cause and failure note, with no admission, launch,
 result or unresolved custody. The manager receives the existing failure
-context and decides what to do next.
+context and decides what to do next. At selection and again at the
+native writer, historical saturated counts require a complete 1, 2, 3
+prefix with only distinct count-three refusals thereafter. The latest
+three records alone cannot establish the child's history. Charge the
+identity set and receipt tuples for the full history before allocation.
+
+If Codex recovery selection refuses before claim, the original session
+can own the failure. Require one ordered worker start, matching native
+positive-launch boundary and same-agent end, consistent usage if present
+and the exact native selection refusal on the failed child. Both readers
+require the six fields written for a start, including zero count. A
+refusal disposition on that row, an overlapping refusal or a refusal
+reusing the launch identities invalidates the proof. The end
+alone identifies neither a session nor a return code. A callback or
+recovery claim retains its own path. A legacy deferred return without
+selection proof cannot authorize a recovery launch. Request fresh parent
+checks only after the converted owner closes and releases its move.
+Uncertain original custody still blocks the return, including a settled
+producer with an UNKNOWN entry.
 
 For a retired v2 pointer the reader authenticates the closed receipts for
 the current and earlier generations. A spending delegate must match the

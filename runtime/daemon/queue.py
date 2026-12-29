@@ -244,6 +244,49 @@ class TaskQueue:
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
 
+    def publish_recovery(self, receipt_lock: Any, publish: Callable[[], bool]) -> bool:
+        """Enter the receipt fence on the bound loop, never wait inside it."""
+        loop = self._publication_loop
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if loop is None:
+            return publish()
+        if current is loop:
+            if not receipt_lock.acquire(blocking=False):
+                return False
+            try:
+                return publish()
+            finally:
+                receipt_lock.release()
+        result = Future()
+
+        def deliver() -> None:
+            if result.cancelled():
+                return
+            if not receipt_lock.acquire(blocking=False):
+                loop.call_later(0.01, deliver)
+                return
+            try:
+                if result.set_running_or_notify_cancel():
+                    try:
+                        result.set_result(publish())
+                    except BaseException as exc:
+                        result.set_exception(exc)
+            finally:
+                receipt_lock.release()
+
+        loop.call_soon_threadsafe(deliver)
+        try:
+            return result.result(timeout=PUBLICATION_TIMEOUT_SECONDS)
+        except TimeoutError:
+            if result.cancel():
+                return False
+            # Already entered the bounded synchronous effect. Its actual
+            # outcome, not cancellation of a waiter, retires this publication.
+            return result.result()
+
     def _publish_on_loop(
         self, loop: asyncio.AbstractEventLoop, publish: Callable[[], None],
         outcomes: list[Future] | None,

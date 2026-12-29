@@ -63,13 +63,34 @@ requires the conflict to clear. Mail and a drained control both have
 their own publisher. Physical history exhaustion can persist indefinitely
 and is outside this fairness assumption.
 
-The same module's independent `RefusalSpec` follows one manager delivery.
+The same module's independent `RefusalSpec` follows one logical delivery.
 Run `refusal.cfg` for the three-attempt bound, first cause, idempotent
 duplicate, sticky preparation and the second owner check at failure.
 `negative-debit.cfg` removes the second check and must violate `OnlyOwner`.
-Here owner change abstracts Pause, cancellation, callback and replacement
-winners. The model assumes the native identity and lock predicates.
+Owner loss includes cancellation, callback, replacement, partial proof and
+substitution of unread mail, a drained control or a join at either gate. The model assumes the native identity and lock predicates.
 The worker cases check their actual implementation.
+
+A hold after debit three preserves the count and first cause through
+Resume. Fair service of the restored owner must reach failure without
+another price. The separately priced rival loses when it observes the
+third debit. `negative-spent.cfg` sends the resumed take back to pricing
+and must violate `BoundedDebit`. The ordinary return vetoes include
+mismatched admission events, ambiguous original execution, retained
+UNKNOWN custody and a contradictory prefix behind a saturated suffix.
+The model abstracts this evidence. Both real readers must establish it
+independently from the stored bytes.
+
+In `WorkflowContinuation`, run `join.cfg` and `negative-join.cfg` using
+the same command and fresh metadirs. This separate cut of `OrdinaryDone`
+starts with a consumed recovery. Selection may need the wired boot after
+roster contention. The current owner includes the child receipt, parent,
+roster and join. `Displace` models a competing writer, including one after
+an insert rolls back and before the conditional clear. Only a matching
+then leg advances. A verdict mismatch or rollback still needs the clear.
+Fanout waits for the other member in either landing order. The source
+claim absorbs the final join. With fair service and no displacement the
+obligation completes once. Removing the receipt fence violates `JoinOwner`.
 
 Use the pinned jar/Java command documented in
 [task lifecycle](../task-lifecycle/README.md#run-tlc), replacing the module with

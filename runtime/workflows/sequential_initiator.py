@@ -29,7 +29,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          expected_result: tuple[str, str, int] | None = None,
                          ordinary_wake: bool = False,
                          ordinary_return: bool = False,
-                         preview: bool = False, later_writer: bool = True) -> dict | None:
+                         preview: bool = False, later_writer: bool = True, capture_event: bool = False) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -74,7 +74,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 and task['status'] == 'in_progress' and task['block_kind'] == 'delegated'
                 and task['cancelled_at'] is None and task['completed_at'] is None)
             unfinished_exists = has_unfinished(conn, task_id, budget)
-            runs, pending, next_after, page = pending_runs(
+            runs, unread, next_after, page = pending_runs(
                 conn, task_id, task['current_session_id'], owner[1], budget, metadata,
                 after=unfinished_after, capture_page=reuse_validated_page or expected_result is not None,
                 ordinary_wake=ordinary_wake)
@@ -94,7 +94,8 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
                 'c.initiator_task_id=workflow_seq_inbox.initiator_task_id '
                 'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
-            pending = bool(inbox)
+            unread = tuple(row['notification_id'] for row in inbox)
+        pending = bool(unread)
         unfinished = [run['id'] for run in runs if run['state'] != 'finished']
         if not narrow:
             unfinished_exists = bool(unfinished)
@@ -174,9 +175,10 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         if task['active_chain'] is not None:
             ordinary.append(task_id)
         final_result = None
+        result_id = receipt_id = None
         preview_page = None
         clear_debt = not unfinished_exists and not ordinary
-        if task['current_session_id'] and (clear_debt or (narrow and ordinary_wake)):
+        if task['current_session_id'] and (clear_debt or (narrow and ordinary_wake) or capture_event):
             from runtime.workflows.sequential_engine import _engine_rows
             result_columns = ('id', 'decision_json', 'status') if ordinary_wake else ('id', 'decision_json')
             results = _engine_rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
@@ -205,6 +207,9 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                         _require(page is not None, 'initiator_delivery_conflict')
                     validate_session(conn, metadata, org_slug, task_id, task['current_session_id'], budget,
                                      result_id=results[0]['id'], prior_page=page)
+                result_id = results[0]['id']
+                if receipts:
+                    receipt_id = receipts[0]['id']
                 decision = results[0]['decision_json']
                 if narrow and ordinary_wake and not receipts:
                     _require(not page.observed_spend, 'initiator_consumption_conflict')
@@ -240,6 +245,14 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             runs=[dict(run_id=run['id'], state=run['state'], progress=run['progress'],
                 cas=run['cas'], held_event_id=run['held_event_id'], terminal_outcome=run['terminal_outcome'])
                 for run in runs])
+        if capture_event and state['pending']:
+            # Pending mail has priority even when the last decision was a
+            # consumed control. Use only keys authenticated in this snapshot.
+            budget.work(len(unread) + len(children))
+            budget.reserve(512 + 16 * (len(unread) + len(children)))
+            state['event_owner'] = (task['current_session_id'], task['orchestration_step_count'],
+                result_id, receipt_id, unread, task['active_chain'], task['active_fanout'],
+                tuple(state['ordinary_task_ids']))
         if preview_page is not None:
             state['preview_page'] = preview_page
         return state

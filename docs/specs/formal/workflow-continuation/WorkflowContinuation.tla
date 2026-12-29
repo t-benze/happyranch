@@ -1,6 +1,7 @@
 ------------------------ MODULE WorkflowContinuation ------------------------
 EXTENDS Naturals, FiniteSets, TLC
 CONSTANTS Runs, Capacity, OwnRead, Reserve, SummedReservation, ReturnCompletesSource
+VARIABLE handoff
 VARIABLES phase, batch, results, receipts, released, closed, recovered,
           carrierDone, inbox, consumed, allowed, ordinary, sourceDone, genuineDone
 vars == <<phase, batch, results, receipts, released, closed, recovered,
@@ -95,5 +96,55 @@ NoCountRefusal == (~sourceDone /\ allowed /\ results # {1,2}
 CarrierDrained == carrierDone = {r \in Runs : phase[r] = "finished"}
 OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancelling"} => batch[r] \in released
 SourceFinalOnly == sourceDone => genuineDone /\ ordinary = 0 /\ Active = {}
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ handoff = "idle" /\ [][Next /\ UNCHANGED handoff]_<<vars,handoff>>
+
+\* Independent refinement of one ordinary obligation with a consumed
+\* recovery. A roster miss leaves selection to the same receipt on boot.
+JoinInit == handoff \in {
+    [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
+     sibling |-> s, advanced |-> 0, claims |-> 0, stale |-> FALSE] :
+    k \in {"then","mismatch","rollback","fanout"}, b \in BOOLEAN, s \in BOOLEAN}
+BootRetry == /\ handoff.busy /\ handoff.phase = "select"
+             /\ handoff' = [handoff EXCEPT !.busy = FALSE]
+Select == /\ ~handoff.busy /\ handoff.phase = "select" /\ handoff.current
+          /\ handoff' = [handoff EXCEPT !.phase = "effect"]
+\* Independent winner between selection and CAS, or rollback and clear.
+Displace == /\ handoff.current /\ handoff.phase \in {"effect","clear","wake"}
+            /\ handoff' = [handoff EXCEPT !.current = FALSE]
+Effect(fence) ==
+    /\ handoff.phase = "effect" /\ (handoff.current \/ ~fence)
+    /\ handoff' = [handoff EXCEPT
+         !.stale = ~handoff.current,
+         !.advanced = IF handoff.kind = "then" THEN @+1 ELSE @,
+         !.phase = CASE handoff.kind = "then" -> "nextLeg"
+                     [] handoff.kind = "fanout" -> "siblings"
+                     [] OTHER -> "clear"]
+LandLeg == /\ handoff.phase = "nextLeg"
+           /\ handoff' = [handoff EXCEPT !.phase = "clear"]
+LandSibling == /\ handoff.kind = "fanout" /\ ~handoff.sibling
+               /\ handoff' = [handoff EXCEPT !.sibling = TRUE]
+ReadyToWake(fence) ==
+    /\ handoff.phase = "clear" \/ (handoff.phase = "siblings" /\ handoff.sibling)
+    /\ handoff.current \/ ~fence
+    /\ handoff' = [handoff EXCEPT !.phase = "wake", !.stale = ~handoff.current]
+JoinClaim(fence) == /\ handoff.phase = "wake" /\ (handoff.current \/ ~fence)
+                    /\ handoff' = [handoff EXCEPT !.phase = "done", !.claims = @+1,
+                                    !.stale = ~handoff.current]
+Serve(fence) == BootRetry \/ Select \/ Effect(fence) \/ LandLeg \/ LandSibling
+                \/ ReadyToWake(fence) \/ JoinClaim(fence)
+JoinSpec ==
+    /\ Init /\ JoinInit
+    /\ [][(Serve(TRUE) \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
+    /\ WF_handoff(Serve(TRUE))
+UncheckedJoin ==
+    /\ Init /\ JoinInit
+    /\ [][(Serve(FALSE) \/ Displace) /\ UNCHANGED vars]_<<vars,handoff>>
+    /\ WF_handoff(Serve(FALSE))
+JoinOwner ==
+    /\ ~handoff.stale /\ handoff.advanced \in 0..1 /\ handoff.claims \in 0..1
+    /\ (handoff.advanced = 1 => handoff.kind = "then")
+    /\ (handoff.phase \in {"wake","done"} =>
+        /\ (handoff.kind = "then" => handoff.advanced = 1)
+        /\ (handoff.kind = "fanout" => handoff.sibling))
+JoinProgress == <>(~handoff.current \/ handoff.claims = 1)
 =============================================================================
