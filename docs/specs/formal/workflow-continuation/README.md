@@ -76,6 +76,10 @@ carrier admission, direct and passive feedback and other original-only
 outcomes. `PublicationReceipt` bounds each to one price and at most one
 debit, with no paid publication. A partial membership or carrier range
 can invalidate a previously complete proof before either writer.
+A matched sole worker enters the successful class. A mismatch, a
+legacy denial or a stop after a retired child refusal uses the original
+handoff alone. The parent starts at zero charges. Replaced controls or
+retained child custody can invalidate the same accounting key.
 Even a released debit cannot make these outcomes discoverable. For successful
 worker joins, `BeginPublish` separates the proof in flight from `Publish`,
 which either inserts or matches a generic pending item. A single
@@ -113,8 +117,17 @@ manager decision and failure without a report both wait for the sibling.
 `ClearTerminal` models the winning clear after cancellation, failed
 admission or late refusal. `JoinOwner` requires that clear before wake,
 no successor, and the appropriate feedback for a direct manager or a
-passive carrier. A missing end, ambiguous member, allocation outside its
-interval or an invalid effective selection prevents selection. The
+passive carrier. A proved prior terminal batch permits selection. A
+missing end, ambiguous member, retained child, parser fallback, impossible
+map, allocation outside its interval or invalid selection prevents it.
+
+For the direct and passive feedback cases, A is already archived.
+After the trigger, `Tighten` makes B invalid. `Rollback` records what
+validation observed in either order. The winning clear must publish
+A alone if rollback came first, or both ordered errors otherwise.
+The model tracks the order as a witness. Only the edit and clear
+survive on disk. The reader checks whether one consistent order can
+explain every field. The sole-member cases advance no successor. The
 native cases establish report ordering, prompt contents and physical
 task-index bounds through the last miss.
 Once the original wake is authorized, `Retirement` advances the last
@@ -122,7 +135,7 @@ producer from live through close and release to retired, or leaves it
 unsafe. A consumer can take before, between or after these transitions.
 `KeepTake` requires the same take to survive until claim. Only positive
 retirement allows that claim. `JoinPublication` checks the selection and
-put limits. The two paid boot cases assume an independently proved current
+put limits. The paid boot cases assume an independently proved current
 obligation and retirement. Discovery and the consumed handoff can coalesce
 while pending or publish twice across tracked removal. They permit one
 claim. Progress assumes valid allocation and selection, successful

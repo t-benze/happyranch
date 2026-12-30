@@ -4463,6 +4463,10 @@ The ordered prompt includes a failed child manager even when its current
 session ended without a report. A passive pipeline contributes its own
 failure context for an inner cancellation, a refused next leg or a
 rolled-back insertion. Its inner legs stay out of the sibling list.
+For a summary-only legacy manager, verify the native decision against
+the applied step before accepting escalation or supersede denial. A
+parser fallback cannot supply this proof. Preserve distinct manager
+and passive feedback failures when both appear in the same join.
 
 ## Inline Delegation Chains
 

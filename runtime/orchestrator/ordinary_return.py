@@ -371,7 +371,7 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     _require((row['task_id'], row['agent'], row['session_id']) == key, 'ordinary_result_conflict')
     decision = _strict_object(row['decision_json'] or row['output_summary'], budget)
     joined = dependencies is not None and (
-        decision.get('action') == 'delegate' and bool(decision.get('then'))
+        decision.get('action') == 'delegate' and (decision.get('then') or decision.get('expect_verdict') is not None)
         or decision.get('action') in ('fanout', 'parallel') and task['active_fanout'] is not None)
     if not joined and (task['active_fanout'] is not None or decision.get('action') != 'delegate'
                        or decision.get('then') or decision.get('expect_verdict') is not None):
@@ -440,6 +440,9 @@ class _Dispatch:
         self.inner_members = []
         self.source_carriers = set()
         self.recoveries = {}
+        self.history = []
+        self.source_events = []
+        self.retired = {}
 
     def rows(self, table: str, where: str, args: tuple, columns: tuple | None = None, *,
              selected_index: str | None = None) -> list[dict]:
@@ -690,19 +693,19 @@ class _Dispatch:
         self.recovered_child = episode
         return tuple(episode.values()), tuple(e['id'] for e in interval)
 
-    def no_launch(self, child, events, step):
+    def no_launch(self, child, events, step, *, stop: int | None = None):
         """Reconstruct the pending child's native logical owner, before any SID."""
         from types import SimpleNamespace
         from runtime.models import TaskStatus
         from runtime.orchestrator.launch_refusals import (
-            _ACTION, _LIMIT, _logical_owner, validate_preparation_cause,
+            _ACTION, _LIMIT, _STARTED_FIELDS, _logical_owner, validate_preparation_cause,
         )
         from runtime.workflows.coding_start_history import same
 
         code = 'ordinary_no_launch'
         key, agent = child['id'], child['assigned_agent']
-        _require(child['status'] == 'failed' and child['completed_at']
-                 and child['orchestration_step_count'] == 0 and child['blocked_on_job_ids'] is None
+        _require(child['status'] == ('failed' if stop is None else 'cancelled') and child['completed_at']
+                 and child['current_session_id'] is None and child['orchestration_step_count'] == 0 and child['blocked_on_job_ids'] is None
                  and child['active_fanout'] is None and child['active_chain'] is None, code)
         for table in ('task_results', 'task_completion_recoveries', 'session_token_usage', 'jobs'):
             self.absent(table + ' WHERE task_id=?', key)
@@ -711,7 +714,10 @@ class _Dispatch:
                                         'orchestration_step') for e in events), code)
         self.budget.reserve(64 + 16 * len(events))
         rows = [e for e in events if e['action'] == _ACTION]
-        _require(len(rows) >= _LIMIT and rows[0]['id'] > step, code)
+        if stop is not None and not rows:
+            return ()
+        _require(rows and rows[0]['id'] > step and (
+            len(rows) >= _LIMIT if stop is None else rows[-1]['id'] < stop), code)
         # Saturated histories can exceed three rows. Budget three set entries
         # and a four-field receipt per row, including container growth. The
         # strings themselves are already charged by audits().
@@ -724,6 +730,7 @@ class _Dispatch:
             payload = event['payload']
             self.budget.work(17)
             _require(event['agent'] == agent and payload['kind'] == 'refused'
+                     and payload.keys() == _STARTED_FIELDS | {'first_cause', 'refusal', 'disposition'}
                      and payload['logical_owner'] == logical and type(payload['count']) is int
                      and payload['count'] == min(count, _LIMIT) and payload['disposition'] == 'bounded_admission'
                      and same(payload['first_cause'], first)
@@ -734,12 +741,15 @@ class _Dispatch:
                 pattern = r'sess-[0-9a-f]{32}' if field == 'session_id' else r'[0-9a-f]{32}'
                 _require(re.fullmatch(pattern, value) and value not in ids, code)
                 ids.add(value)
-        _require(child['note'] == (
+        _require(stop is not None or child['note'] == (
             f"launch_refused: bounded_admission; attempts={_LIMIT}; first_stage={first['stage']}; "
             "inspect task_native_launch_boundary audit and resolve preparation/storage failure "
             "before an explicit manager retry"), code)
-        return tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
-                      e['payload']['session_id']) for e in rows)
+        receipts = tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
+                          e['payload']['session_id']) for e in rows)
+        if stop is not None:
+            self.retired[key] = agent, receipts
+        return receipts
 
     def preclaim(self, child: dict, events: list, step: int) -> tuple:
         """A selection refusal has no recovery claim. Prove the original interval."""
@@ -889,6 +899,11 @@ class _Dispatch:
             row = dict(row, output_summary=None)
         self.budget.reserve(32768 + 80 * sum(len(v.encode()) for v in row.values() if type(v) is str))
         report = completion_report_from_result_row(task['id'], row)
+        if manager and task['status'] == 'failed' and report.decision is None and report.status == 'completed':
+            # Malformed structured input is not absence. A parser fallback
+            # can produce the very same escalation as an explicit decision.
+            _require(not modern and row['decision_json'] is None and start['id'] < ends[0]['id'] < reports[0]['id'],
+                     'ordinary_manager_final')
         if closed:
             _require(report.status == 'completed' and report.decision and report.decision.action == 'escalate',
                      'ordinary_report')
@@ -903,7 +918,7 @@ class _Dispatch:
         return report, reports[-1]['id'], start['id']
 
     def creation(self, child: dict, events: list, decision: Any, step: int, *, advanced: bool = False,
-                 announcement: int | None = None) -> None:
+                 announcement: int | None = None, stop: int | None = None) -> None:
         from runtime.workflows.coding_start_history import same
         target = (child['id'],)
         # The allocation transaction precedes its announcement. The first
@@ -914,7 +929,7 @@ class _Dispatch:
         if announcement is not None:
             _require(step < announcement and (first_launch is None or announcement < first_launch),
                      'ordinary_launch_interval')
-        upper = announcement if announcement is not None else first_launch
+        upper = announcement if announcement is not None else first_launch or stop
 
         def allocated(audit: dict) -> bool:
             return step < audit['id'] and (upper is None or audit['id'] < upper)
@@ -987,7 +1002,7 @@ class _Dispatch:
                   'revisit_of_task_id', 'model_override', 'reasoning_effort_override', 'override_source',
                   'current_session_id', 'status', 'completed_at', 'cancelled_at', 'created_at', 'block_kind',
                   'blocked_on_job_ids', 'orchestration_step_count', 'active_fanout', 'active_chain')
-        children = self.rows('tasks', 'parent_task_id=?', (self.source,), fields)
+        children = self.rows('tasks', 'parent_task_id=?', (self.source,), fields, selected_index='idx_tasks_parent')
         candidates = []
         for child in children:
             self.budget.step()
@@ -999,8 +1014,7 @@ class _Dispatch:
             events = self.audits(child['id'])
             # A durable start necessarily follows insertion. A delayed first
             # start gives no such proof, regardless of the task's timestamps.
-            if any(r['action'] == 'session_start' and r['id'] < step and r['agent'] == decision.agent
-                   and r['payload'].get('session_id') for r in events):
+            if self.historical(child, step, events):
                 continue
             candidates.append((child, events))
         child, events = _one(candidates, 'ordinary_child_ambiguous')
@@ -1077,8 +1091,40 @@ class _Dispatch:
                        key=lambda c: (c['created_at'], c['id']), default=None)
         delta = int(previous is not None and previous['assigned_agent'] == worker != self.agent)
         _require(self.task['revision_count'] >= delta, 'ordinary_revision')
+        if self.history:
+            special = special, tuple(self.history)
         return (key, sid, row['id'] if row else None, completion, worker, failure, delta,
                 child['revisit_of_task_id'], self.jobs(child), evidence, special, lineage)
+
+    def retired_custody(self, org: Any) -> None:
+        """A debit alone never proves that its consumer returned.
+
+        A capacity refusal precedes publication of work.invocation. Check
+        both live registrations by attachment and task, including failed
+        readback after a committed debit. Never wait on queue custody here.
+        """
+        code = 'ordinary_producer_busy'
+        orch = org.orchestrator
+        queue = orch._queue.join_queue()
+        store = self.db._task_pause_store
+        moves = orch._team_moves._reservations
+        self.budget.work(len(moves) + len(self.retired))
+        _require(not any(move.task_id in self.retired for move in moves.values()), code)
+        for key, (agent, receipts) in self.retired.items():
+            _require(not store._live_tasks.get(key) and not org.sessions.get_active(key, agent), code)
+            for _, _, identity, sid in receipts:
+                self.budget.work(1 + len(store._promises))
+                _require(identity not in store._live and identity not in moves
+                         and not any(i == identity or session == sid for i, session in store._promises), code)
+        _require(queue._admission_lock.acquire(blocking=False), code)
+        try:
+            self.budget.work(len(queue._native_work) + len(org._native_task_users))
+            _require(not queue._stopping and not any(
+                work.item[1] in self.retired and (work.attachment is org or work.item[0] == org.slug)
+                for work in queue._native_work) and not any(
+                work.item[1] in self.retired for work in org._native_task_users), code)
+        finally:
+            queue._admission_lock.release()
 
     def producers(self, pause, child, *, settled, invocation, closing_owners=None):
         from runtime.daemon.coding_startup_validation import reason
@@ -1089,6 +1135,8 @@ class _Dispatch:
                  and orch._workflow_continuation.org is org and not reason(self.db), 'ordinary_attachment')
         entries = pause['journal']['entries']
         _decoded(entries, self.budget)
+        if self.retired:
+            self.retired_custody(org)
         producers = {self.source: self.task['current_session_id'], child[0]: child[1]}
         moves = orch._team_moves
         own = None
@@ -1312,8 +1360,10 @@ class _Dispatch:
         self.budget.work(5 * len(events))
         stops = [e for e in events if e['action'] in ('task_cancelled', 'escalation_superseded')]
         _require(len(stops) == int(stopped), code)
-        upper = stops[0]['id'] if stopped and not fanout and announcement is None else announcement
-        self.creation(child, events, leg, lower, advanced=advanced, announcement=upper)
+        # Spawn and advance precede preparation. Cancellation follows
+        # any refused preparations and only closes an otherwise open interval.
+        self.creation(child, events, leg, lower, advanced=advanced, announcement=announcement,
+                      stop=stops[0]['id'] if stopped else None)
         after = announcement if announcement is not None else lower
         rows = self.rows('task_results', 'task_id=? AND session_id=?', (key, sid))
         result = _one(rows, code) if rows else None
@@ -1321,9 +1371,10 @@ class _Dispatch:
         self.recovered_child = None
         self.refused_recovery = False
         if stopped:
-            if not fanout:
-                _require(sid is None and not any(e['action'] == 'task_native_launch_boundary' for e in events), code)
             special, completion = self.stopped_member(child, stops[0], events, after, result, manager)
+            if not fanout:
+                _require(sid is None, code)
+                special = (*special, self.no_launch(child, events, after, stop=completion))
             report = None
         elif carrier:
             _require(sid is None and not child['orchestration_step_count']
@@ -1419,7 +1470,11 @@ class _Dispatch:
         # An earlier delegation, even with a completed callback, isn't a
         # terminal manager decision. Match only the applied final step.
         code = 'ordinary_manager_final'
-        decision = Orchestrator._parse_next_step(None, report)
+        if child['status'] == 'failed' and report.decision is None:
+            from runtime.models import NextStep
+            decision = NextStep(**_strict_object(report.output_summary.strip(), self.budget))
+        else:
+            decision = Orchestrator._parse_next_step(None, report)
         self.budget.work(2 * len(events))
         n = child['orchestration_step_count']
         final = _one([e for e in events if e['action'] == 'orchestration_step'
@@ -1433,79 +1488,349 @@ class _Dispatch:
             self.absent("tasks WHERE parent_task_id=? AND status NOT IN ('completed','failed','cancelled','superseded')",
                         child['id'])
         else:
-            _require(child['status'] == 'failed' and report.decision is not None
-                     and decision.action in ('escalate', 'supersede')
+            _require(child['status'] == 'failed' and decision.action in ('escalate', 'supersede')
                      and any(e['action'] == 'session_end' and start < e['id'] < completion for e in events), code)
             note = (f"non-root escalation requested ({decision.reason or 'Escalated'}); routed to parent"
                     if decision.action == 'escalate' else f"manager supersede refused: non-root task {child['id']}")
             _require(child['note'] == note, code)
         return final['id'], child['task_type']
 
-    def current_chain(self, step: int) -> list[str]:
-        """Prove the whole allocation after a clear, even with no creation audit.
+    def historical(self, child: dict, step: int, events: list | None = None) -> bool:
+        """A start proves insertion. A never-started task needs its earlier allocation and terminal write."""
+        from runtime.orchestrator.run_step import TERMINAL_STATES
 
-        First refusal overwrites the only note naming the initial child.
-        A pre-step start proves earlier insertion. A delayed start, a missing
-        start or a terminal status cannot rule out a competing allocation.
-        """
+        key = child['id']
+        sid = child['current_session_id']
+        if child['status'] not in TERMINAL_STATES:
+            return False
+        if sid:
+            if events is None:
+                events = self.rows('audit_log', "task_id=? AND action='session_start' AND id<?", (key, step),
+                                   ('id', 'agent', 'action', 'payload'), selected_index='idx_audit_log_task_id')
+                for event in events:
+                    event['payload'] = _strict_object(event['payload'], self.budget)
+            self.budget.work(len(events))
+            return any(e['action'] == 'session_start' and e['id'] < step and e['agent'] == child['assigned_agent']
+                       and e['payload']['session_id'] == sid and e['payload']['invocation_purpose'] in (
+                           'worker_execution', 'manager_decision', 'unattributed') for e in events)
+        events = self.audits(key) if events is None else events
+        self.budget.work(len(events))
+        controls = [e['id'] for e in events if e['action'] in ('task_cancelled', 'task_native_launch_boundary')]
+        if controls:
+            if controls[-1] >= step:
+                return False
+            marker = controls[0]
+            spawn = None
+        else:
+            # No SID and no control is not enough. Only a prior, joined
+            # pipeline can supply the missing positive membership evidence.
+            rows = self.rows('audit_log', "task_id=? AND action='fanout_spawned' AND id<?", (self.source, step),
+                             ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+            spawns = []
+            for row in rows:
+                body = row['payload'] = _strict_object(row['payload'], self.budget)
+                self.budget.work(len(body['children_ids']))
+                if key in body['children_ids']:
+                    spawns.append(row)
+            if not spawns:
+                return False
+            spawn = _one(spawns, 'ordinary_history')
+            marker = spawn['id']
+        code = 'ordinary_history'
+        # Keep the previous claim separate. In particular its pipeline
+        # members must not become producers or a new join on this turn.
+        previous = _Dispatch(self.db, self.conn, self.task, self.budget)
+        source = self.source_events
+        self.budget.work(5 * len(source))
+        before = [e for e in source if e['id'] < marker and e['action'] == 'orchestration_step']
+        starts = [e for e in source if e['id'] < marker and e['action'] == 'session_start']
+        following = [e for e in source if marker < e['id'] <= step and e['action'] == 'session_start']
+        _require(before and starts and following, code)
+        allocation, start, end = before[-1], starts[-1], following[0]['id']
+        lower = allocation['id']
+        n = allocation['payload']['step_number']
+        _require(start['id'] < lower < marker < end < step and allocation['agent'] == 'orchestrator'
+                 and type(n) is int and 0 < n < self.task['orchestration_step_count']
+                 and following[0]['agent'] == self.agent
+                 and following[0]['payload']['invocation_purpose'] == 'manager_decision', code)
+        session = start['payload']['session_id']
+        result = _one(self.rows('task_results', 'task_id=? AND agent=? AND session_id=?',
+                                (self.source, self.agent, session)), code)
+        interval = [e for e in source if start['id'] <= e['id'] < end]
+        _one([e for e in interval if e['action'] == 'orchestration_step'], code)
+        reader = _BindingRead(self.db, self.conn, self.budget)
+        binding = reader.get_authority_policy_v2_session_binding(
+            root_task_id=self.source, manager_agent=self.agent, manager_session_id=session)
+        previous.modern = binding is not None
+        previous.legacy_binding(self.source, self.agent, session, previous.modern)
+        if binding is not None:
+            _require(binding.team == self.task['team'], code)
+            reader._authenticate_v2_session_binding_uncommitted(binding)
+        report, completion, _ = previous.report(dict(self.task, current_session_id=session), result, interval,
+                                                manager=True, settled=True)
+        from runtime.orchestrator.orchestrator import Orchestrator
+        from runtime.workflows.coding_start_history import same
+        decision = Orchestrator._parse_next_step(None, report)
+        _require(report.status == 'completed' and completion < lower and same(allocation['payload'],
+                 dict(step_number=n, decision=decision.model_dump(exclude_none=True))), code)
+        if spawn is None:
+            _require(decision.action == 'delegate' and controls[-1] < end, code)
+            changes = self.rows('audit_log', "task_id=? AND id>? AND id<? AND action IN "
+                                "('chain_auto_advance','fanout_spawned','fanout_join')",
+                                (self.source, lower, end), ('id', 'agent', 'action', 'payload'),
+                                selected_index='idx_audit_log_task_id')
+            for change in changes:
+                change['payload'] = _strict_object(change['payload'], self.budget)
+            first = changes[0]['payload']['triggering_child_id'] if changes else key
+            members, selections, policy, action = previous.chain_members(decision, lower, changes, first)
+            _require(action is None and members[-1][0] == key and members[-1][3] == controls[-1], code)
+            proof = (tuple(members), policy, tuple(previous.join_selection(*sel, ()) for sel in selections[1:]))
+            if child['status'] == 'failed':
+                previous.retired[key] = child['assigned_agent'], members[-1][6]
+        else:
+            proof = previous.past_join(decision, lower, spawn, end, key)
+            selections = proof[1]
+        # Exclude this batch and later allocations from BOTH retry queries.
+        # Only positively earlier direct children can constrain this dispatch.
+        children = self.rows('tasks', 'parent_task_id=?', (self.source,), ('id',), selected_index='idx_tasks_parent')
+        excluded = []
+        for row in children:
+            self.budget.step()
+            if row['id'] in self.source_carriers:
+                continue
+            prior = self.rows('audit_log', "task_id=? AND id<? AND action IN "
+                              "('session_start','task_cancelled','task_native_launch_boundary')",
+                              (row['id'], lower), ('id',), selected_index='idx_audit_log_task_id')
+            if not prior:
+                excluded.append(row['id'])
+        if spawn is None:
+            selected = (previous.join_selection(*selections[0], tuple(excluded)),)
+        else:
+            selected = tuple(previous.join_selection(*selection, tuple(excluded)) for selection in selections)
+            proof = proof[0]
+        self.retired.update(previous.retired)
+        self.history.append((lower, result['id'], session, end, proof, selected))
+        return True
+
+    def past_join(self, decision: Any, lower: int, spawn: dict, end: int, key: str) -> tuple:
+        from types import SimpleNamespace
+        from runtime.models import TaskStatus
+        from runtime.orchestrator.fanout import FanoutState, build_fanout_join_context, collect_child_join_info
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_history'
+        ids = spawn['payload']['children_ids']
+        legs = decision.children
+        _require(decision.action in ('fanout', 'parallel') and spawn['agent'] == self.agent
+                 and 1 <= len(ids) == len(set(ids)) == len(legs) <= 8
+                 and same(spawn['payload'], dict(agent=self.agent, width=len(ids), children_ids=ids)), code)
+        joined = _one(self.rows('audit_log', "task_id=? AND action='fanout_join' AND id>? AND id<?",
+                                (self.source, lower, end), ('id', 'agent', 'payload'),
+                                selected_index='idx_audit_log_task_id'), code)
+        _require(joined['agent'] == 'orchestrator' and spawn['id'] < joined['id'], code)
+        children, reports, members, selections = [], {}, [], []
+        for i, (cid, leg) in enumerate(zip(ids, legs, strict=True)):
+            self.budget.step()
+            report, member, selection = self.join_member(cid, leg, leg.prompt, lower, spawn['id'],
+                                                          advanced=False, fanout_index=i)
+            _require(member[3] < joined['id'] and (cid != key or leg.then or leg.expect_verdict is not None), code)
+            task = selection[0]
+            self.budget.reserve(4096 + 16 * sum(len(v) for v in task.values() if type(v) is str))
+            children.append(SimpleNamespace(**dict(task, status=TaskStatus(task['status']))))
+            if report:
+                reports[cid] = dict(verdict=report.verdict, confidence_score=report.confidence)
+            members.append(member)
+            selections.append(selection)
+        context = build_fanout_join_context(parent_task_id=self.source,
+            fanout=FanoutState(ids, [], len(ids), self.agent, decision.join_summary),
+            child_results=collect_child_join_info(children, child_reports=reports))
+        _require(same(_strict_object(joined['payload'], self.budget),
+                      dict(width=len(ids), children_ids=ids, context_markdown=context)), code)
+        return (spawn['id'], joined['id'], tuple(members)), selections
+
+    def current_chain(self, step: int) -> list[str]:
+        """A displaced note or a delayed start cannot resolve a rival allocation."""
         children = self.rows('tasks', 'parent_task_id=?', (self.source,),
-                             ('id', 'assigned_agent', 'current_session_id'), selected_index='idx_tasks_parent')
+                             ('id', 'assigned_agent', 'current_session_id', 'status'), selected_index='idx_tasks_parent')
         current = []
         for child in children:
             self.budget.step()
-            key = child['id']
-            if key in self.source_carriers:
-                continue
-            starts = self.rows('audit_log', "task_id=? AND action='session_start' AND id<?", (key, step),
-                               ('agent', 'payload'), selected_index='idx_audit_log_task_id')
-            self.budget.work(len(starts))
-            historical = False
-            for start in starts:
-                payload = _strict_object(start['payload'], self.budget)
-                if (start['agent'] == child['assigned_agent'] and child['current_session_id']
-                        and payload['session_id'] == child['current_session_id']
-                        and payload['invocation_purpose'] in ('worker_execution', 'manager_decision', 'unattributed')):
-                    historical = True
-            if not historical:
-                current.append(key)
+            if child['id'] not in self.source_carriers and not self.historical(child, step):
+                current.append(child['id'])
         return current
 
-    def archived_feedback(self, task: dict, action: Any, trigger: tuple, feedback: dict, prefix: str) -> None:
-        """The clear records a refusal of the proposed leg, never another decision."""
+    def proposal_versions(self, proposed: dict) -> tuple[dict, list]:
+        """Seek only owners of proposed fields and their contiguous immutable versions."""
+        from runtime.task_attributes import validate_definition
+        from runtime.workflows.coding_authority_history import _bounded_rows
         from runtime.workflows.coding_start_history import same
 
         code = 'ordinary_chain_feedback'
+        columns = ('version', 'key', 'type', 'name', 'description', 'constraints_json', 'recorded_at', 'archived_at')
+        text, optional = ('text',), ('text', 'null')
+        types = (('integer',), text, text, text, optional, text, text, optional)
+        histories, order = {}, []
+        for key in proposed:
+            self.budget.step()
+            _require(re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key), code)
+            owner = _one(self.rows('task_attribute_key_owners', 'key=?', (key,)), code)
+            definition = owner['definition_id']
+            _require(definition not in histories, code)
+            state = _one(self.rows('task_attribute_definitions', 'definition_id=?', (definition,)), code)
+            versions, keys = [], set()
+            # Retain the relative insertion order in this one append-only
+            # table. Never compare a rowid to an audit id or a task clock.
+            with closing(_bounded_rows(self.conn, 'task_attribute_definition_versions', columns, types, self.budget,
+                         where='definition_id=?', args=(definition,), with_rowid=True,
+                         selected_index='sqlite_autoindex_task_attribute_definition_versions_1')) as rows:
+                for raw in rows:
+                    self.budget.reserve(4096 + 8 * sum(len(v) for v in raw if type(v) is str))
+                    record = dict(zip(columns, raw[1:1 + len(columns)], strict=True))
+                    record.update(definition_id=definition, created_at=state['created_at'],
+                                  constraints=_strict_object(record.pop('constraints_json'), self.budget))
+                    fields = {k: record[k] for k in ('key', 'type', 'name', 'description', 'constraints')}
+                    _require(record['version'] == len(versions) + 1 and same(validate_definition(**fields), fields)
+                             and (not versions or not versions[-1]['archived_at']), code)
+                    if not versions:
+                        _require(record['recorded_at'] == state['created_at'], code)
+                    if record['archived_at'] is not None:
+                        _require(versions and record['archived_at'] == record['recorded_at']
+                                 and same(fields, {k: versions[-1][k] for k in fields}), code)
+                    name = record['key']
+                    if name not in keys:
+                        reserved = owner if name == key else _one(
+                            self.rows('task_attribute_key_owners', 'key=?', (name,)), code)
+                        _require(reserved['definition_id'] == definition
+                                 and reserved['reserved_at'] == record['recorded_at'], code)
+                        keys.add(name)
+                    versions.append(record)
+                    order.append((raw[0], definition, len(versions)))
+            _require(key in keys and len(versions) == state['current_version']
+                     and versions[-1]['archived_at'] == state['archived_at'], code)
+            histories[definition] = state, versions
+        self.budget.work(len(order) * len(order).bit_length())
+        order.sort()
+        return histories, order
+
+    def validation_bounds(self, histories: dict, order: list, step: int, first: int, trigger: int,
+                          clear: int, tasks: set[str]) -> tuple[int, int, int, int]:
+        """Intersect audit constraints with the append order, including unaudited direct DB edits."""
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_chain_feedback'
+        self.budget.reserve(1024 * len(order))
+        positions = {(definition, v): i for i, (_, definition, v) in enumerate(order, 1)}
+        bounds = []
+        # A route commits its version and config event together. Look on
+        # both sides of the interval, including edits after a captured wake.
+        edits = self.rows('audit_log', "task_id=? AND action='org_config_write'", ('config:task_attributes',),
+                          ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+        seen = set()
+        for edit in edits:
+            body = _strict_object(edit['payload'], self.budget)
+            definition = body['definition_id']
+            if definition not in histories:
+                continue
+            state, versions = histories[definition]
+            after = body['after']
+            v, used = after['version'], after['first_used_at']
+            _require(type(v) is int and 1 <= v <= len(versions) and used in (None, state['first_used_at']), code)
+            at = positions[definition, v]
+            _require(at not in seen, code)
+            seen.add(at)
+            record = versions[v - 1]
+            archived = record['archived_at'] is not None
+            operation = 'create' if v == 1 else 'archive' if archived else 'update'
+            before = None if v == 1 else dict(versions[v - 2], first_used_at=used, archived=False)
+            _require(edit['agent'] == 'founder' and same(body, dict(section='task_attributes', tiers=['org'],
+                     operation=operation, definition_id=definition, before=before, actor_kind='founder',
+                     after=dict(record, first_used_at=used, archived=archived))), code)
+            bounds.append((edit['id'], at, at, True))
+        # A set on the source, carrier or chain member witnesses the
+        # definition in force, even if that version had no config audit.
+        for task_id in tasks:
+            uses = self.rows('audit_log', "task_id=? AND action='task_attribute_set'", (task_id,),
+                             ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+            for use in uses:
+                body = _strict_object(use['payload'], self.budget)
+                definition = body['definition_id']
+                if definition not in histories:
+                    continue
+                state, versions = histories[definition]
+                v = body['definition_version']
+                _require(type(v) is int and 1 <= v <= len(versions) and state['first_used_at'], code)
+                row = _one(self.rows('task_attribute_value_events', 'task_id=? AND definition_id=? AND revision=?',
+                                     (task_id, definition, body['revision'])), code)
+                self.budget.reserve(1024 + 8 * len(row['new_value_json']))
+                _require(row['definition_version'] == v and row['actor_id'] == body['actor_id'] == use['agent']
+                         and row['actor_kind'] == body['actor_kind'] and row['new_present'] == 1
+                         and same(body['new'], dict(present=True, value=json.loads(row['new_value_json']))), code)
+                bounds.append((use['id'], positions[definition, v],
+                               positions.get((definition, v + 1), len(order) + 1) - 1, False))
+        self.budget.work(len(bounds) * (1 + len(bounds).bit_length()))
+        floor = initial_low = later_low = 0
+        initial_high = later_high = len(order)
+        for audit, low, high, inserted in sorted(bounds):
+            # Config insertion changes the cut. A use merely observes it.
+            _require(floor + int(inserted) <= high, code)
+            floor = max(floor, low)
+            if audit < step:
+                initial_low = floor
+            if audit >= first:
+                initial_high = min(initial_high, high - int(inserted))
+            if audit < trigger:
+                later_low = floor
+            if audit > clear:
+                later_high = min(later_high, high - int(inserted))
+        return initial_low, initial_high, later_low, later_high
+
+    def archived_feedback(self, task: dict, action: Any, members: list, feedback: dict, prefix: str,
+                          step: int, selections: list, announcement: int | None = None) -> None:
+        """Prove one possible ordered validation outcome, not an unrecorded rollback instant."""
+        from runtime.task_attributes import AttributeValidationError, validate_values
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_chain_feedback'
+        trigger = members[-1]
         _require(action is not None and action.kind == 'advance' and trigger[2]
                  and feedback['id'] > trigger[3] and feedback['agent'] == 'orchestrator', code)
         proposed = action.next_leg.attributes
         _require(type(proposed) is dict and proposed, code)
         path = f'{prefix}then[{action.next_step_index - 1}].attributes.'
-        self.budget.reserve(1024 * len(proposed))
-        # Match only the keys named by the winning clear. Another proposed
-        # key can be archived after the transaction, even before this read.
         reason = task['note']
-        _require(type(reason) is str, code)
-        offset = len('Invalid task attributes: {')
-        errors = {}
-        for key in proposed:
-            self.budget.step()
-            _require(re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key), code)
-            field = (', ' if errors else '') + f"{path + key!r}: ['archived_key']"
-            if not reason.startswith(field, offset):
-                continue
-            offset += len(field)
-            owner = _one(self.rows('task_attribute_key_owners', 'key=?', (key,), ('definition_id',)), code)
-            definition = owner['definition_id']
-            state = _one(self.rows('task_attribute_definitions', 'definition_id=?', (definition,),
-                                   ('current_version', 'archived_at')), code)
-            _require(state['archived_at'] and state['current_version'] > 1, code)
-            version = _one(self.rows('task_attribute_definition_versions', 'definition_id=? AND version=?',
-                                     (definition, state['current_version']), ('key', 'archived_at')), code)
-            _require(version['key'] == key and version['archived_at'] == state['archived_at'], code)
-            errors[path + key] = ['archived_key']
         expected = dict(step_number=task['orchestration_step_count'], decision=dict(action='feedback', reason=reason))
-        _require(errors and reason == f'Invalid task attributes: {errors}; no next leg created'
-                 and same(feedback['payload'], expected), code)
+        _require(type(reason) is str and same(feedback['payload'], expected), code)
+        self.budget.reserve(4096 * len(proposed))
+        histories, order = self.proposal_versions(proposed)
+        first_events = selections[0][2]
+        self.budget.work(len(first_events) + len(members))
+        first = announcement or min(e['id'] for e in first_events if e['action'] in (
+            'task_created', 'task_attachment_added', 'session_start', 'task_native_launch_boundary', 'task_attribute_set'))
+        initial_low, initial_high, later_low, later_high = self.validation_bounds(
+            histories, order, step, first, trigger[3], feedback['id'],
+            {self.source, task['id'], *(member[0] for member in members)})
+        # Walk the single merged stream. A successful proposal must
+        # precede the refusal. Every tested cut validates ALL fields in
+        # proposal order, including the ones absent from the error map.
+        current = {}
+        admitted = False
+        for cut, (_, definition, version) in enumerate(order, 1):
+            self.budget.step()
+            current[definition] = histories[definition][1][version - 1]
+            if not (later_low <= cut <= later_high if admitted else initial_low <= cut <= initial_high):
+                continue
+            self.budget.work(4 * len(proposed))
+            self.budget.reserve(2048 * len(proposed))
+            try:
+                validate_values(proposed, current.values())
+            except AttributeValidationError as exc:
+                if admitted:
+                    errors = {path + k: reasons for k, reasons in exc.errors.items()}
+                    if reason == f'Invalid task attributes: {errors}; no next leg created':
+                        return
+            else:
+                admitted = True
+        raise ValueError(code)
 
     def carrier(self, child: dict, leg: Any, step: int, announcement: int, index: int, steps: list) -> tuple:
         from runtime.orchestrator.task_selection import override_fields
@@ -1540,7 +1865,7 @@ class _Dispatch:
         if steps:
             _require(child['status'] == 'failed', code)
             feedback = _one(steps, code)
-            self.archived_feedback(child, action, trigger, feedback, f'children[{index}].')
+            self.archived_feedback(child, action, members, feedback, f'children[{index}].', step, selections, announcement)
             return (tuple(members), later, policy, feedback['id']), feedback['id']
         if action is None:
             _require(child['status'] == 'failed' and last['status'] in ('failed', 'cancelled')
@@ -1618,7 +1943,8 @@ class _Dispatch:
                 c['status'] == 'completed' and c['task_type'] == 'subtask' for c, _, _ in selections)
             return verified(members, fanout=True), (), repairable
 
-        _require(decision.action == 'delegate' and decision.then and not self.join['ordinary_task_ids']
+        _require(decision.action == 'delegate' and (decision.then or decision.expect_verdict is not None)
+                 and not self.join['ordinary_task_ids']
                  and task['active_fanout'] is None and len(changes) <= len(decision.then), code)
         if feedback is None:
             prefix = f'Delegated to {decision.agent} (child='
@@ -1632,7 +1958,7 @@ class _Dispatch:
         if feedback is not None:
             _require(current == [m[0] for m in members], code)
             trigger = members[-1]
-            self.archived_feedback(task, action, trigger, feedback, '')
+            self.archived_feedback(task, action, members, feedback, '', step, selections)
             row = _one(self.rows('task_results', 'task_id=? AND id>?', (self.source, result_id),
                                  selected_index='idx_cleanup_results_task_agent_id'), code)
             _require(result_id < trigger[2] < row['id'] and row['agent'] == self.agent and row['session_id'] == ''
@@ -1641,8 +1967,10 @@ class _Dispatch:
                      and all(row[k] is None for k in ('decision_json', 'verdict', 'waiting_on_job_ids', 'local_ci',
                          'learnings', 'duration_seconds', 'token_count', 'output_dir')), code)
             policy = policy, feedback['id'], row['id'], task['note']
-        elif selections[-1][0]['status'] == 'cancelled':
+        elif not decision.then or selections[-1][0]['status'] == 'cancelled':
             _require(self.current_chain(step) == [m[0] for m in members], code)
+        if self.history:
+            policy = policy, tuple(self.history)
         # A mismatch, terminal failure or rolled-back advance has only
         # its native handoff, never paid repair.
         return verified(members, fanout=False), policy, bool(action and action.reason == 'chain_complete')
@@ -1657,7 +1985,8 @@ class _Dispatch:
         code = 'ordinary_join_order'
         chain = ChainState(0, decision.expect_verdict, decision.then, step)
         reviewers = _reviewer_agents_for(self.db._workflow_continuation.org.orchestrator)
-        policy = reviewers, self.db.get_reviewer_agents_pair()
+        # Historical chain proof can also be part of a tagged delivery's queue key.
+        policy = reviewers, tuple(sorted(self.db.get_reviewer_agents_pair().items()))
         leg = decision if parent is None else ChainLeg(agent=decision.agent, prompt=decision.prompt)
         brief, lower = decision.prompt or '', step
         members, selections = [], []
@@ -1678,6 +2007,9 @@ class _Dispatch:
             action = compute_advance_action(chain=chain, report=report, completed_agent=leg.agent,
                                             reviewer_agents=reviewers)
             if index == len(changes):
+                if parent is None and not decision.then:
+                    _require(selection[0]['note'] == report.output_summary
+                             and selection[0]['final_output_dir'] == report.output_dir, code)
                 if parent is not None and action.kind == 'advance':
                     # A refused carrier advance leaves the trigger completed.
                     # Its terminal write must agree with the exact report.
@@ -1887,7 +2219,7 @@ class _Dispatch:
         root, path = self.ancestry()
         self.absent('workflow_seq_consumption_receipts WHERE result_id=?', result['id'])
         self.absent('manager_supersessions WHERE predecessor_task_id=?', self.source)
-        events = self.audits(self.source)
+        events = self.source_events = self.audits(self.source)
         self.legacy_binding(self.source, self.agent, task['current_session_id'], self.modern)
         report, completion, start = self.report(task, result, events, manager=True,
                                                 settled=settled or self.join is not None)

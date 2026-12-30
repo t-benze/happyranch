@@ -150,27 +150,31 @@ at the first counterexample.
 | OrdinaryReturn negative-debit | 12 | 453 | 412 | 5 | A displaced owner fails the task, violating OnlyOwner |
 | OrdinaryReturn negative-spent | 12 | 14,503 | 10,879 | 23 | A spent take returns to pricing, violating BoundedDebit |
 
-## Terminal writers and incomplete membership
+## Terminal writers, prior membership and validation order
 
 TLC 2.19 (5a47802) used the pinned jar, OpenJDK 21.0.13.1, one worker,
 fingerprint 0, seed 1, a 512 MiB heap and fresh metadirs. The six
 positive checks exhausted their queues. Eight negative checks found the
 expected invariant violations and one found a liveness counterexample.
+The join model tracks the validation outcome whether a definition
+changes before or after rollback. The persisted feedback alone
+cannot date validation. The refusal model checks ownership when a
+sole member is replaced or a retired child still has active work.
 
 | Module and configuration | Exit | Generated | Distinct | Depth | Observation |
 | --- | ---: | ---: | ---: | ---: | --- |
-| WorkflowContinuation join | 0 | 38,124 | 15,392 | 19 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold with cancellation, feedback and failed admission |
-| WorkflowContinuation negative-join | 12 | 18,815 | 7,664 | 5 | A displaced paid chain publishes, violating JoinOwner |
+| WorkflowContinuation join | 0 | 107,156 | 44,148 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold with cancellation, feedback and failed admission |
+| WorkflowContinuation negative-join | 12 | 45,291 | 18,660 | 5 | A displaced paid chain publishes, violating JoinOwner |
 | WorkflowContinuation current | 0 | 26,864,931 | 2,737,192 | 38 | Source invariants hold |
 | WorkflowContinuation negative-sum | 12 | 6 | 3 | 2 | NoCountRefusal fails |
 | WorkflowContinuation negative-return | 12 | 1,964 | 616 | 6 | SourceFinalOnly fails |
-| OrdinaryReturn refusal | 0 | 24,354 | 17,382 | 31 | Ownership, debit, publication and progress checks hold including the single-delivery cases |
-| OrdinaryReturn negative-debit | 12 | 1,274 | 1,186 | 5 | A displaced owner fails the task, violating OnlyOwner |
-| OrdinaryReturn negative-spent | 12 | 16,537 | 12,337 | 23 | A fourth price after three debits violates BoundedDebit |
-| OrdinaryReturn periodic | 0 | 176,913 | 36,810 | 27 | Periodic delivery progresses |
+| OrdinaryReturn refusal | 0 | 39,879 | 28,605 | 31 | Ownership, debit, publication and progress checks hold including the single-delivery cases |
+| OrdinaryReturn negative-debit | 12 | 1,958 | 1,834 | 5 | A displaced owner fails the task, violating OnlyOwner |
+| OrdinaryReturn negative-spent | 12 | 26,854 | 20,149 | 23 | A fourth price after three debits violates BoundedDebit |
+| OrdinaryReturn periodic | 0 | 188,277 | 38,976 | 27 | Periodic delivery progresses |
 | OrdinaryReturn boot | 0 | 90 | 63 | 13 | One boot progresses |
 | OrdinaryReturn negative-wake | 13 | 24 | 21 | 6¹ | Lost publication ends in stuttering |
-| OrdinaryReturn negative-fence | 12 | 3,901 | 1,367 | 7 | NoStaleClaim fails |
+| OrdinaryReturn negative-fence | 12 | 4,189 | 1,459 | 7 | NoStaleClaim fails |
 | OrdinaryReturn lookup | 0 | 110 | 18 | 5 | Coverage, NoFalseClaim and LookupProgress hold |
 | OrdinaryReturn negative-promotion | 12 | 35 | 11 | 4 | Coverage fails |
 | OrdinaryReturn negative-lookup | 12 | 70 | 17 | 5 | NoFalseClaim fails |

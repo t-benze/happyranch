@@ -4700,6 +4700,9 @@ bounded payloads before preparation, at debit and at conditional failure.
 An original terminal handoff can survive overlapping producer retirement.
 Child manager failure, cancellation of the current pending leg, failed
 next-leg admission and late attribute feedback retain that handoff once.
+An expectation without further legs still binds a one-member chain.
+A prior stop or joined pipeline stays in prompt history after its
+membership has been proved. A retired child's debit stays with that child.
 Only a successful worker join with a matching capacity debit, readback
 and release is eligible for paid rediscovery.
 Pause fences each writer without resetting the count. A third debit that

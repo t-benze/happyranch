@@ -73,13 +73,28 @@ ATTRIBUTE_CASES = ('attribute-edit', 'empty-edit')
 ALLOCATIONS = ('initial', 'links', 'combined')
 BLOCKED_MEMBERS = ('blocked-member', 'retry-blocked')
 NO_POST = ('manager-first-rc', 'manager-next-rc')
-MANAGER_FAILURES = ('manager-escalate', 'manager-supersede', *NO_POST)
-DIRECT_STOPS = ('direct-stop', 'direct-stop-later')
-DIRECT_ARCHIVE = ('direct-archive', 'direct-archive-later', 'direct-archive-history')
-CARRIER_STOPS = ('carrier-stop', 'carrier-stop-later')
-CARRIER_ARCHIVE = ('carrier-archive', 'carrier-archive-later')
+LEGACY_FAILURES = ('legacy-escalate', 'legacy-supersede', 'legacy-explicit', 'legacy-joint')
+MANAGER_FAILURES = ('manager-escalate', 'manager-supersede', *NO_POST, *LEGACY_FAILURES)
+SOLE_RESULTS = {'sole-match': 'APPROVE', 'sole-mismatch': 'REQUEST_CHANGES', 'sole-missing': None}
+SOLE_STOPS = ('sole-stop', 'sole-empty', 'sole-refused', 'sole-prior-stop', 'sole-prior-carrier')
+SOLE = (*SOLE_STOPS, *SOLE_RESULTS)
+HISTORY = ('direct-archive-history', 'prior-stop', 'prior-refused', 'prior-carrier-later',
+           'prior-retry', 'retry-stop', 'sole-prior-stop', 'sole-prior-carrier', 'plain-prior-stop')
+RETIRED = ('direct-refused', 'direct-refused-later', 'carrier-refused', 'carrier-refused-later',
+           'sole-refused', 'direct-twice', 'direct-third')
+DRIFT = ('limit', 'mixed', 'renamed', 'boolean', 'numeric', 'before-validation', 'after-validation',
+         'before-archive', 'restored-first', 'after-clear', 'restore-before-clear', 'restore-after-clear',
+         'frozen-use', 'before-proposal', 'after-capture')
+DIRECT_STOPS = ('direct-stop', 'direct-stop-later', 'retry-stop', *SOLE_STOPS,
+                *(v for v in RETIRED if v.startswith('direct-')))
+DIRECT_ARCHIVE = ('direct-archive', 'direct-archive-later', 'direct-archive-history', 'prior-stop',
+                  'prior-refused', 'prior-carrier-later', 'prior-retry',
+                  *(f'direct-{v}{suffix}' for v in DRIFT for suffix in ('', '-later')))
+CARRIER_STOPS = ('carrier-stop', 'carrier-stop-later', *(v for v in RETIRED if v.startswith('carrier-')))
+CARRIER_ARCHIVE = ('carrier-archive', 'carrier-archive-later',
+                   *(f'carrier-{v}{suffix}' for v in DRIFT for suffix in ('', '-later')))
 ADMISSION_FAILURES = ('carrier-validation', 'carrier-rollback')
-DIRECT_TERMINALS = (*DIRECT_STOPS, *DIRECT_ARCHIVE)
+DIRECT_TERMINALS = (*DIRECT_STOPS, *DIRECT_ARCHIVE, *SOLE_RESULTS)
 CARRIER_FAILURES = (*CARRIER_STOPS, *CARRIER_ARCHIVE, *ADMISSION_FAILURES)
 TERMINAL_CASES = (*DIRECT_TERMINALS, *CARRIER_FAILURES, *MANAGER_FAILURES)
 CARRIER_RANGES = ('expect-only', 'pipeline-sparse')
@@ -171,11 +186,16 @@ with guardian_test_scope():
             for variant in CLOSING_PAIR:
                 case = 'recovered-first' if 'reverse' in variant else 'recovered-last'
                 groups.append(tuple(f'{name}:none:done:{case}:{variant}' for name in ('intact', 'reopen')))
+            groups.append(tuple(f'{name}:none:done:plain:plain-prior-stop' for name in ('intact', 'reopen')))
+            groups.append(('intact:join-readback:done:direct-terminal:direct-refused',))
             for variant in TERMINAL_CASES:
-                orders = (RECOVERED_FANOUT if variant in MANAGER_FAILURES else
+                orders = (('joint',) if variant == 'legacy-joint' else RECOVERED_FANOUT if variant in MANAGER_FAILURES else
                           ('direct-terminal',) if variant in DIRECT_TERMINALS else ('recovered-first',))
                 for order in orders:
-                    for loss in ('none', 'join-original', 'join-prepared', 'join-unknown'):
+                    losses = ('none', 'join-original', 'join-prepared', 'join-unknown')
+                    if variant == 'sole-match':
+                        losses = ('none', 'join-sweep', 'join-resume', 'join-prepared', 'join-unknown')
+                    for loss in losses:
                         groups.append(tuple(f'{name}:{loss}:done:{order}:{variant}' for name in ('intact', 'reopen')))
             for variant in ('manager-child', *PIPELINES, *STOPPED_MEMBERS):
                 groups.append(tuple(f'{name}:none:done:recovered-first:{variant}' for name in ('intact', 'reopen')))
@@ -485,8 +505,23 @@ async def _configure(shell: dict, f: Any) -> None:
         marker.write_text('Private initialized workspace.\n')
     if f.scenario in ('spent', 'attribute-edit') or f.variant in ALLOCATIONS:
         f.db.create_task_attribute_definition(type='string', key='label', name='Label')
-    if f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE):
-        f.definition = f.db.create_task_attribute_definition(type='string', key='label', name='Label')
+    if f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint'):
+        f.drift = f.variant.split('-', 1)[1].removesuffix('-later')
+        if f.variant in ('prior-carrier-later', 'legacy-joint'):
+            f.drift = 'mixed'
+        f.definition = f.db.create_task_attribute_definition(
+            type='numeric' if f.drift == 'numeric' else 'string', key='label', name='Label',
+            constraints={'max_length': 3} if f.drift == 'before-proposal' else {})
+        if f.drift == 'before-proposal':
+            f.definition = f.db.update_task_attribute_definition(f.definition['definition_id'], expected_version=1,
+                                                                 constraints={'max_length': 4})
+        f.proposal = {'label': 'private'}
+        if f.drift in DRIFT:
+            f.proposal = {'label': 1.5 if f.drift == 'numeric' else 'four'}
+            if f.drift not in ('limit', 'renamed', 'boolean', 'numeric'):
+                f.retired_key = f.db.create_task_attribute_definition(type='string', key='retired', name='Retired')
+                f.neighbour = f.db.create_task_attribute_definition(type='boolean', key='valid', name='Valid')
+                f.proposal = {'retired': 'first', 'valid': False, **f.proposal}
     if f.variant in (*ALLOCATIONS, *PIPELINES, *CARRIER_FAILURES):
         f.db.create_task_attribute_definition(type='string', key='extra', name='Extra')
         f.refs = []
@@ -503,7 +538,7 @@ async def _configure(shell: dict, f: Any) -> None:
     if f.scenario in ATTRIBUTE_CASES:
         for key in ('extra', 'another'):
             f.db.create_task_attribute_definition(type='string', key=key, name=key.title())
-    if f.scenario != 'legacy':
+    if f.scenario != 'legacy' and f.variant not in LEGACY_FAILURES:
         selector = f.db.ensure_authority_selector('engineering')
         f.db.create_and_activate_authority_policy_v2(dict(team='engineering', policy_id='return-policy',
             title='Private return', create_request_id='return-create', activation_request_id='return-activate',
@@ -558,7 +593,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
     elif task_id == getattr(f, 'inner', None):
         assert task.parent_task_id == f.sibling and task.task_type == 'subtask'
         action = 'inner'
-        if f.variant in (*PIPELINES, *CARRIER_FAILURES):
+        if (f.variant in (*PIPELINES, *CARRIER_FAILURES, 'prior-carrier-later', 'sole-prior-carrier')
+                or task_id == getattr(f, 'joint_trigger', None)):
             assert agent == 's3_alt'
             body['verdict'] = 'APPROVE'
     elif task_id == getattr(f, 'tail_inner', None):
@@ -576,7 +612,10 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             body['verdict'] = 'REQUEST_CHANGES' if f.variant == 'pipeline-mismatch' else 'APPROVE'
     elif f.variant in ('manager-child', 'superseded', *MANAGER_FAILURES) and task_id == getattr(f, 'sibling', None):
         assert agent == MANAGER and task.task_type == 'task' and task.parent_task_id == f.parent
-        body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
+        if f.variant in LEGACY_FAILURES:
+            assert binding == dict(session_id=sid, mode='legacy_static')
+        else:
+            body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
         if task.orchestration_step_count == 1:
             action = 'inner-delegate'
             if f.variant in MANAGER_FAILURES:
@@ -591,7 +630,11 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                 # Only a root callback composes the reason from the five fields.
                 body.update(confidence=71, decision=dict(action='escalate', escalation=ESCALATION,
                                                          reason=QUESTION), output_summary=ANSWER)
-            elif f.variant == 'manager-supersede':
+            elif f.variant in ('legacy-escalate', 'legacy-explicit', 'legacy-joint'):
+                reason = ('Task owner legacy output_summary parsed as non-object JSON; expected a decision object. Got: list'
+                          if f.variant == 'legacy-explicit' else 'Need direction')
+                body.update(confidence=71, decision=dict(action='escalate', reason=reason))
+            elif f.variant in ('manager-supersede', 'legacy-supersede'):
                 body.update(confidence=72, decision=dict(action='supersede', successor_brief='No successor',
                     rationale='Repeat failed work', attestation=dict(recovery_reason='Failed work',
                         policy_product_intent_unchanged=True, no_budget_or_external_commitment=True,
@@ -600,6 +643,10 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             else:
                 body['decision'] = dict(action='done', summary='Manager finished')
                 body.update(confidence=74, output_dir='output/child')
+            if f.variant in LEGACY_FAILURES:
+                f.legacy = body.pop('decision')
+                body['output_summary'] = json.dumps(f.legacy)
+                assert 'manager_self_evaluation' not in body
     elif task_id == getattr(f, 'sibling', None):
         action = 'sibling'
         assert agent == (WORKER if f.variant == 'retry-blocked' else 's3_alt')
@@ -608,11 +655,13 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             body.update(status='blocked', confidence=0, output_summary='Private peer blocker')
     elif task_id == f.parent:
         assert task.team == 'engineering' and agent == MANAGER and task.block_kind is None
-        if f.scenario == 'legacy':
+        if f.scenario == 'legacy' or f.variant in LEGACY_FAILURES:
             assert binding == dict(session_id=sid, mode='legacy_static')
         else:
             body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
         f.source = task
+        if task.orchestration_step_count == 4 and f.variant in ('prior-carrier-later', 'sole-prior-carrier'):
+            _terminal_context(f, prompt, prior=True)
         if hasattr(f, 'commits') and task.orchestration_step_count == getattr(f, 'step', -2) + 1:
             _live_claim(f, sid, binding)
             if f.scenario in RECOVERED_FANOUT:
@@ -623,7 +672,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                 _outer_waiting(f)
             if f.scenario in ('refused-child', RIVAL, HISTORICAL, *PAUSED_REFUSALS):
                 assert 'launch_refused: bounded_admission' in prompt
-            if f.scenario in FAILED_CHILDREN:
+            if f.scenario in FAILED_CHILDREN or f.variant == 'plain-prior-stop':
                 _prior_steps(f, prompt)
             if f.phase == 'collision' and f.scenario == 'live':
                 f.at_input.set()
@@ -676,12 +725,31 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                             if f.variant == 'pipeline-sparse':
                                 members[-1]['then'].append(dict(agent='s3_alt', prompt='Check last edge',
                                                               expect_verdict='APPROVE'))
-            if f.variant in (*DIRECT_TERMINALS, *CARRIER_FAILURES):
+            if f.variant == 'legacy-joint':
+                body['decision'] = dict(action='fanout', width_cap_ack=2, join_summary='Compare both reports',
+                    children=[dict(agent='s3_alt', prompt='Earlier carrier', expect_verdict='APPROVE',
+                                   then=[dict(agent='s3_review', prompt='Must not run',
+                                              expect_verdict='APPROVE', attributes=f.proposal)]),
+                              dict(agent=MANAGER, prompt='Own the inner work')])
+            elif f.variant in HISTORY and task.orchestration_step_count == 3 and f.variant != 'direct-archive-history':
+                if f.variant in ('prior-carrier-later', 'sole-prior-carrier'):
+                    body['decision'] = dict(action='fanout', width_cap_ack=2, join_summary='Compare both reports',
+                        children=[dict(agent=WORKER, prompt='Earlier peer'),
+                                  dict(agent='s3_alt', prompt='Earlier carrier', expect_verdict='APPROVE',
+                                       then=[dict(agent='s3_review', prompt='Finish', expect_verdict='APPROVE')])])
+                elif f.variant not in ('prior-retry', 'retry-stop'):
+                    body['decision'].update(expect_verdict='APPROVE',
+                                            then=[dict(agent='s3_review', prompt='Must not run')])
+            elif f.variant in SOLE:
+                body['decision']['expect_verdict'] = '' if f.variant == 'sole-empty' else 'APPROVE'
+                if f.variant in ('sole-empty', 'sole-mismatch', 'sole-refused'):
+                    body['decision']['then'] = []
+            elif f.variant in (*DIRECT_TERMINALS, *CARRIER_FAILURES):
                 target = members[-1] if f.variant in CARRIER_FAILURES else body['decision']
                 target['expect_verdict'] = 'APPROVE'
                 future = dict(agent='s3_review', prompt='Must not run', expect_verdict='APPROVE')
                 if f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE):
-                    future['attributes'] = {'label': 'private'}
+                    future['attributes'] = f.proposal
                 if f.variant in ADMISSION_FAILURES:
                     future['attachments'] = [f.future]
                 target['then'] = [future]
@@ -732,6 +800,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                 body['decision']['revisit_of_task_id'] = f.parent
             if action == 'retry':
                 body['decision']['revisit_of_task_id'] = f.failed_child
+            if task.orchestration_step_count == 4 and f.variant in ('prior-retry', 'retry-stop'):
+                body['decision']['revisit_of_task_id'] = f.older
         else:
             assert action == f.ending and task.orchestration_step_count == f.step + 1
             if f.phase != 'ordinary':
@@ -771,6 +841,11 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         action = 'child'
         if f.variant in DIRECT_TERMINALS:
             body['verdict'] = 'REQUEST_CHANGES' if f.variant == 'direct-archive-history' and not hasattr(f, 'older') else 'APPROVE'
+        if f.variant in SOLE_RESULTS:
+            if SOLE_RESULTS[f.variant] is None:
+                del body['verdict']
+            else:
+                body['verdict'] = SOLE_RESULTS[f.variant]
         if f.scenario in ('large', 'combined') or f.scenario.startswith('dense-'):
             body['output_summary'] = 'w' * 65536
         if task_id == getattr(f, 'failed_child', None):
@@ -2108,16 +2183,18 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
     assert f.claims.count((f.parent, 'in_progress', 'delegated', f.step + 1)) == 1
     if f.variant in TERMINAL_CASES:
         taken, inputs, puts = f.original
-        assert (*taken, f.parent) == tuple(f.takes) == puts == tuple(f.puts)
+        paid = {'join-sweep': 1, 'join-resume': 2}.get(f.loss, 0)
+        assert (*taken, *([f.parent] * (paid + 1))) == tuple(f.takes) == tuple(f.puts) == (*puts, *([f.parent] * paid))
         assert tuple(f.inputs) == (*inputs, (f.parent, MANAGER, sid))
-        assert owner.join_owner and not owner.join_owner[2]
+        assert owner.join_owner and len(owner.join_owner[2]) == paid
         proof = owner.join_owner[1]
         assert proof[9:11] == (f.step, f.previous)
         ids = [f.children[0], *([f.trigger] if f.variant.endswith('-later') else [])] if (
             f.variant in DIRECT_TERMINALS) else f.members
         assert [m[0] for m in proof[14]] == ids
-    if f.scenario in (*RECOVERED_JOINS, *HELD_EVENTS, 'direct-terminal'):
-        assert 'ordinary_return' not in owner.metadata and not f.deliveries
+    if f.scenario in (*RECOVERED_JOINS, *HELD_EVENTS, 'direct-terminal', 'joint'):
+        assert 'ordinary_return' not in owner.metadata
+        assert len(f.deliveries) == int(f.variant in ('prior-retry', 'retry-stop'))
     elif f.phase == 'mail' and f.step == 6:
         assert 'ordinary_return' not in owner.metadata and f.delivered == [f.first_notice, f.second_notice]
     elif f.phase != 'ordinary' and (f.phase == 'volume' or f.deliveries or f.phase in ('periodic', 'boot')):
@@ -2141,7 +2218,8 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
             assert f.lineage_checks == ['selection', 'writer'] * (f.step - 3)
             assert (item.identity[8] == f.spawn[0]) == (f.step == 4)
             assert (item.identity[11][0] == f.spawn[1]) == (f.step == 4)
-        if f.scenario == HISTORICAL or f.scenario in TERMINAL_RETURNS and f.phase == 'periodic':
+        if (f.scenario == HISTORICAL or f.variant == 'plain-prior-stop'
+                or f.scenario in TERMINAL_RETURNS and f.phase == 'periodic'):
             assert f.lineage_checks == ['selection', 'writer']
         if f.scenario == 'lineage-child':
             assert item.identity[11][-1] == f.lineage
@@ -2174,7 +2252,7 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
         task, = reader.execute('SELECT assigned_agent,team,status,block_kind,current_session_id,'
             'orchestration_step_count FROM tasks WHERE id=?', (f.parent,))
         assert task == (MANAGER, 'engineering', 'in_progress', None, sid, f.step + 1)
-        if f.scenario in RECOVERED_FANOUT:
+        if f.scenario in (*RECOVERED_FANOUT, 'joint'):
             assert json.loads(owner.task.active_fanout)['children_ids'] == f.members
             assert reader.execute('SELECT active_fanout FROM tasks WHERE id=?', (f.parent,)).fetchone() == (None,)
             join, = reader.execute("SELECT payload FROM audit_log WHERE action='fanout_join' AND task_id=?",
@@ -2184,15 +2262,19 @@ def _live_claim(f: Any, sid: str, binding: dict) -> None:
         if f.variant in DIRECT_TERMINALS:
             assert reader.execute('SELECT active_chain,active_fanout,note FROM tasks WHERE id=?',
                                   (f.parent,)).fetchone() == (None, None, None)
-            assert not reader.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='fanout_join'",
-                                      (f.parent,)).fetchone()
-        if f.scenario == 'legacy':
+            joins = reader.execute("SELECT id FROM audit_log WHERE task_id=? AND action='fanout_join'",
+                                   (f.parent,)).fetchall()
+            assert joins == ([(f.old_join,)] if hasattr(f, 'old_join') else [])
+        if f.scenario == 'legacy' or f.variant in LEGACY_FAILURES:
             assert not reader.execute('SELECT 1 FROM authority_policy_v2_session_bindings').fetchone()
             assert binding == dict(session_id=sid, mode='legacy_static')
             summary, carrier = reader.execute('SELECT output_summary,decision_json FROM task_results '
                 'WHERE session_id=?', (f.previous,)).fetchone()
-            assert carrier is None and json.loads(summary) == dict(action='delegate', agent=WORKER, prompt='ordinary work')
-            print('LEGACY summary delegate, no v2 binding', f.previous, flush=True)
+            if f.variant in LEGACY_FAILURES:
+                assert json.loads(carrier)['action'] == 'fanout'
+            else:
+                assert carrier is None and json.loads(summary) == dict(action='delegate', agent=WORKER, prompt='ordinary work')
+            print('LEGACY decision, no v2 binding', f.previous, flush=True)
         else:
             row, = reader.execute('SELECT binding_id,team,selector_id FROM authority_policy_v2_session_bindings '
                 'WHERE root_task_id=? AND manager_agent=? AND manager_session_id=?', (f.parent, MANAGER, sid))
@@ -2652,7 +2734,7 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
     f.sized = []
     if f.phase == 'intact' and f.variant in ALLOCATIONS:
         _observe_allocation(stack, f)
-    if f.phase == 'intact' and f.variant in ('inherit', 'retry-blocked'):
+    if f.phase == 'intact' and f.variant in ('inherit', 'retry-blocked', 'prior-retry', 'retry-stop'):
         _observe_retry_population(stack, f)
         if f.loss == 'join-capacity':
             _challenge_join(stack, f)
@@ -2665,7 +2747,8 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         _observe_stage_queries(stack, f)
     if f.phase == 'volume':
         _observe_volume(stack, f)
-    if f.phase == 'mail' or f.scenario in UNTAGGED_REFUSALS or f.loss in ('join-prepared', 'join-sweep'):
+    if (f.phase == 'mail' or f.scenario in UNTAGGED_REFUSALS or f.loss in ('join-prepared', 'join-sweep')
+            or f.variant in SOLE):
         _observe_mail_reads(stack, f)
     if f.scenario in RECOVERED_THEN and f.phase in ('intact', 'boot'):
         advance_chain = f.db.try_advance_chain
@@ -2799,7 +2882,7 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         stack.enter_context(patch.object(workflow_continuation, '_source_roster', observed))
         stack.enter_context(patch.object(workflow_continuation.WorkflowContinuation, 'ordinary_delivery', locked))
         stack.enter_context(patch.object(f.queue, 'enqueue_if_absent', put))
-    if f.scenario in ('lineage-child', 'spent', 'later', HISTORICAL) or (
+    if f.scenario in ('lineage-child', 'spent', 'later', HISTORICAL) or f.variant == 'plain-prior-stop' or (
             f.phase == 'periodic' and f.scenario in TERMINAL_RETURNS):
         from runtime.orchestrator.task_pause import DeferredRootPause
         business = TaskInvocation._business_uncommitted
@@ -3037,6 +3120,18 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
             f.inner, = outcome.child_ids
             return outcome
         f.children.extend(outcome.child_ids)
+        if f.variant in ('prior-retry', 'retry-stop') and kwargs['expected_claim'].step == 4:
+            key, = outcome.child_ids
+            claim = kwargs['expected_claim']
+            retry = f.db.get_task(key)
+            assert retry.revisit_of_task_id == f.older and retry.assigned_agent == WORKER
+            revisions = claim.revision, kwargs['revision_delta'], f.db.get_task(f.parent).revision_count
+            assert revisions == (0, 0, 0)
+            with closing(_reader(f)) as peer:
+                first, = peer.execute("SELECT id FROM tasks WHERE parent_task_id=? AND status IN ('completed','failed') "
+                                      "ORDER BY created_at,id LIMIT 1", (f.parent,)).fetchone()
+                assert first != f.older
+            print('RETRY after structural carrier', f.mode, first, f.older, key, revisions, flush=True)
         if f.scenario in FAILED_CHILDREN or f.scenario in ('lineage-child', 'spent', 'later'):
             key, = outcome.child_ids
             claim = kwargs['expected_claim']
@@ -3226,6 +3321,8 @@ async def _advance(f: Any, action: str, *, drop: bool = False) -> None:
     if f.variant in PAIRED_BOOT and f.phase == 'boot':
         assert action == 'done' and f.pair[len(f.takes)][0] == f.parent
         assert list(queue._queue._queue) == [('scratch', key, None) for key in f.targets[len(f.takes):]]
+    elif f.variant == 'legacy-joint' and action == 'inner' and f.inner == f.joint_trigger:
+        assert list(queue._queue._queue) == [('scratch', f.inner, None), ('scratch', f.members[1], None)]
     else:
         assert queue._queue.qsize() == 1, (action, f.puts, f.takes)
     before = len(f.entries)
@@ -3238,11 +3335,11 @@ async def _advance(f: Any, action: str, *, drop: bool = False) -> None:
         taken, _, puts = f.original
         assert task_id == f.parent and (*taken, task_id) == tuple(f.takes) == puts == tuple(f.puts)
         _no_entry(f, *f.before_original)
-        assert not f.queue._pending_counts and not f.deliveries
+        assert not f.queue._pending_counts and len(f.deliveries) == int(f.variant in ('prior-retry', 'retry-stop'))
         with closing(_reader(f)) as peer:
-            assert not peer.execute("SELECT id FROM audit_log WHERE task_id=? AND (action='fanout_join' OR "
+            assert peer.execute("SELECT id FROM audit_log WHERE task_id=? AND (action='fanout_join' OR "
                 "(action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused'))",
-                (task_id,)).fetchall()
+                (task_id,)).fetchall() == ([(f.old_join,)] if hasattr(f, 'old_join') else [])
         print('ORIGINAL take retired without claim or debit', f.mode, task_id, f.step, flush=True)
     if f.errors:
         raise f.errors[0]
@@ -3432,15 +3529,15 @@ def _prior_steps(f: Any, prompt: str) -> None:
     print('PRIOR complete', f.mode, len(children), flush=True)
 
 
-def _terminal_context(f: Any, prompt: str) -> None:
+def _terminal_context(f: Any, prompt: str, *, prior: bool = False) -> None:
     _prior_steps(f, prompt)
     with closing(_reader(f)) as peer:
         peer.execute('BEGIN')
         assert not peer.execute("SELECT id FROM tasks WHERE parent_task_id=? AND brief='Must not run'",
                                 (f.parent,)).fetchall()
-        if f.variant in DIRECT_TERMINALS:
+        if f.variant in DIRECT_TERMINALS and not prior:
             assert 'FAN-OUT JOIN CONTEXT' not in prompt and 'Chain aborted at' not in prompt
-            if f.variant == 'direct-stop-later':
+            if f.variant in DIRECT_STOPS and f.variant.endswith('-later'):
                 assert prompt.count(f'Chain: 2 legs ({f.children[0]} → {f.trigger})') == 1
             else:
                 assert '[orchestrator] chain summary' not in prompt
@@ -3469,9 +3566,13 @@ def _terminal_context(f: Any, prompt: str) -> None:
                 'WHERE t.id=?', (key,)).fetchone()
             failure = key == f.sibling and f.variant in (*BLOCKED_MEMBERS, *MANAGER_FAILURES, *CARRIER_FAILURES,
                                                         'pipeline-failed', 'pipeline-mismatch')
+            if f.variant == 'legacy-joint' and key == f.members[0]:
+                assert note == f.reason and confidence == 80 and not verdict
+                failure = True
             if key == f.sibling and f.variant in MANAGER_FAILURES:
                 assert confidence == {'manager-first-rc': 80, 'manager-next-rc': 63, 'manager-escalate': 71,
-                                      'manager-supersede': 72}[f.variant] and not verdict
+                                      'manager-supersede': 72, 'legacy-supersede': 72,
+                                      'legacy-escalate': 71, 'legacy-explicit': 71, 'legacy-joint': 71}[f.variant] and not verdict
             if f.variant in STOPPED_MEMBERS and key == f.sibling:
                 assert status == f.variant and not failure and not verdict
                 assert '       Failure: ' not in header
@@ -3843,17 +3944,289 @@ def _feedback_commit(f: Any, parent: str, direct: bool, step: int, prior: tuple[
         print('FEEDBACK committed', f.mode, parent, step, f.feedback, f.reason, flush=True)
 
 
+async def _edit_limit(f: Any, *, restore: bool = False) -> None:
+    key = f.definition['definition_id']
+    version, limit = (2, 4) if restore else (1, 3)
+    response = await f.client.patch(API.removesuffix('/tasks') + '/task-attributes/definitions/' + key,
+                                    headers=f.auth, json=dict(expected_version=version, constraints=dict(max_length=limit)))
+    assert response.status_code == 200, response.status_code
+    with closing(_reader(f)) as peer:
+        event, = peer.execute("SELECT id,agent,payload FROM audit_log WHERE task_id='config:task_attributes' "
+                              "AND action='org_config_write' AND json_extract(payload,'$.definition_id')=? "
+                              "AND json_extract(payload,'$.before.version')=?", (key, version))
+        payload = json.loads(event[2])
+        assert event[1] == payload['actor_kind'] == 'founder' and payload['operation'] == 'update'
+        assert payload['before']['version'] == version and payload['after']['version'] == version + 1
+        assert payload['after']['constraints'] == {'max_length': limit}
+        if restore:
+            assert f.edit_id < f.feedback < event[0]
+            f.restored_label = f.db.get_task_attribute_definition(key)
+            assert f.restored_label['version'] == 3 and f.restored_label['constraints'] == {'max_length': 4}
+        else:
+            f.edit_id = event[0]
+
+
+async def _change_proposal(f: Any, prefix: str) -> dict:
+    """The original decision validated these future values without using the definitions."""
+    label = f.definition['definition_id']
+    assert f.db.get_task_attribute_definition(label)['first_used_at'] is None
+    errors = {}
+    if f.drift not in DRIFT:
+        frozen = f.db.archive_task_attribute_definition(label, expected_version=1)
+        assert frozen['archived_at'] and frozen['version'] == 2
+        return {prefix + 'label': ['archived_key']}
+
+    if f.drift in ('before-archive', 'restored-first'):
+        f.db.update_task_attribute_definition(label, expected_version=1, constraints={'max_length': 3})
+        if f.drift == 'restored-first':
+            f.db.update_task_attribute_definition(label, expected_version=2, constraints={'max_length': 4})
+    if 'retired' in f.proposal:
+        key = f.retired_key['definition_id']
+        assert f.db.get_task_attribute_definition(key)['first_used_at'] is None
+        if f.drift in ('before-archive', 'restored-first'):
+            f.db.archive_task_attribute_definition(key, expected_version=1)
+        else:
+            response = await f.client.post(API.removesuffix('/tasks') + '/task-attributes/definitions/' + key +
+                                           '/archive', headers=f.auth, json=dict(expected_version=1))
+            assert response.status_code == 200, response.status_code
+        errors[prefix + 'retired'] = ['archived_key']
+
+    if f.drift in ('renamed', 'boolean', 'numeric'):
+        fields, reasons = {
+            'renamed': (dict(key='renamed'), ['unknown_key']),
+            'boolean': (dict(type='boolean'), ['expected_boolean']),
+            'numeric': (dict(constraints=dict(integer_only=True, min=2)), ['expected_integer', 'below_min']),
+        }[f.drift]
+        f.db.update_task_attribute_definition(label, expected_version=1, **fields)
+        errors[prefix + 'label'] = reasons
+    else:
+        if f.drift in ('limit', 'mixed', 'restore-before-clear', 'restore-after-clear'):
+            await _edit_limit(f)
+        if f.drift == 'frozen-use':
+            from runtime.infrastructure.db.task_attributes import AttributeStoreError
+            f.db.update_task_attribute_definition(label, expected_version=1, constraints={'max_length': 3})
+            change = dict(op='set', definition_id=label, value='abc', expected_version=2, expected_revision=0)
+            response = await f.client.put(f'{API}/{f.trigger}/attributes', headers=f.auth, json={'changes': [change]})
+            assert response.status_code == 200
+            assert f.db.get_task_attribute_definition(label)['first_used_at']
+            try:
+                f.db.update_task_attribute_definition(label, expected_version=2, constraints={'max_length': 4})
+            except AttributeStoreError as exc:
+                assert 'definition_structure_frozen' in str(exc)
+            else:
+                raise AssertionError('used definition changed structure')
+        if f.drift == 'after-capture':
+            await _edit_limit(f)
+        if f.drift not in ('after-validation', 'restored-first', 'after-clear', 'before-proposal'):
+            errors[prefix + 'label'] = ['above_max_length']
+    return errors
+
+
+def _validation_edit(f: Any, loop: asyncio.AbstractEventLoop, position: str) -> None:
+    if f.drift == position:
+        # No lock or open transaction can cross the route's own writer.
+        assert not f.db._lock._is_owned() and not f.db.in_transaction
+        future = asyncio.run_coroutine_threadsafe(
+            _edit_limit(f, restore=position in ('restore-after-clear', 'after-capture')), loop)
+        future.result(timeout=10)
+        print('DEFINITION edited', f.mode, position, f.edit_id, flush=True)
+
+
+async def _refuse_pending(f: Any, key: str, count: int) -> None:
+    """Retire real pre-reservation takes. The parent's later refusal has a different owner."""
+    from runtime.infrastructure.task_pause_controls import JournalCapacity
+    from runtime.orchestrator import launch_refusals
+
+    pending = f.db.get_task(key)
+    assert pending.status == 'pending' and not pending.current_session_id and not pending.orchestration_step_count
+    store = f.db._task_pause_store
+    moves = f.org.orchestrator._team_moves
+    price, submit, execute = store.price_uncommitted, f.queue._submit, f.db.execute
+    attempts, works, reads = [], [], []
+    baseline = _watermark(f)
+    assert not baseline['journal'] and not f.queue._native_work and not f.org._native_task_users
+
+    # The queue starts a real heartbeat concurrently with the take. Bind
+    # both full records even when that tick precedes the invocation read.
+    write = f.db.update_task_uncommitted
+    snapshots = [pending]
+
+    def heartbeat(task_id: str, **fields: Any) -> None:
+        write(task_id, **fields)
+        if task_id == key and 'last_heartbeat' in fields:
+            assert f.db._lock._is_owned() and set(fields) == {'last_heartbeat'}
+            current = f.db.get_task(key)
+            assert current.last_heartbeat == datetime.fromisoformat(fields['last_heartbeat'])
+            if current.status == 'pending':
+                assert current == pending.model_copy(update=dict(
+                    last_heartbeat=current.last_heartbeat, updated_at=current.updated_at))
+                snapshots.append(current)
+
+    def pricing(row: dict, **kwargs: Any) -> Any:
+        entries = row['journal']['entries']
+        if entries and entries[-1]['task_id'] == key and entries[-1]['phase'] == 'prepared':
+            assert f.db.in_transaction and not moves._reservations
+            error = JournalCapacity()
+            attempts.append((entries[-1]['id'], error))
+            raise error
+        return price(row, **kwargs)
+
+    def submitted(dispatcher: Any, item: tuple) -> Any:
+        work = submit(dispatcher, item)
+        assert work.attachment is f.org and work.item == ('scratch', key, None)
+        assert work in f.queue._native_work and work in f.org._native_task_users
+        works.append(work)
+        return work
+
+    def readback(sql: str, parameters: tuple = ()) -> Any:
+        if (sql.startswith('SELECT payload FROM audit_log INDEXED BY idx_audit_log_task_id ')
+                and parameters == (key, 'task_native_launch_boundary') and sql.endswith('LIMIT 1')):
+            assert f.db._lock._is_owned() and not f.db.in_transaction
+            with closing(_reader(f)) as peer:
+                last, = peer.execute(sql, parameters).fetchone()
+            reads.append(json.loads(last))
+            if f.loss == 'join-readback':
+                def deny(action: int, table: str, column: str, schema: str, cause: str) -> int:
+                    if action == sqlite3.SQLITE_READ and table == 'audit_log' and column == 'payload':
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                f.conn.set_authorizer(deny)
+                try:
+                    return execute(sql, parameters)
+                finally:
+                    f.conn.set_authorizer(None)
+        return execute(sql, parameters)
+
+    fail = run_step._fail
+    lost = []
+
+    def pause_before_failure(*args: Any, **kwargs: Any) -> bool:
+        assert args[1] == key and len(reads) == 3 and not f.db._lock._is_owned()
+        assert store.control(f.parent, held=True, expected_generation=0, actor='founder', sessions=f.org.sessions)
+        assert not fail(*args, **kwargs)
+        lost.append(key)
+        return False
+
+    for n in range(1, count + 1):
+        if n > 1:
+            await _periodic(f)
+        assert list(f.queue._queue._queue) == [('scratch', key, None)]
+        before_tick = len(snapshots) - 1
+        with (patch.object(f.db, 'update_task_uncommitted', heartbeat),
+              patch.object(store, 'price_uncommitted', pricing), patch.object(f.queue, '_submit', submitted),
+              patch.object(f.db, 'execute', readback), ExitStack() as faults):
+            if f.variant == 'direct-third' and n == 3:
+                faults.enter_context(patch.object(run_step, '_fail', pause_before_failure))
+            if f.loss == 'join-readback':
+                f.permits.release()
+                assert await asyncio.wait_for(f.retired.get(), 30) == key
+                work, = works
+                f.retained_failure = work
+                failure, = work.failures
+                assert isinstance(failure, sqlite3.DatabaseError) and failure.sqlite_errorcode == sqlite3.SQLITE_AUTH
+                assert work in f.queue._native_work and work in f.org._native_task_users and work.invocation is None
+                assert work.task.done() and work.run.done() and work.run.exception() is failure and work.tick_returned
+                assert not attempts[0][1].retired and not store._live and not store._promises and not moves._reservations
+                assert _watermark(f) == baseline and not f.queue._pending_counts
+                debit, = reads
+                assert debit['count'] == 1 and debit['disposition'] == 'bounded_admission'
+                assert debit['invocation_id'] == attempts[0][0] and debit['first_cause'] == debit['refusal']
+                with closing(_reader(f)) as peer:
+                    event, = peer.execute("SELECT id,payload FROM audit_log WHERE task_id=? "
+                                          "AND action='task_native_launch_boundary'", (key,))
+                    assert json.loads(event[1]) == debit
+                f.child_debits = [event[0]]
+                print('PENDING committed debit, readback failed, both registrations retained', key, flush=True)
+                return
+            await _without_callback(f, key)
+        assert len(works) == len(reads) == len(attempts) == n
+        work = works[-1]
+        identity, error = attempts[-1]
+        owner = error.capacity_owner
+        assert error.retired and owner.identity == identity and owner.owner == 'ordinary'
+        assert owner.task in snapshots[before_tick:] and 'authority_v2_generation' not in owner.metadata
+        assert not owner.reserve_entered and not owner.move_reservation and not owner.prepare_complete
+        assert not owner.admitted and not owner.commit_entered and not owner.launch_observed
+        assert work.invocation is None and work.preparation.result() is work.owner is work.retirement is None
+        assert work.tick_returned and not work.failures and work.run.done() and work.run.exception() is None
+        assert work.task.done() and work.task.exception() is None
+        assert work not in f.org._native_task_users and work not in f.queue._native_work
+        assert not store._promises and not store._live and not moves._reservations
+        assert not f.queue.untagged_pending('scratch', key)
+        if n < 3 or f.variant == 'direct-third':
+            assert f.db.get_task(key) == snapshots[-1] and _watermark(f) == baseline
+            if n == 3:
+                assert lost == [key]
+                assert store.control(f.parent, held=False, expected_generation=1, actor='founder', sessions=f.org.sessions)
+                assert not f.queue._queue.qsize()
+        else:
+            failed = f.db.get_task(key)
+            assert failed.status == 'failed' and not failed.current_session_id and not failed.orchestration_step_count
+            assert failed.note == ('launch_refused: bounded_admission; attempts=3; first_stage=native_admission; '
+                                   'inspect task_native_launch_boundary audit and resolve preparation/storage failure '
+                                   'before an explicit manager retry')
+            assert not _watermark(f)['journal'] and _queued_return(f).identity[11][0] == key
+        with closing(_reader(f)) as peer:
+            rows = peer.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? "
+                                "AND action='task_native_launch_boundary' ORDER BY id", (key,)).fetchall()
+            assert len(rows) == n and [json.loads(r[2]) for r in rows] == reads
+            assert all(r[1] == pending.assigned_agent for r in rows)
+            assert not peer.execute('SELECT 1 FROM task_completion_recoveries WHERE task_id=?', (key,)).fetchall()
+            assert not peer.execute('SELECT 1 FROM task_results WHERE task_id=?', (key,)).fetchall()
+        debit = reads[-1]
+        assert type(debit['count']) is int and debit['count'] == n and debit['kind'] == 'refused'
+        assert debit['disposition'] == 'bounded_admission'
+        assert debit['logical_owner'] == launch_refusals._logical_owner(owner) == reads[0]['logical_owner']
+        assert debit['first_cause'] == reads[0]['refusal']
+        assert debit['refusal']['stage'] == 'native_admission' and debit['refusal']['exception_class'] == 'JournalCapacity'
+        assert (debit['invocation_id'], debit['attempt_id'], debit['session_id']) == (
+            identity, owner.refusal_attempt_id, owner.session_id)
+        assert len({r[k] for r in reads for k in ('invocation_id', 'attempt_id', 'session_id')}) == 3 * n
+        print('PENDING read back and retired', f.mode, key, n, rows[-1][0], flush=True)
+    f.child_debits = [r[0] for r in rows]
+    f.child_owner = debit['logical_owner']
+    f.retired_child = work
+
+
+async def _cancel_pending(f: Any, key: str, *, queued: bool) -> Any:
+    reply = await f.client.post(API + '/' + key + '/cancel', headers=f.auth,
+                                json=dict(rationale='Private terminal case', cascade=False))
+    assert reply.status_code == 200
+    leaf = f.db.get_task(key)
+    assert leaf.status == 'cancelled' and leaf.completed_at == leaf.cancelled_at and leaf.completed_at
+    assert leaf.note == 'cancelled by founder: Private terminal case' and not leaf.current_session_id
+    items = [key, f.parent] if queued else [f.parent]
+    assert list(f.queue._queue._queue) == [('scratch', task, None) for task in items]
+    if queued:
+        stale = _watermark(f), _attempts(f)
+        await _without_callback(f, key)
+        _no_entry(f, *stale)
+    return leaf
+
+
 async def _terminal_chain(f: Any, parent: str, first: str) -> None:
     from runtime.infrastructure import task_attachment_store
     from runtime.task_attributes import AttributeValidationError
 
     direct = parent == f.parent
     stop = f.variant in (*DIRECT_STOPS, *CARRIER_STOPS)
-    archive = f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE)
+    archive = f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint')
     index = int(f.variant.endswith('-later'))
     origin = json.loads(f.db.get_task(parent).active_chain)
     assert origin['step_index'] == 0 and origin['current_child_id'] == first
-    assert origin['first_leg_expect_verdict'] == 'APPROVE'
+    assert origin['first_leg_expect_verdict'] == ('' if f.variant == 'sole-empty' else 'APPROVE')
+    if f.variant in SOLE:
+        assert direct and not origin['legs'] and f.children == [first]
+        source = f.db.get_task(parent)
+        assert source.block_kind == 'delegated' and source.note == f'Delegated to {WORKER} (child={first})'
+        with closing(_reader(f)) as peer:
+            event, = peer.execute("SELECT agent,payload FROM audit_log WHERE id=? AND task_id=? "
+                                  "AND action='orchestration_step'", (origin['step_audit_id'], parent))
+            step = json.loads(event[1])
+            assert event[0] == 'orchestrator' and step['step_number'] == f.step
+            assert step['decision']['action'] == 'delegate' and not step['decision'].get('then')
+            assert step['decision']['expect_verdict'] == origin['first_leg_expect_verdict']
     if index:
         await _advance(f, 'child' if direct else 'inner')
         assert f.db.get_task(first).status == 'completed' and not f.queue.untagged_pending('scratch', f.parent)
@@ -3862,19 +4235,20 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
     assert chain['step_index'] == index and chain['step_audit_id'] == origin['step_audit_id']
     trigger = f.trigger = chain['current_child_id']
     assert f.db.get_task(trigger).status == 'pending' and f.queue.untagged_pending('scratch', trigger)
-    assert chain['legs'][index]['prompt'] == 'Must not run'
+    if f.variant not in SOLE:
+        assert chain['legs'][index]['prompt'] == 'Must not run'
     if index:
         if direct:
             f.next_leg = trigger
         else:
             f.last_inner = trigger
+    loop = asyncio.get_running_loop()
     if archive:
-        definition = f.definition
-        assert definition['version'] == 1 and chain['legs'][index]['attributes'] == {'label': 'private'}
-        frozen = f.db.archive_task_attribute_definition(definition['definition_id'], expected_version=1)
-        assert frozen['archived_at'] and frozen['version'] == 2
-        path = ('' if direct else f'children[{f.members.index(parent)}].') + f'then[{index}].attributes.label'
-        errors = {path: ['archived_key']}
+        assert f.definition['version'] == (2 if f.drift == 'before-proposal' else 1)
+        assert list(chain['legs'][index]['attributes'].items()) == list(f.proposal.items())
+        f.path = ('' if direct else f'children[{f.members.index(parent)}].') + f'then[{index}].attributes.'
+        errors = await _change_proposal(f, f.path)
+        f.errors_expected = errors
         f.reason = f'Invalid task attributes: {errors}; no next leg created'
     elif f.variant == 'carrier-validation':
         await _claim_future(f)
@@ -3898,13 +4272,22 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
         assert advance(**dict(kwargs, expected_active_chain_json='{}')) is None
         assert f.db.get_task(parent).active_chain == snapshot and _allocation_rows(f) == before
         if archive:
+            _validation_edit(f, loop, 'before-validation')
             try:
                 advance(**kwargs)
             except AttributeValidationError as exc:
-                assert exc.errors == errors and not f.db.in_transaction and _allocation_rows(f) == before
+                assert list(exc.errors.items()) == list(errors.items()) and str(exc) == str(errors)
+                assert not f.db.in_transaction and _allocation_rows(f) == before
+                print('VALIDATION rolled back', f.mode, list(exc.errors.items()), flush=True)
+                _validation_edit(f, loop, 'after-validation')
+                if f.drift == 'restore-before-clear':
+                    archived = f.db.archive_task_attribute_definition(f.neighbour['definition_id'], expected_version=1)
+                    assert archived['archived_at'] and archived['version'] == 2
+                    f.db.update_task_attribute_definition(f.definition['definition_id'], expected_version=2,
+                                                          constraints={'max_length': 4})
                 effects.append('archive')
                 raise
-            raise AssertionError('archived attribute advanced')
+            raise AssertionError('invalid future proposal advanced')
         assert f.variant == 'carrier-rollback' and kwargs['attachments'][0]['storage_key'] == f.future['storage_key']
         denied = []
 
@@ -3938,17 +4321,33 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
         assert not f.queue.untagged_pending('scratch', f.parent)
         assert clear(key, expected, **kwargs)
         if archive:
+            assert kwargs['attributes_refusal'] == f.reason
             _feedback_commit(f, parent, direct, f.step if direct else 0, prior)
+            _validation_edit(f, loop, 'after-clear')
+            # A direct unaudited restoration cannot prove the edit was after clear.
+            _validation_edit(f, loop, 'restore-after-clear')
+            if hasattr(f, 'edit_id'):
+                with closing(_reader(f)) as peer:
+                    report, = peer.execute("SELECT id FROM audit_log WHERE task_id=? AND action='completion_report'",
+                                           (trigger,)).fetchone()
+                if f.drift in ('before-validation', 'after-validation'):
+                    assert report < f.edit_id < f.feedback
+                elif f.drift == 'after-clear':
+                    assert report < f.feedback < f.edit_id
+                else:
+                    assert f.edit_id < report < f.feedback
+                print('VALIDATION persisted order', f.mode, report, f.edit_id, f.feedback, flush=True)
         effects.append('clear')
         assert not clear(key, expected, **kwargs)
         return True
 
     advance_child = run_step._advance_chain_for_completed_child
     outcomes = []
+    verdict = SOLE_RESULTS.get(f.variant, 'APPROVE')
 
     def observe_outcome(**kwargs: Any) -> str:
         assert kwargs['parent_task_id'] == parent and kwargs['child_task_id'] == trigger
-        assert kwargs['expected_active_chain_json'] == snapshot and kwargs['report'].verdict == 'APPROVE'
+        assert kwargs['expected_active_chain_json'] == snapshot and kwargs['report'].verdict == verdict
         prior = list(effects)
         assert advance_child(**dict(kwargs, expected_active_chain_json='{}')) == 'lost_race'
         assert effects == prior and f.db.get_task(parent).active_chain == snapshot and _allocation_rows(f) == before
@@ -3960,16 +4359,9 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
             patch.object(f.db, 'try_advance_chain', attempt), patch.object(f.db, 'try_clear_chain', clearing), \
             patch.object(run_step, '_advance_chain_for_completed_child', observe_outcome):
         if stop:
-            reply = await f.client.post(API + '/' + trigger + '/cancel', headers=f.auth,
-                                         json=dict(rationale='Private terminal case', cascade=False))
-            assert reply.status_code == 200
-            leaf = f.db.get_task(trigger)
-            assert leaf.status == 'cancelled' and leaf.completed_at == leaf.cancelled_at and leaf.completed_at
-            assert leaf.note == 'cancelled by founder: Private terminal case' and not leaf.current_session_id
-            assert list(f.queue._queue._queue) == [('scratch', key, None) for key in (trigger, f.parent)]
-            stale = _watermark(f), _attempts(f)
-            await _without_callback(f, trigger)
-            _no_entry(f, *stale)
+            if f.variant in RETIRED:
+                await _refuse_pending(f, trigger, {'direct-twice': 2, 'direct-third': 3}.get(f.variant, 1))
+            leaf = await _cancel_pending(f, trigger, queued=f.variant not in RETIRED)
             with closing(_reader(f)) as peer:
                 assert not peer.execute('SELECT 1 FROM task_results WHERE task_id=?', (trigger,)).fetchall()
                 audit, = peer.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='task_cancelled'",
@@ -3978,14 +4370,21 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
                                      "AND action='chain_auto_advance'", (chain['step_audit_id'], parent)).fetchone()
                 assert audit[0] > last and audit[1] == 'founder'
                 assert json.loads(audit[2]) == dict(rationale='Private terminal case', cascade=False)
+                f.stop_id = audit[0]
+                if f.variant in RETIRED:
+                    if not direct and not index:
+                        last, = peer.execute("SELECT id FROM audit_log WHERE task_id=? AND action='fanout_spawned'",
+                                             (f.parent,)).fetchone()
+                    assert last < f.child_debits[0] <= f.child_debits[-1] < f.stop_id
         else:
             action = ('next-leg' if index else 'child') if direct else ('last-inner' if index else 'inner')
             await _advance(f, action)
             assert f.db.get_task(trigger).status == 'completed'
-            assert f.db.get_latest_completion_report(trigger).verdict == 'APPROVE'
-    assert effects == (['clear'] if stop else ['archive', 'clear'] if archive else
+            assert f.db.get_latest_completion_report(trigger).verdict == verdict
+    assert effects == (['clear'] if stop or f.variant in SOLE_RESULTS else ['archive', 'clear'] if archive else
                        ['validation', 'validation', 'clear'] if f.variant == 'carrier-validation' else ['rollback', 'clear']), effects
-    assert outcomes == ([] if stop else ['wake' if direct else 'carrier_refused' if archive else 'admission_failed']), outcomes
+    direct_outcome = 'complete' if f.variant == 'sole-match' else 'wake'
+    assert outcomes == ([] if stop else [direct_outcome if direct else 'carrier_refused' if archive else 'admission_failed']), outcomes
     assert _allocation_rows(f) == before
     task = f.db.get_task(parent)
     assert task.active_chain is None
@@ -4059,12 +4458,13 @@ async def _manager_failure(f: Any, *, first_done: bool = False) -> None:
 
         with patch.object(f.db, 'try_fail_nonroot_manager_supersede', observed):
             await _advance(f, 'inner-done')
-        if f.variant == 'manager-supersede':
+        if f.variant in ('manager-supersede', 'legacy-supersede'):
             assert denied == [(key, f.entries[-1][2], True)]
             expected = 'manager supersede refused: non-root task ' + key
         else:
             assert not denied
-            expected = f'non-root escalation requested ({QUESTION}); routed to parent'
+            reason = f.legacy['reason'] if f.variant in LEGACY_FAILURES else QUESTION
+            expected = f'non-root escalation requested ({reason}); routed to parent'
     child = f.db.get_task(key)
     sid = child.current_session_id
     step = 1 if f.variant == 'manager-first-rc' else 2
@@ -4087,7 +4487,8 @@ async def _manager_failure(f: Any, *, first_done: bool = False) -> None:
         end, = [e for e in later if e[2] == 'session_end']
         assert end[1] == MANAGER and 'session_id' not in end[3] and not any(e[2] == 'session_start' for e in later)
         assert peer.execute('SELECT count(*) FROM authority_policy_v2_session_bindings '
-            'WHERE root_task_id=? AND manager_agent=? AND manager_session_id=?', (key, MANAGER, sid)).fetchone() == (1,)
+            'WHERE root_task_id=? AND manager_agent=? AND manager_session_id=?',
+            (key, MANAGER, sid)).fetchone() == (int(f.variant not in LEGACY_FAILURES),)
         if step == 2:
             prior = rows.pop(0)
             assert prior[1] != sid and prior[2:4] == ('completed', 63) and json.loads(prior[4])['action'] == 'delegate'
@@ -4099,13 +4500,40 @@ async def _manager_failure(f: Any, *, first_done: bool = False) -> None:
             report, = reports
             decision, = steps
             row, = rows
-            action = f.variant.removeprefix('manager-')
+            action = f.legacy['action'] if f.variant in LEGACY_FAILURES else f.variant.removeprefix('manager-')
             assert row[:4] == (f.entries[-1][3], sid, 'completed', 71 if action == 'escalate' else 72)
-            assert report[1] == MANAGER and report[3]['_result_row_id'] == row[0]
-            assert report[3]['_result_session_id'] == sid and report[0] < decision[0]
+            assert report[1] == MANAGER and end[0] < report[0] < decision[0]
             assert decision[1] == 'orchestrator' and decision[3]['step_number'] == step
-            assert decision[3]['decision']['action'] == json.loads(row[4])['action'] == action
-            if action == 'escalate':
+            if f.variant in LEGACY_FAILURES:
+                from runtime.models import NextStep
+                bindings = [p for _, a, k, p in events if k == 'authority_policy_session_binding'
+                            and a == MANAGER and p['session_id'] == sid]
+                assert bindings == [dict(mode='legacy_static', session_id=sid)]
+                raw = json.dumps(f.legacy)
+                assert row[4] is None and report[3]['decision'] is None
+                assert not {'_result_row_id', '_result_session_id'}.intersection(report[3])
+                assert report[3]['output_summary'] == raw
+                assert peer.execute('SELECT output_summary FROM task_results WHERE id=?', (row[0],)).fetchone() == (raw,)
+                assert decision[3]['decision'] == NextStep(**f.legacy).model_dump(exclude_none=True)
+                from runtime.orchestrator.orchestrator import completion_report_from_result_row
+                with closing(peer.execute('SELECT * FROM task_results WHERE id=?', (row[0],))) as current:
+                    record = dict(zip((c[0] for c in current.description), current.fetchone(), strict=True))
+                parse = f.org.orchestrator._parse_next_step
+                assert parse(completion_report_from_result_row(key, record)).action == action
+                fallbacks = ['I need help', '[]', '{"action":"supersede","attestation":{}}']
+                f.fallbacks = []
+                for text in fallbacks:
+                    fallback = parse(completion_report_from_result_row(key, dict(record, output_summary=text)))
+                    assert fallback.action == 'escalate' and fallback.reason
+                    f.fallbacks.append((text, fallback.model_dump(exclude_none=True)))
+                if f.variant == 'legacy-explicit':
+                    assert f.fallbacks[1][1] == decision[3]['decision']
+                assert parse(completion_report_from_result_row(key, dict(record, decision_json=raw,
+                    output_summary='{"action":"done","summary":"wrong"}'))).action == action
+            else:
+                assert report[3]['_result_row_id'] == row[0] and report[3]['_result_session_id'] == sid
+                assert decision[3]['decision']['action'] == json.loads(row[4])['action'] == action
+            if action == 'escalate' and f.variant not in LEGACY_FAILURES:
                 assert decision[3]['decision']['reason'] == QUESTION
                 assert json.loads(row[4])['escalation'] == ESCALATION
                 assert report[3]['output_summary'] == ANSWER
@@ -4114,16 +4542,18 @@ async def _manager_failure(f: Any, *, first_done: bool = False) -> None:
 
 def _original_ready(f: Any) -> None:
     _idle(f)
-    assert f.step == (4 if f.variant == 'direct-archive-history' else 3)
-    if f.variant in DIRECT_TERMINALS:
-        assert f.takes.count(f.trigger) == 1 and not f.consumptions and not f.launches
+    assert f.step == (4 if f.variant in HISTORY else 3)
+    if f.variant in (*DIRECT_TERMINALS, 'legacy-joint'):
+        assert f.takes.count(f.trigger) == {'direct-twice': 2, 'direct-third': 3}.get(f.variant, 1)
+        assert not f.consumptions and not f.launches
     else:
         assert len(f.consumptions) == 1 and len(f.launches) == 2
         assert all(proc.poll() is not None for proc in f.processes)
     assert f.takes.count(f.parent) == f.step and f.puts.count(f.parent) == f.step + 1
     f.original = (tuple(f.takes), tuple(f.inputs), tuple(f.puts))
     f.before_original = _watermark(f), _attempts(f)
-    assert not f.deliveries and list(f.queue._queue._queue) == [('scratch', f.parent, None)]
+    assert len(f.deliveries) == int(f.variant in ('prior-retry', 'retry-stop'))
+    assert list(f.queue._queue._queue) == [('scratch', f.parent, None)]
     assert f.queue.untagged_pending('scratch', f.parent) and f.actions == ['done']
     for _, _, sid, _ in f.entries:
         _settled(f, sid)
@@ -5169,9 +5599,19 @@ def _observe_retry_population(stack: ExitStack, f: Any) -> None:
     execute = _RetryRead.execute
     before = {}
     f.retry_reads = []
+    f.prior_reads = []
+    earlier = {}
 
     def spawning(parent, children, *args, **kwargs):
-        if parent == f.parent and any(child.revisit_of_task_id == f.remote for child in children):
+        local = f.variant in ('prior-retry', 'retry-stop')
+        predecessor = getattr(f, 'older', None) if local else f.remote
+        if local and parent == f.parent and not predecessor and any(c.assigned_agent == WORKER for c in children):
+            assert f.db._lock._is_owned() and f.conn.in_transaction
+            with closing(_reader(f)) as peer:
+                earlier[parent, WORKER] = peer.execute("SELECT id FROM tasks WHERE parent_task_id=? "
+                    "AND assigned_agent=? AND status='failed'", (parent, WORKER)).fetchall()
+                assert earlier[parent, WORKER] == []
+        if parent == f.parent and predecessor and any(child.revisit_of_task_id == predecessor for child in children):
             assert f.db._lock._is_owned() and f.conn.in_transaction
             with closing(_reader(f)) as peer:
                 peer.execute('BEGIN')
@@ -5207,8 +5647,14 @@ def _observe_retry_population(stack: ExitStack, f: Any) -> None:
         (_, _), (sizes, paid), (query, actual) = reads
         assert sizes.startswith('SELECT length(') and sizes.endswith(' FROM (' + query + ')')
         assert paid == actual and actual[:len(args)] == args
-        allocation = f.members if f.scenario in RECOVERED_FANOUT else [f.children[0],
-            f.next_leg if f.scenario == 'recovered-then' else f.sibling]
+        if args in earlier and f.older in actual[len(args):]:
+            assert sorted(actual[len(args):]) == sorted([f.older, *f.children])
+            assert [tuple(row) for row in rows] == earlier[args]
+            f.prior_reads.append(args)
+            return rows
+        allocation = (f.children if f.variant in ('prior-retry', 'retry-stop') else
+                      f.members if f.scenario in RECOVERED_FANOUT else [f.children[0],
+                      f.next_leg if f.scenario == 'recovered-then' else f.sibling])
         assert sorted(actual[len(args):]) == sorted(allocation), (actual, allocation)
         assert sorted(row[0] for row in rows) == before[args], (args, rows, before)
         f.retry_reads.append(args)
@@ -5290,6 +5736,37 @@ def _terminal_damage(f: Any) -> dict:
             cases['changed-action'] = [("UPDATE audit_log SET payload=json_set(payload,'$.decision.action','done') "
                                         "WHERE task_id=? AND action='orchestration_step' "
                                         "AND json_extract(payload,'$.step_number')=2", (key,))]
+        if f.variant == 'legacy-joint':
+            cases['missing-passive-feedback'] = [('DELETE FROM audit_log WHERE id=?', (f.feedback,))]
+            cases['wrong-passive-cause'] = [("UPDATE tasks SET note='other' WHERE id=?", (f.members[0],))]
+        if f.variant in LEGACY_FAILURES:
+            cases['structured-malformed'] = [("UPDATE task_results SET decision_json='{' WHERE task_id=? "
+                                              "AND session_id=?", (key, sid))]
+            cases['mixed-binding'] = [("INSERT INTO audit_log(task_id,agent,action,payload,timestamp) "
+                "SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE task_id=? "
+                "AND action='authority_policy_session_binding' AND json_extract(payload,'$.session_id')=?", (key, sid))]
+            raw = json.dumps(f.legacy)
+            values = {'duplicate-key': '{"action":"done",' + raw[1:]}
+            if f.variant == 'legacy-explicit':
+                values['fallback-same-decision'] = '[]'
+            if f.variant == 'legacy-escalate':
+                for i, (text, decision) in enumerate(f.fallbacks):
+                    note = f"non-root escalation requested ({decision['reason']}); routed to parent"
+                    cases[f'parser-fallback-{i}'] = [
+                        ('UPDATE task_results SET output_summary=? WHERE task_id=? AND session_id=?', (text, key, sid)),
+                        ("UPDATE audit_log SET payload=json_set(payload,'$.output_summary',?) "
+                         "WHERE id=(SELECT max(id) FROM audit_log WHERE task_id=? AND action='completion_report')",
+                         (text, key)),
+                        ("UPDATE audit_log SET payload=json_set(payload,'$.decision',json(?)) WHERE task_id=? "
+                         "AND action='orchestration_step' AND json_extract(payload,'$.step_number')=2",
+                         (json.dumps(decision), key)),
+                        ('UPDATE tasks SET note=? WHERE id=?', (note, key))]
+            for name, value in values.items():
+                cases[name] = [('UPDATE task_results SET output_summary=? WHERE task_id=? AND session_id=?',
+                                (value, key, sid)),
+                               ("UPDATE audit_log SET payload=json_set(payload,'$.output_summary',?) "
+                                "WHERE id=(SELECT max(id) FROM audit_log WHERE task_id=? "
+                                "AND action='completion_report')", (value, key))]
         if f.variant != 'manager-first-rc':
             cases['live-descendant'] = [("UPDATE tasks SET status='in_progress',completed_at=NULL WHERE id=?",
                                          (f.inner,))]
@@ -5322,9 +5799,28 @@ def _terminal_damage(f: Any) -> dict:
         cases['duplicate-control'] = [('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
             'SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE ' + control, (key,))]
         cases['changed-control'] = [("UPDATE audit_log SET agent='other' WHERE " + control, (key,))]
+        if f.variant in RETIRED:
+            debit = f.child_debits[0]
+            for field, wrong in (('first_cause.stage', 'other'), ('logical_owner', 'other'), ('kind', 'started'),
+                                 ('count', 2), ('disposition', 'unclosed_preparation'), ('attempt_id', 'bad')):
+                cases['child-' + field] = [('UPDATE audit_log SET payload=json_set(payload,?,?) WHERE id=?',
+                                            ('$.' + field, wrong, debit))]
+            cases['late-debit'] = [('UPDATE audit_log SET id=(SELECT max(id)+1 FROM audit_log) WHERE id=?', (debit,))]
+            cases['early-debit'] = [('UPDATE audit_log SET id=-1 WHERE id=?', (debit,))]
+            cases['other-actor'] = [("UPDATE audit_log SET agent='other' WHERE id=?", (debit,))]
+            cases['duplicate-debit'] = [('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                'SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE id=?', (debit,))]
+            if len(f.child_debits) == 2:
+                cases['missing-first'] = [('DELETE FROM audit_log WHERE id=?', (debit,))]
+                cases['reused-invocation'] = [("UPDATE audit_log SET payload=json_set(payload,'$.invocation_id',"
+                    "(SELECT json_extract(payload,'$.invocation_id') FROM audit_log WHERE id=?)) WHERE id=?",
+                    (debit, f.child_debits[1]))]
+            cases['attachment-only'] = []
+            cases['queue-only'] = []
     else:
         cases['missing-trigger'] = [('DELETE FROM task_results WHERE task_id=?', (key,))]
-        cases['wrong-verdict'] = [("UPDATE task_results SET verdict='REQUEST_CHANGES' WHERE task_id=?", (key,))]
+        cases['wrong-verdict'] = [("UPDATE task_results SET verdict=? WHERE task_id=?",
+                                   ('APPROVE' if f.variant == 'sole-mismatch' else 'REQUEST_CHANGES', key))]
     if f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE):
         cases['missing-feedback'] = [('DELETE FROM audit_log WHERE id=?', (f.feedback,))]
         cases['early-feedback'] = [('UPDATE audit_log SET id=-1 WHERE id=?', (f.feedback,))]
@@ -5333,9 +5829,43 @@ def _terminal_damage(f: Any) -> dict:
                                        (f.feedback,))]
         cases['wrong-step'] = [("UPDATE audit_log SET payload=json_set(payload,'$.step_number',99) WHERE id=?",
                                  (f.feedback,))]
-        wrong = f.reason.replace('label', 'other')
+        wrong = f.reason.replace('label' if f.path + 'label' in f.errors_expected else 'retired', 'other')
         cases['wrong-field'] = [("UPDATE audit_log SET payload=json_set(payload,'$.decision.reason',?) WHERE id=?",
                                   (wrong, f.feedback)), ('UPDATE tasks SET note=? WHERE id=?', (wrong, parent))]
+        if f.drift in DRIFT:
+            original = list(f.errors_expected.items())
+            label = f.path + 'label'
+            invalid = {'wrong-slot': f.reason.replace('then[', 'then[1')}
+            if len(original) > 1:
+                invalid['reversed-fields'] = f'Invalid task attributes: {dict(reversed(original))}; no next leg created'
+            if f.drift == 'numeric':
+                wrong_order = {label: ['below_min', 'expected_integer']}
+                invalid['reversed-errors'] = f'Invalid task attributes: {wrong_order}; no next leg created'
+            if f.drift in ('mixed', 'before-archive', 'restored-first', 'after-clear', 'restore-after-clear',
+                           'after-capture', 'frozen-use', 'before-proposal'):
+                other = dict(original)
+                if label in other:
+                    del other[label]
+                else:
+                    other[label] = ['above_max_length']
+                invalid['impossible-map'] = f'Invalid task attributes: {other}; no next leg created'
+            if f.drift == 'before-validation':
+                # A alone is possible even with this edit order. B alone is not.
+                partial = {label: ['above_max_length']}
+                invalid['missing-archive'] = f'Invalid task attributes: {partial}; no next leg created'
+            for name, reason in invalid.items():
+                cases[name] = [("UPDATE audit_log SET payload=json_set(payload,'$.decision.reason',?) WHERE id=?",
+                                (reason, f.feedback)), ('UPDATE tasks SET note=? WHERE id=?', (reason, parent))]
+                if direct:
+                    cases[name].append(("UPDATE task_results SET output_summary=? WHERE task_id=? AND session_id=''",
+                                         (reason, parent)))
+            # Keep immutable rows intact. A promised next version must exist.
+            if hasattr(f, 'edit_id'):
+                cases['wrong-config-actor'] = [("UPDATE audit_log SET agent='other' WHERE id=?", (f.edit_id,))]
+                cases['wrong-config-interval'] = [("UPDATE audit_log SET payload=json_set(payload,"
+                    "'$.before.version',99) WHERE id=?", (f.edit_id,))]
+            cases['missing-version'] = [('UPDATE task_attribute_definitions SET current_version=current_version+1 '
+                                         'WHERE definition_id=?', (f.definition['definition_id'],))]
         if direct:
             where = " WHERE task_id=? AND session_id=''"
             cases['wrong-field'].append(('UPDATE task_results SET output_summary=?' + where, (wrong, parent)))
@@ -5348,9 +5878,23 @@ def _terminal_damage(f: Any) -> dict:
                 'output_summary,risks_flagged,created_at FROM task_results' + where, (parent,))]
             cases['wrong-brief'] = [("UPDATE tasks SET brief='other' WHERE id=?", (f.children[0],))]
             cases['wrong-first-selection'] = [("UPDATE tasks SET model_override='other' WHERE id=?", (f.children[0],))]
-            if hasattr(f, 'older'):
+            if f.variant == 'direct-archive-history':
                 cases['unresolved-twin'] = [("DELETE FROM audit_log WHERE task_id=? AND action='session_start'",
                                              (f.older,))]
+    if f.variant in ('prior-stop', 'prior-refused', 'sole-prior-stop'):
+        cases['unresolved-twin'] = [("DELETE FROM audit_log WHERE task_id=? AND action='task_cancelled'", (f.older,))]
+        cases['late-old-control'] = [("UPDATE audit_log SET id=(SELECT max(id)+1 FROM audit_log) "
+                                      "WHERE task_id=? AND action='task_cancelled'", (f.older,))]
+        cases['wrong-old-control'] = [("UPDATE audit_log SET agent='other' WHERE task_id=? "
+                                       "AND action='task_cancelled'", (f.older,))]
+    if f.variant in ('prior-carrier-later', 'sole-prior-carrier'):
+        cases['unjoined'] = [('DELETE FROM audit_log WHERE id=?', (f.old_join,))]
+        cases['displaced-spawn'] = [("UPDATE audit_log SET payload=json_set(payload,'$.children_ids[0]',?) "
+                                     "WHERE task_id=? AND action='fanout_spawned'", (f.older, f.parent))]
+        cases['old-verdict'] = [("UPDATE task_results SET verdict='REQUEST_CHANGES' WHERE task_id=?", (f.last_inner,))]
+    if f.variant in ('prior-refused', 'prior-retry', 'retry-stop'):
+        cases['old-charge'] = [("UPDATE audit_log SET payload=json_set(payload,'$.count',0) WHERE id=?",
+                                (f.child_debits[0],))]
     return cases
 
 
@@ -5360,6 +5904,7 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
 
     original = task_pause.eligible
     prove = ordinary_return._Dispatch.prove
+    loop = asyncio.get_running_loop()
     f.challenges = []
 
     def challenge(owner: Any, gate: str, manager: Any, check: Any = None) -> None:
@@ -5367,6 +5912,9 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
         child = f.children[0]
         cases = {}
         if f.variant in TERMINAL_CASES:
+            if f.variant in SOLE and gate != 'selection':
+                _join_comparisons(f, owner, gate, check or (lambda: original(
+                    owner.orch, owner.task, manager=manager, invocation=owner)))
             cases = _terminal_damage(f)
         elif f.variant == 'combined':
             for key, _, kind, _ in f.allocation:
@@ -5474,6 +6022,12 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
                 with ExitStack() as damage:
                     damage.enter_context(patch.object(ordinary_return._Dispatch, 'prove', observed))
                     damage.enter_context(patch.object(f, 'damaged', name, create=True))
+                    if name in ('attachment-only', 'queue-only'):
+                        # Same receipt without positive release, even with no invocation pointer.
+                        obj, field = ((f.org, '_native_task_users') if name == 'attachment-only'
+                                      else (f.queue, '_native_work'))
+                        assert f.retired_child.invocation is None
+                        damage.enter_context(patch.object(obj, field, {*getattr(obj, field), f.retired_child}))
                     if name == 'terminal-miss':
                         outer = _ReadBudget()
                         damage.enter_context(_sql_budget(f.conn, outer))
@@ -5503,8 +6057,9 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
 
     def deciding(orch: Any, task: Any, **kwargs: Any) -> bool:
         owner = kwargs.get('invocation')
-        expected = 4 if f.variant == 'direct-archive-history' else 3
-        if owner and task.id == getattr(f, 'parent', None) and task.orchestration_step_count == expected:
+        expected = 4 if f.variant in HISTORY else 3
+        if (owner and task.id == getattr(f, 'parent', None) and task.orchestration_step_count == expected
+                and not hasattr(f, 'challenge_refusal')):
             try:
                 if owner.commit_entered:
                     challenge(owner, 'claim', kwargs['manager'])
@@ -5529,20 +6084,117 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
             except Exception as exc:
                 f.errors.append(exc)
                 raise
-        return original(orch, task, **kwargs)
+        admitted = original(orch, task, **kwargs)
+        if (owner and task.id == getattr(f, 'parent', None) and task.orchestration_step_count == expected
+                and owner.join_owner and admitted and getattr(f, 'drift', None) == 'after-capture'
+                and not hasattr(f, 'restored_label')):
+            assert not f.db._lock._is_owned() and not f.db.in_transaction
+            _validation_edit(f, loop, 'after-capture')
+            assert f.restored_label['version'] == 3
+            print('VALIDATION restored after selection', f.mode, flush=True)
+        if (owner and task.id == getattr(f, 'parent', None) and task.orchestration_step_count == expected
+                and f.variant in SOLE and admitted):
+            print('SOLE before price' if not owner.commit_entered else 'SOLE before claim', f.mode,
+                  'join', bool(owner.join_owner), flush=True)
+            if not owner.join_owner:
+                f.errors.append(AssertionError('single member admitted without Join'))
+            else:
+                roster, identity, payments = owner.join_owner
+                assert roster and not payments and owner.event_owner is None and not owner.metadata
+                member, = identity[14]
+                assert member[0] == f.trigger
+                if f.variant in SOLE_STOPS:
+                    assert member[1:4] == (None, None, f.stop_id)
+        return admitted
 
-    def selected(*args: Any, **kwargs: Any) -> Any:
+    def selected(proof: Any, *args: Any, **kwargs: Any) -> Any:
         try:
-            return prove(*args, **kwargs)
+            owner = kwargs.get('invocation')
+            if (f.variant in ('direct-frozen-use', 'direct-after-clear', 'carrier-after-validation-later')
+                    and owner and hasattr(f, 'original') and proof.source == f.parent):
+                return _feedback_ranges(f, proof, prove, *args, **kwargs)
+            return prove(proof, *args, **kwargs)
         except (ValueError, TypeError, KeyError) as exc:
             print('JOIN selection refused', f.mode, getattr(exc, 'code', type(exc).__name__), flush=True)
             raise
 
     stack.enter_context(patch.object(ordinary_return._Dispatch, 'prove', selected))
+    if f.variant in SOLE:
+        omission = ordinary_return.check_omission
+
+        def classify(db: Any, task: dict, budget: Any, **kwargs: Any) -> Any:
+            result = omission(db, task, budget, **kwargs)
+            if (result is None and kwargs.get('invocation') and kwargs.get('dependencies')
+                    and task['id'] == f.parent and task['orchestration_step_count'] == 3 and hasattr(f, 'original')
+                    and not hasattr(f, 'damaged')):
+                # Probe the second gate only if classification masked it.
+                from runtime.orchestrator.orchestrator import completion_report_from_result_row
+                proof = ordinary_return._Dispatch(db, kwargs['conn'], task, budget)
+                proof.join = kwargs['dependencies']
+                source, = proof.rows('tasks', 'id=?', (f.parent,), ('note', 'session_timeout_seconds'))
+                proof.task = {**task, **source}
+                row, = proof.rows('task_results', 'task_id=? AND session_id=?', (f.parent, f.previous))
+                report = completion_report_from_result_row(f.parent, row)
+                step, = [e for e in proof.audits(f.parent) if e['action'] == 'orchestration_step'
+                         and e['payload']['step_number'] == f.step]
+                try:
+                    proof.join_members(report.decision, step['id'], [], None, row['id'])
+                except ValueError as exc:
+                    print('SOLE masked membership refusal', f.mode, getattr(exc, 'code', type(exc).__name__), flush=True)
+                else:
+                    print('SOLE membership accepted without classification', f.mode, flush=True)
+            return result
+
+        stack.enter_context(patch.object(ordinary_return, 'check_omission', classify))
     if f.loss == 'join-capacity' or f.variant in TERMINAL_CASES and f.loss != 'none':
         f.challenge_refusal = challenge
-    else:
+    # Instrumentation precedes _configure, which sets drift from the variant.
+    if not hasattr(f, 'challenge_refusal') or f.variant.endswith(('-after-capture', '-after-capture-later')):
         stack.enter_context(patch.object(task_pause, 'eligible', deciding))
+
+
+def _feedback_ranges(f: Any, proof: Any, prove: Any, *args: Any, **kwargs: Any) -> Any:
+    """Check the actual indexed pages, including misses on both sides of the clear."""
+    from runtime.workflows.sequential_history import _sql_budgets
+
+    ranges = [
+        ('task_attribute_key_owners', "key='label'", 'sqlite_autoindex_task_attribute_key_owners_1'),
+        ('task_attribute_definition_versions', f"definition_id='{f.definition['definition_id']}'",
+         'sqlite_autoindex_task_attribute_definition_versions_1'),
+        ('audit_log', "task_id='config:task_attributes' AND action='org_config_write'", 'idx_audit_log_task_id'),
+    ]
+    if f.variant in DIRECT_ARCHIVE:
+        ranges.append(('tasks', f"parent_task_id='{f.parent}'", 'idx_tasks_parent'))
+    pages = {table: [] for table, _, _ in ranges}
+
+    def trace(sql: str) -> None:
+        for table, predicate, _ in ranges:
+            if f'FROM "{table}"' in sql and f'WHERE ({predicate}) AND rowid>=' in sql:
+                conn, meter = _sql_budgets.get()[-1]
+                assert conn is proof.conn and meter is proof.budget and conn.in_transaction and f.db._lock._is_owned()
+                pages[table].append((sql, meter.traversed, meter.accepted_rows))
+
+    with f.db.observe_trace(trace) as observed:
+        result = prove(proof, *args, **kwargs)
+    assert not observed.failed
+    with closing(_reader(f)) as peer:
+        peer.execute('BEGIN')
+        for table, predicate, index in ranges:
+            ids = [i for i, in peer.execute(f'SELECT rowid FROM {table} WHERE {predicate} ORDER BY rowid')]
+            probes = pages[table]
+            assert ids and len(probes) == len(ids) + 1, (table, len(ids), len(probes))
+            for n, (sql, work, count) in enumerate(probes):
+                start = ids[n - 1] + 1 if n else -(1 << 63)
+                assert f'rowid>={start} ORDER BY rowid' in sql
+                assert any('SEARCH' in detail and index in detail for *_, detail in peer.execute(
+                    'EXPLAIN QUERY PLAN ' + sql))
+                if n:
+                    assert work > probes[n - 1][1] and count == probes[n - 1][2] + 1
+    owner = kwargs['invocation']
+    gate = ('refusal' if proof.refusal_check else 'claim' if owner.commit_entered else
+            'prepare' if owner.join_owner else 'selection')
+    print('VALIDATION indexed through miss', f.mode, gate, {k: len(v) for k, v in pages.items()}, flush=True)
+    return result
 
 
 def _carrier_noise(f: Any) -> None:
@@ -7056,10 +7708,15 @@ def _join_comparisons(f: Any, owner: Any, gate: str, check: Any) -> None:
         notice, = peer.execute("SELECT notification_id FROM workflow_seq_consumed_notifications "
                                "WHERE initiator_task_id=?", (f.parent,)).fetchone()
         assert proof[13][0][1] == notice
-        ids = f.members if f.scenario == 'recovered-last' else [f.children[0], f.next_leg]
+        ids = ([f.trigger] if f.variant in SOLE else f.members if f.scenario == 'recovered-last'
+               else [f.children[0], f.next_leg])
         members = proof[14]
         assert [m[0] for m in members] == ids
         for member in members:
+            if f.variant in SOLE_STOPS:
+                assert member[1:4] == (None, None, f.stop_id)
+                assert not peer.execute('SELECT id FROM task_results WHERE task_id=?', (member[0],)).fetchone()
+                continue
             assert peer.execute('SELECT t.current_session_id,r.id,t.assigned_agent FROM tasks t JOIN task_results r '
                                 'ON t.id=r.task_id AND t.current_session_id=r.session_id AND t.assigned_agent=r.agent '
                                 'WHERE t.id=?', (member[0],)).fetchall() == [(member[1], member[2], member[4])]
@@ -7067,7 +7724,8 @@ def _join_comparisons(f: Any, owner: Any, gate: str, check: Any) -> None:
     writes = f.conn.total_changes
     for label, index, other in (
         ('bridge', 1, None), ('result', 11, result - 1), ('step', 12, step - 1),
-        ('spend', 13, ()), ('member', 14, members[:-1]), ('origin', 16, ()), ('generation', 18, -1),
+        ('spend', 13, ()), ('member', 14, members[:-1]), ('origin', 16, (-1,) if f.variant in SOLE else ()),
+        ('generation', 18, -1),
     ):
         assert proof[index] != other
         altered = (*proof[:index], other, *proof[index + 1:])
@@ -7076,6 +7734,14 @@ def _join_comparisons(f: Any, owner: Any, gate: str, check: Any) -> None:
             assert _logical_owner(owner) == logical and not check(), (label, gate)
             assert owner.join_owner == (roster, altered, payments)
         assert len(f.mail_reads) > prior and f.mail_reads[-1] == ('clear', False)
+    if f.variant in SOLE:
+        # Change only the current policy witness, preserving the same
+        # resolved names, task fingerprint, member and charge history.
+        pair = f.db.get_reviewer_agents_pair()
+        changed = pair | {'reviewer_agents': pair.get('reviewer_agents', '[]') + ' '}
+        with patch.object(f.db, 'get_reviewer_agents_pair', return_value=changed) as read:
+            assert _logical_owner(owner) == logical and not check() and read.called
+            assert owner.join_owner is captured
     # A valid event witness is a different purpose even with identical task bytes.
     with patch.object(owner, 'event_owner', (proof[1], roster, (f.previous, f.step, result, None, (notice,)))):
         assert _logical_owner(owner) == logical and not check()
@@ -7086,8 +7752,14 @@ def _join_comparisons(f: Any, owner: Any, gate: str, check: Any) -> None:
     last = members[-1]
     f.conn.execute('SAVEPOINT join_verdict').close()
     try:
-        with closing(f.conn.execute("UPDATE task_results SET verdict='REQUEST_CHANGES' WHERE id=? "
-                                   "AND task_id=? AND verdict IS NOT 'REQUEST_CHANGES'", (last[2], last[0]))) as cur:
+        if f.variant in SOLE_STOPS:
+            update = ("UPDATE audit_log SET id=(SELECT max(id)+1 FROM audit_log) "
+                      "WHERE id=? AND task_id=? AND action='task_cancelled'", (last[3], last[0]))
+        else:
+            verdict = 'APPROVE' if f.variant == 'sole-mismatch' else 'REQUEST_CHANGES'
+            update = ('UPDATE task_results SET verdict=? WHERE id=? AND task_id=? AND verdict IS NOT ?',
+                      (verdict, last[2], last[0], verdict))
+        with closing(f.conn.execute(*update)) as cur:
             assert cur.rowcount == 1
         reached = len(f.mail_reads)
         assert _logical_owner(owner) == logical and not check() and len(f.mail_reads) > reached
@@ -7103,7 +7775,7 @@ async def _unknown_join(f: Any) -> None:
 
     task = f.db.get_task(f.parent)
     assert (task.status, task.block_kind, task.current_session_id, task.orchestration_step_count) == (
-        'in_progress', 'delegated', f.previous, 4 if f.variant == 'direct-archive-history' else 3)
+        'in_progress', 'delegated', f.previous, 4 if f.variant in HISTORY else 3)
     before = _watermark(f), _attempts(f)
     entry, = before[0]['journal']
     assert entry['phase'] == 'unknown' and entry['context']['execution_unknown']
@@ -7111,11 +7783,12 @@ async def _unknown_join(f: Any) -> None:
     if f.phase == 'reopen':
         assert not f.queue._native_work and not f.org._native_task_users
         assert not f.org.orchestrator._team_moves._reservations
+    release = 4 if f.variant == 'direct-third' else 2
     await sweep_sequential(f.org, f.queue, publish=True)
-    await discover_root_pause_work(f.org, f.queue, f.parent, 2)
+    await discover_root_pause_work(f.org, f.queue, f.parent, release)
     with closing(_reader(f)) as peer:
         assert peer.execute('SELECT held,generation,release_pending_generation FROM task_pause_controls '
-                            'WHERE root_task_id=?', (f.parent,)).fetchone() == (0, 2, 2)
+                            'WHERE root_task_id=?', (f.parent,)).fetchone() == (0, release, release)
     assert before == (_watermark(f), _attempts(f)) and not f.queue._pending_counts
     print('JOIN unclosed preparation retained', f.mode, entry['id'], flush=True)
 
@@ -7554,6 +8227,9 @@ async def _refusals(f, key):
     historical = f.scenario == HISTORICAL
     paused = historical or f.scenario in PAUSED_REFUSALS or refusal.endswith('-paused') or refusal in (
         'join-double', 'join-unknown')
+    # After the child's third debit, failure lost to Pause. Release is still pending
+    # when the parent encounters its own, independent first refusal.
+    generation = 2 if f.variant == 'direct-third' else 0
     fail = run_step._fail
     price = store.price_uncommitted
     prices = []
@@ -7569,10 +8245,13 @@ async def _refusals(f, key):
                 "AND action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused' "
                 "ORDER BY id", (key,))]
 
+    if f.variant == 'direct-third':
+        assert manager and control() == (0, 2, 2) and not receipts()
+
     def third(*args, **kwargs):
         assert not f.db._lock._is_owned() and args[1] == key
         assert [json.loads(r)['count'] for r in receipts()] == list(range(1, limit + 1))
-        assert not active and control() == (0, 0, None)
+        assert not active and control() == (0, generation, generation or None)
         if f.scenario == 'control-cancel':
             prior = receipts()
             with closing(sqlite3.connect(f.db_path, timeout=0)) as peer, peer:
@@ -7590,8 +8269,8 @@ async def _refusals(f, key):
             assert b_finished.wait(15) and receipts() == prior
             assert not tails and control() == (0, 0, None)
             return fail(*args, **kwargs)
-        assert store.control(f.parent, held=True, expected_generation=0, actor='founder', sessions=f.org.sessions)
-        assert control() == (1, 1, None)
+        assert store.control(f.parent, held=True, expected_generation=generation, actor='founder', sessions=f.org.sessions)
+        assert control() == (1, generation + 1, None)
         assert not fail(*args, **kwargs)
         return False
 
@@ -7820,17 +8499,20 @@ async def _refusals(f, key):
                         assert work in f.queue._native_work and work in f.org._native_task_users
                         assert work.run.done() and work.run.exception() is error and work.task.done()
                         if refusal == 'join-unknown':
-                            assert isinstance(error, WorkspaceNotInitialized) and control() == (1, 1, None)
+                            assert isinstance(error, WorkspaceNotInitialized) and control() == (1, generation + 1, None)
                             assert gates == ['debit', 'lost-held'] and not tails
                             owner, = attempts
                             entry, = _watermark(f)['journal']
                             charge, = map(json.loads, receipts())
                             assert charge['disposition'] == 'unclosed_preparation' and charge['count'] == 1
+                            if f.variant in RETIRED:
+                                assert charge['logical_owner'] != f.child_owner
+                                assert charge['first_cause'] == charge['refusal']
                             assert entry['id'] == charge['invocation_id'] == owner.identity
                             assert entry['session_id'] == charge['session_id'] == owner.session_id
                             assert owner.prepare_complete and not owner.launch_observed and not store._live
                             assert orch._team_moves._reservations[owner.identity].cleanup_failed
-                            assert store.control(key, held=False, expected_generation=1,
+                            assert store.control(key, held=False, expected_generation=generation + 1,
                                                  actor='founder', sessions=f.org.sessions)
                             await _unknown_join(f)
                             assert not tails and [json.loads(item) for item in receipts()] == [charge]
@@ -7909,6 +8591,9 @@ async def _refusals(f, key):
                 "ORDER BY id", (key,))]
         assert all(len({r[field] for r in rows}) == n for field in ('attempt_id', 'session_id', 'invocation_id'))
         assert len({r['logical_owner'] for r in rows}) == 1
+        if manager and f.variant in RETIRED:
+            assert n == 1 and rows[0]['logical_owner'] != f.child_owner
+            assert rows[0]['first_cause'] == rows[0]['refusal']
         assert all(r['first_cause'] == rows[0]['first_cause'] for r in rows)
         assert [r['attempt_id'] for r in rows] == [o.refusal_attempt_id for o in attempts]
         assert [r['session_id'] for r in rows] == [o.session_id for o in attempts]
@@ -7946,7 +8631,7 @@ async def _refusals(f, key):
                     assert len(f.puts) == puts and before == _watermark(f) and len(receipts()) == 1
                     assert not tails and not f.queue._pending_counts and f.actions == ['done']
                     if f.variant in TERMINAL_CASES:
-                        await _join_resume(f, 0, acknowledged=False)
+                        await _join_resume(f, generation, acknowledged=False)
                         assert before == _watermark(f) and len(f.puts) == puts and len(receipts()) == 1
                         assert f.db.get_task(key).block_kind == 'delegated' and not f.queue._pending_counts
                     print('ORIGINAL failure paid once, no discovery', f.mode, flush=True)
@@ -8146,7 +8831,8 @@ async def _refusals(f, key):
         assert (failed.current_session_id, failed.orchestration_step_count) == (f.previous, f.step)
         if join:
             assert failed.active_chain is None and failed.active_fanout is None
-            assert not any(e['action'] == 'fanout_join' for e in f.db.get_audit_logs(key))
+            joins = [e['id'] for e in f.db.get_audit_logs(key) if e['action'] == 'fanout_join']
+            assert joins == ([f.old_join] if hasattr(f, 'old_join') else [])
         if f.scenario != JOIN_EVENT:
             await _periodic(f)
             assert after == _watermark(f) and f.puts == f.takes
@@ -8873,6 +9559,79 @@ async def _event_across_join(f: Any) -> None:
         print('REFUSAL unread across live then, gated child retired', flush=True)
 
 
+async def _prior_terminal(f: Any) -> None:
+    """Close the preceding obligation on its own genuine step-three allocation and wake."""
+    f.actions.insert(0, 'delegate')
+    await _advance(f, 'delegate')
+    parent = f.db.get_task(f.parent)
+    assert parent.orchestration_step_count == 3 and parent.block_kind == 'delegated'
+    if f.variant in ('prior-carrier-later', 'sole-prior-carrier'):
+        f.members = json.loads(parent.active_fanout)['children_ids']
+        peer, f.sibling = f.members
+        f.inner, = f.db.get_children(f.sibling)
+        f.children.append(peer)
+        f.step, f.previous = 3, parent.current_session_id
+        f.permits.release()
+        assert await asyncio.wait_for(f.retired.get(), 45) == peer
+        if f.errors:
+            raise f.errors[0]
+        assert f.entries[-1][:2] == ('child', peer)
+        _fanout_parked(f)
+        await _advance(f, 'inner')
+        f.last_inner = json.loads(f.db.get_task(f.sibling).active_chain)['current_child_id']
+        _fanout_parked(f)
+        await _advance(f, 'last-inner')
+        assert f.db.get_latest_completion_report(f.last_inner).verdict == 'APPROVE'
+        carrier = f.db.get_task(f.sibling)
+        assert carrier.status == 'completed' and carrier.note == 'carrier chain complete'
+        assert not carrier.current_session_id and not carrier.active_chain and f.sibling not in f.takes
+        assert not f.db.get_latest_completion_report(f.sibling)
+        f.older = f.sibling
+        f.children.clear()
+        del f.step, f.previous
+    else:
+        f.older, = f.children
+        if f.variant in ('prior-retry', 'retry-stop'):
+            await _refuse_pending(f, f.older, 3)
+        else:
+            chain = json.loads(parent.active_chain)
+            assert chain['current_child_id'] == f.older and chain['step_index'] == 0 and chain['legs']
+            if f.variant == 'prior-refused':
+                await _refuse_pending(f, f.older, 1)
+            await _cancel_pending(f, f.older, queued=f.variant != 'prior-refused')
+            assert f.db.get_task(f.parent).active_chain is None
+        assert not any(e['action'] in ('session_start', 'session_end', 'completion_report')
+                       for e in f.db.get_audit_logs(f.older))
+        f.children.clear()
+    assert not _unread(f)
+    await _advance(f, 'delegate')
+    assert f.db.get_task(f.parent).orchestration_step_count == 4
+    if f.variant in ('prior-retry', 'retry-stop'):
+        prior, = f.deliveries
+        assert not prior.repair and prior.identity[11][0] == f.older and prior.identity[6] == 3
+    else:
+        assert not f.deliveries
+    with closing(_reader(f)) as reader:
+        events, _ = _step_records(reader, f.parent)
+        current = events[-1][0]
+        assert events[-1][2]['step_number'] == 4 and events[-2][2]['step_number'] == 3
+        if f.variant in ('prior-carrier-later', 'sole-prior-carrier'):
+            spawn, join = reader.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? "
+                "AND action IN ('fanout_spawned','fanout_join') ORDER BY id", (f.parent,)).fetchall()
+            assert events[-2][0] < spawn[0] < join[0] < current
+            assert spawn[1] == MANAGER and join[1] == 'orchestrator'
+            assert json.loads(spawn[2]) == dict(agent=MANAGER, width=2, children_ids=f.members)
+            assert json.loads(join[2])['children_ids'] == f.members
+            f.old_join = join[0]
+        else:
+            action = 'task_native_launch_boundary' if f.variant in ('prior-retry', 'retry-stop') else 'task_cancelled'
+            terminal, = reader.execute("SELECT max(id) FROM audit_log WHERE task_id=? AND action=?",
+                                       (f.older, action)).fetchone()
+            assert events[-2][0] < terminal < current
+            assert f.db.get_task(f.older).brief == f.db.get_task(f.children[0]).brief == 'ordinary work'
+    print('HISTORY proven step 3', f.mode, f.older, 'before', current, flush=True)
+
+
 async def _prefix(shell: dict, f: Any) -> None:
     if not getattr(f, 'pair', None):
         await _configure(shell, f)
@@ -8989,6 +9748,8 @@ async def _prefix(shell: dict, f: Any) -> None:
         assert f.db.get_task(f.older).status == 'completed' and f.db.get_task(f.parent).active_chain is None
         _settled(f, f.entries[-1][2])
         await _advance(f, 'delegate')
+    elif f.variant in HISTORY:
+        await _prior_terminal(f)
     elif f.scenario == 'manager-tail':
         await _producer_tail(f)
     elif f.variant.startswith('ordinary-source-'):
@@ -9006,9 +9767,56 @@ async def _prefix(shell: dict, f: Any) -> None:
         with closing(_reader(f)) as reader:
             _applied_receipt(f, reader)
         print('SPENT acknowledged after committed spawn', f.receipt, f.spawn[1], flush=True)
+    if f.variant == 'legacy-joint':
+        f.members = json.loads(parent.active_fanout)['children_ids']
+        f.sibling = f.members[0]
+        f.children.append(f.sibling)
+        f.inner, = f.db.get_children(f.sibling)
+        f.joint_trigger = f.inner
+        await _terminal_chain(f, f.sibling, f.inner)
+        _fanout_parked(f)
+        assert shell['s6queue'](f) == [f.members[1]]
+        f.sibling = f.members[1]
+        await _manager_failure(f)
+        assert all(f.db.get_task(key).status == 'failed' for key in f.members)
+        assert f.db.get_task(f.sibling).note != f.reason
+        _original_ready(f)
+        return
+    if f.variant == 'plain-prior-stop':
+        assert f.step == 4 and not parent.active_chain and not parent.active_fanout
+        current, = f.children
+        await _advance(f, 'child')
+        assert f.db.get_task(current).status == 'completed' and not _unread(f)
+        if not f.queue._queue.qsize():
+            assert not f.deliveries and f.takes == f.puts
+            assert f.db.get_task(f.parent) == parent and not f.queue._pending_counts
+            print('PLAIN no put after terminal worker', f.mode, current, flush=True)
+        assert f.queue._queue.qsize() == 1, 'missing original tagged return for current worker'
+        delivery = _queued_return(f)
+        assert not delivery.repair and delivery.identity[11][0] == current and delivery.identity[6] == 4
+        from runtime.orchestrator.prompt_loader import load_agent_with_revision
+        from runtime.orchestrator.canonical_roster import canonical_roster
+        with canonical_roster(f.org.orchestrator._paths.root):
+            manager = load_agent_with_revision(f.org.orchestrator._paths, MANAGER)
+            with f.db._lock:
+                _dispatch_checks(f, parent, manager)
+        return
     if f.variant in DIRECT_TERMINALS:
         assert f.entries[-1][:3] == ('delegate', f.parent, f.previous)
         await _terminal_chain(f, f.parent, f.children[0])
+        if f.loss == 'join-readback':
+            work = f.retained_failure
+            before = _watermark(f), _attempts(f)
+            f.permits.release()
+            await _worker_returned(f)
+            _no_entry(f, *before)
+            assert work in f.queue._native_work and work in f.org._native_task_users
+            assert not f.queue._pending_counts and f.takes == f.puts and f.actions == ['done']
+            assert f.db.get_task(f.parent).block_kind == 'delegated'
+            assert not any(e['action'] == 'task_native_launch_boundary' and e['payload']['kind'] == 'refused'
+                           for e in f.db.get_audit_logs(f.parent))
+            print('PENDING retained producer veto on original take', f.mode, flush=True)
+            return
         _original_ready(f)
         return
     if f.scenario == 'recovered-final':
@@ -11915,6 +12723,14 @@ def _dispatch_checks(f: Any, task: Any, manager: Any, owner: Any = None,
                  "current_session_id,'private','provider',created_at,coalesce(completed_at,created_at),? FROM tasks "
                  "WHERE id=?", ('callback_accepted' if key == current else 'claimed', key)),
             ])
+    if f.variant == 'plain-prior-stop':
+        checks = [
+            ('ordinary_child_ambiguous', "DELETE FROM audit_log WHERE task_id=? AND action='task_cancelled'", (f.older,)),
+            ('ordinary_child_ambiguous', "UPDATE audit_log SET id=(SELECT max(id)+1 FROM audit_log) "
+             "WHERE task_id=? AND action='task_cancelled'", (f.older,)),
+            ('ordinary_child_owner', 'UPDATE tasks SET note=? WHERE id=?',
+             (f'Delegated to {WORKER} (child={f.older})', f.parent)),
+        ]
     prove = _Dispatch.prove
     reached = []
 
@@ -12278,15 +13094,20 @@ async def _finish(f: Any) -> None:
             await f.startup.aclose()
     elif f.loss.startswith('join-'):
         if f.variant in TERMINAL_CASES:
-            assert f.scenario in (*RECOVERED_FANOUT, 'direct-terminal')
+            assert f.scenario in (*RECOVERED_FANOUT, 'direct-terminal', 'joint')
         else:
             assert f.scenario in ('recovered-then', 'recovered-final', 'recovered-last')
-        assert f.phase == 'intact' and f.step == (4 if f.variant == 'direct-archive-history' else 3) and not _unread(f)
+        assert f.phase == 'intact' and f.step == (4 if f.variant in HISTORY else 3) and not _unread(f)
         await _refusals(f, f.parent)
         if f.variant in TERMINAL_CASES:
+            if getattr(f, 'drift', None) == 'after-capture':
+                assert f.restored_label['version'] == 3
             assert f.challenges == (['debit', 'failure'] if f.loss == 'join-prepared' else ['debit'])
-            assert f.actions == ['done'] and f.takes.count(f.parent) == f.step + 1
-            return
+            assert f.actions == ['done']
+            if f.loss not in LIVE_RELEASE:
+                assert f.takes.count(f.parent) == f.step + 1
+                return
+            assert f.variant == 'sole-match' and f.takes.count(f.parent) == f.step + (1 if f.loss == 'join-sweep' else 2)
         if f.variant in PAID_CONTROLS and f.variant.startswith('cancel-'):
             assert f.db.get_task(f.parent).status == 'cancelled' and f.actions == ['done']
             return
@@ -12399,7 +13220,8 @@ async def _finish(f: Any) -> None:
     parked = f.ending == 'escalate'
     if hasattr(f, 'challenges'):
         middle = ['prepare'] if f.variant in ('inherit', 'retry-blocked', *CARRIER_RANGES, *TERMINAL_CASES) else []
-        assert f.challenges == ['selection', *middle, 'claim'], f.challenges
+        expected = ['debit'] if f.variant == 'sole-match' and f.loss in LIVE_RELEASE else ['selection', *middle, 'claim']
+        assert f.challenges == expected, f.challenges
     assert not f.actions and parent.status.value == ('escalated' if parked else 'completed')
     assert parent.block_kind is None and (parent.completed_at is None) == parked
     if parked:
@@ -12445,12 +13267,16 @@ async def _finish(f: Any) -> None:
         assert counts == (1, 4, 11, 1), counts
     elif f.scenario == 'later':
         assert f.step == 5 and len(set(f.children)) == 2 and counts == (1, 4, 12, 1), counts
+    elif f.variant == 'plain-prior-stop':
+        assert f.step == 4 and counts == (1, 4, 10, 1), counts
     elif f.variant in TERMINAL_CASES:
         # Start, four visits, wait, delegate, done. Count real sibling and
         # trigger results separately from the empty-SID feedback.
         extra = int(f.variant not in DIRECT_TERMINALS) + int(f.variant.endswith('-later'))
         extra += int(f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, *ADMISSION_FAILURES))
-        extra += int(f.variant in DIRECT_ARCHIVE) + 2 * int(f.variant == 'direct-archive-history')
+        extra += int(f.variant in DIRECT_ARCHIVE) + int(f.variant in SOLE_RESULTS)
+        extra += int(f.variant in HISTORY) + int(f.variant == 'direct-archive-history')
+        extra += 3 * int(f.variant in ('prior-carrier-later', 'sole-prior-carrier'))
         if f.variant in MANAGER_FAILURES:
             extra += 2 * (f.variant != 'manager-first-rc') + int(f.variant not in NO_POST)
         assert counts == (1, 4, 8 + extra, 1), counts
@@ -12480,10 +13306,15 @@ async def _finish(f: Any) -> None:
                 and call.kwargs['result_row_id'] == result_id]) == 1
     step, = [r for r in events if r['action'] == 'orchestration_step' and r['payload']['step_number'] == f.step + 1]
     assert step['payload']['decision']['action'] == f.ending
+    if getattr(f, 'drift', None) == 'after-capture':
+        assert f.restored_label['version'] == 3
+    if f.variant in DIRECT_ARCHIVE:
+        from runtime.orchestrator.task_prompt_headers import _build_prior_steps_from_db
+        assert not any(row.action == 'feedback' for row in _build_prior_steps_from_db(f.org.orchestrator, f.parent))
     begin, = [r for r in events if r['action'] == 'session_start' and r['payload']['session_id'] == sid]
     end, = [r for r in events if r['action'] == 'session_end' and r['id'] > begin['id']]
     assert begin['agent'] == end['agent'] == MANAGER and 'session_id' not in end['payload']
-    if f.scenario == 'legacy':
+    if f.scenario == 'legacy' or f.variant in LEGACY_FAILURES:
         assert not parked and not f.db.get_authority_policy_v2_attempt_for_result(result_id)
     elif f.scenario == 'peer-malformed-reverse':
         # The winner committed before the peer. Duplicate members veto even
@@ -12529,7 +13360,11 @@ async def _finish(f: Any) -> None:
         extra += 1
     if f.variant in TERMINAL_CASES:
         extra += int(f.variant in CARRIER_FAILURES or f.variant in MANAGER_FAILURES and f.variant != 'manager-first-rc')
-        extra += int(f.variant.endswith('-later')) + int(f.variant in ('direct-archive-history', 'carrier-validation'))
+        extra += int(f.variant.endswith('-later')) + int(f.variant in (*HISTORY, 'carrier-validation'))
+        extra += 3 * int(f.variant in ('prior-carrier-later', 'sole-prior-carrier'))
+        extra += 2 * int(f.variant == 'legacy-joint')  # manager sibling and passive carrier's first leg
+    elif f.variant == 'plain-prior-stop':
+        extra += 1
     elif f.variant in INNER_MEMBERS:
         extra += 1 + int(f.variant in PIPELINES[1:]) + int(f.variant == 'pipeline-sparse')
     if f.variant == 'superseded':
@@ -12841,6 +13676,14 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                     assert not shell['usage_failures'], shell['usage_failures']
                     return
                 if not restore:
+                    if variant == 'direct-refused' and loss == 'join-readback':
+                        try:
+                            await _prefix(shell, f)
+                        finally:
+                            retained = getattr(f, 'retained_failure', None)
+                        assert retained is not None and not f.errors and not shell['usage_failures']
+                        assert all(handle.poll() is not None for handle in f.handles.values())
+                        return
                     await _prefix(shell, f)
                     if paired:
                         await _finish(f)
@@ -12957,8 +13800,13 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                         try:
                             await _finish(f)
                             if hasattr(f, 'retry_reads'):
-                                target = WORKER if f.variant == 'retry-blocked' else 's3_alt'
-                                assert (f.parent, target) in f.retry_reads and (f.parent,) in f.retry_reads
+                                if f.variant in ('prior-retry', 'retry-stop'):
+                                    assert f.retry_before[f.parent, WORKER] == [f.older]
+                                    assert f.retry_reads and set(f.retry_reads) == {(f.parent, WORKER)}
+                                    assert f.prior_reads and set(f.prior_reads) == {(f.parent, WORKER)}
+                                else:
+                                    target = WORKER if f.variant == 'retry-blocked' else 's3_alt'
+                                    assert (f.parent, target) in f.retry_reads and (f.parent,) in f.retry_reads
                                 if f.loss == 'join-capacity':
                                     assert f.challenges == ['debit', 'failure']
                                 print('RETRY populations', f.mode, f.retry_before, len(f.retry_reads), flush=True)

@@ -983,6 +983,18 @@ leg directly and inside a carrier. Separate attachment validation
 failure from a denied insert and rollback. Archive a future attribute
 before the first or later advance in both shapes. Check the older
 identical delegate at step four and reject an unresolved twin.
+Include prior unstarted cancellation, joined pipeline and exhausted
+worker retry. Check a repeated plain delivery and the separate one-leg
+chain with an empty or supplied expectation. Compare valid legacy JSON
+with parser fallback in both closing orders. Retire pending capacity
+refusals before cancellation and challenge both live registrations.
+Keep the parent's count and first cause independent.
+
+Exercise whole-map attribute drift on direct and passive advances.
+Bracket actual validation and rollback with definition edits. Compare
+the ordered exception to the winning clear and require one possible
+history for every field. Check configuration and version seeks through
+their terminal misses. Preserve post-clear and post-selection edits.
 Challenge the stored evidence at selection, preparation, claim and both
 refusal writers. Require the original claim before POST, applied result
 and idle reopen, or the precise refusal without paid rediscovery.

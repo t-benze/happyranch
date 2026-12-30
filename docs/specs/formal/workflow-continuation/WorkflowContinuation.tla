@@ -98,23 +98,28 @@ OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancell
 SourceFinalOnly == sourceDone => genuineDone /\ ordinary = 0 /\ Active = {}
 Spec == Init /\ handoff = "idle" /\ [][Next /\ UNCHANGED handoff]_<<vars,handoff>>
 
-\* One consumed receipt. The two paid cases start after a complete join,
+\* One consumed receipt. Paid cases start after a complete join,
 \* one pre-reservation debit and positive proof of retirement on boot.
-PaidKinds == {"paidThen","paidFanout"}
+PaidKinds == {"paidThen","paidFanout","paidSole"}
 FeedbackKinds == {"directFeedback","carrierFeedback"}
-StoppedChains == {"cancelled","innerCancelled","admissionFailed"} \cup FeedbackKinds
-Fanouts == {"fanout","manager","carrier","managerDenied","managerNoReport",
+StoppedChains == {"cancelled","retiredStop","soleStop","innerCancelled","admissionFailed"} \cup FeedbackKinds
+Fanouts == {"fanout","manager","carrier","managerDenied","legacyDenied","managerNoReport",
             "innerCancelled","admissionFailed","carrierFeedback"}
-OriginalKinds == {"then","final","mismatch","rollback","failed"} \cup Fanouts \cup StoppedChains
+OriginalKinds == {"then","final","soleMatch","soleMismatch","mismatch","rollback","failed"} \cup Fanouts \cup StoppedChains
+\* Tightening B and failing validation can straddle one another.
+\* The reader sees the same trigger, edit, clear order in either case.
+Bound == handoff.binding \in {"valid","provedPrior"}
 JoinInit == handoff \in {
     [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
      binding |-> a, original |-> FALSE, advanced |-> 0, claims |-> 0, stale |-> FALSE,
      sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired" ELSE "live",
      validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
      ticks |-> {}, paid |-> k \in PaidKinds, cleared |-> FALSE, feedback |-> "none",
-     pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0] :
+     pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0,
+     ordering |-> "noEdit", observed |-> "none", errors |-> "none"] :
     k \in OriginalKinds \cup PaidKinds,
-    a \in {"valid","outsideAllocation","wrongSelection","ambiguousMember","missingEnd"},
+    a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",
+          "missingEnd","fallback","retainedChild","impossibleMap"},
     b \in BOOLEAN, s \in BOOLEAN}
 BootRetry == /\ handoff.busy /\ handoff.phase = "select"
              /\ handoff' = [handoff EXCEPT !.busy = FALSE]
@@ -125,7 +130,7 @@ Validate == /\ handoff.validation = "pending"
                    handoff' = [handoff EXCEPT !.validation = result]
 Wire == /\ ~handoff.wired
         /\ handoff' = [handoff EXCEPT !.wired = TRUE]
-JoinReady == handoff.validation = "success" /\ handoff.wired /\ handoff.binding = "valid"
+JoinReady == handoff.validation = "success" /\ handoff.wired /\ Bound
 Select == /\ ~handoff.busy /\ handoff.phase = "select" /\ handoff.current
           /\ handoff.drained /\ JoinReady
           /\ handoff' = [handoff EXCEPT !.phase = "effect", !.selected = @+1]
@@ -145,11 +150,22 @@ Effect(fence) ==
                      [] handoff.kind \in (Fanouts \ StoppedChains) -> "siblings"
                      [] handoff.kind \in PaidKinds -> "wake"
                      [] OTHER -> "clear"]
+Tighten == /\ handoff.phase = "trigger" /\ handoff.kind \in FeedbackKinds
+           /\ handoff.ordering = "noEdit"
+           /\ handoff' = [handoff EXCEPT !.ordering =
+                  IF handoff.observed = "none" THEN "editFirst" ELSE "rollbackFirst"]
+Rollback == /\ handoff.phase = "trigger" /\ handoff.kind \in FeedbackKinds
+            /\ handoff.observed = "none"
+            /\ handoff' = [handoff EXCEPT !.observed =
+                   IF handoff.ordering = "noEdit" THEN "A" ELSE "A+B"]
 \* A cancelled member or failed admission has no successor. The winning
 \* clear also writes any late feedback, before the outer barrier can open.
 ClearTerminal(fence) ==
     /\ handoff.phase = "trigger" /\ (handoff.current \/ ~fence)
+    /\ (handoff.kind \in FeedbackKinds =>
+          handoff.ordering # "noEdit" /\ handoff.observed # "none")
     /\ handoff' = [handoff EXCEPT !.cleared = TRUE, !.stale = ~handoff.current,
+         !.errors = handoff.observed,
          !.feedback = CASE handoff.kind = "directFeedback" -> "sameStepAndResult"
                         [] handoff.kind = "carrierFeedback" -> "stepZero"
                         [] OTHER -> "none",
@@ -190,7 +206,8 @@ JoinClaim(fence) == /\ handoff.taken /\ (handoff.current \/ ~fence)
                     /\ handoff' = [handoff EXCEPT !.phase = "done", !.claims = @+1,
                                     !.taken = FALSE, !.stale = ~handoff.current]
 Serve(fence) == BootRetry \/ Validate \/ Wire \/ JoinDrain \/ Select \/ Effect(fence)
-                \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ ClearTerminal(fence) \/ ReadyToWake(fence)
+                \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ Tighten \/ Rollback
+                \/ ClearTerminal(fence) \/ ReadyToWake(fence)
                 \/ Retirement \/ JoinPut(TRUE,fence) \/ JoinPut(FALSE,fence) \/ JoinTake
                 \/ (handoff.phase # "done" /\ JoinClaim(fence))
 JoinSpec ==
@@ -204,6 +221,10 @@ UncheckedJoin ==
 JoinOwner ==
     /\ ~handoff.stale /\ handoff.advanced \in 0..1 /\ handoff.claims \in 0..1
     /\ (handoff.advanced = 1 => handoff.kind = "then")
+    /\ (handoff.selected = 1 => handoff.binding \in {"valid","provedPrior"})
+    /\ IF handoff.cleared /\ handoff.kind \in FeedbackKinds
+       THEN handoff.errors = (IF handoff.ordering = "rollbackFirst" THEN "A" ELSE "A+B")
+       ELSE handoff.errors = "none"
     /\ (handoff.cleared => handoff.kind \in StoppedChains /\ handoff.advanced = 0)
     /\ ((handoff.feedback = "sameStepAndResult") = (handoff.cleared /\ handoff.kind = "directFeedback"))
     /\ ((handoff.feedback = "stepZero") = (handoff.cleared /\ handoff.kind = "carrierFeedback"))
@@ -222,7 +243,7 @@ JoinPublication ==
     /\ IF handoff.kind \in PaidKinds THEN handoff.puts \in 0..2
        ELSE handoff.puts \in 0..handoff.selected
 JoinProgress == <>(~handoff.current \/ handoff.validation \in {"invalid","exhausted"}
-                    \/ handoff.binding # "valid" \/ handoff.producer = "unsafe"
+                    \/ ~Bound \/ handoff.producer = "unsafe"
                     \/ handoff.claims = 1)
 KeepTake == (handoff.original /\ handoff.phase = "published" /\ ~handoff.pending)
             => handoff.taken

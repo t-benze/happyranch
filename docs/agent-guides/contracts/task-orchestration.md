@@ -1201,6 +1201,11 @@ membership in the same transaction. These outcomes alone grant no retry.
 For a failed child manager, match the bound session to its own start
 and same-agent end. A completed non-root escalation or refused supersede
 needs its exact report, applied decision and corresponding failure note.
+A structured decision takes precedence. On a legacy binding with a NULL
+decision column, require an unambiguous JSON object in the summary that
+validates as a native next step, including every supersession attestation.
+Compare the full normalized decision to the final applied step. A fallback
+escalation can produce the same reason and still lacks that evidence.
 After the parent's first debit, startup can close the failed manager's
 escalation attempt. Discovery distinguishes the later `owner_lost`
 stage and `cancelled` receipt from the attributed POST by matching the
@@ -1218,17 +1223,42 @@ instead lose its next leg to validation or an insert rollback. Both
 leave the same admission failure after a winning clear. Check the exact
 trigger and absence of a successor. A lost clear cannot wake the parent.
 
-A late refusal of an archived attribute appends feedback at the original
-step number. The direct manager keeps the authorizing decision and gains
-one later, empty-session result with the same reason and zero confidence.
-Feedback replaces the note naming the first delegate. Exhaust the metered
-parent range, excluding proved source carriers and children with verified
-earlier starts. Require a unique first member and the complete ordered
-advance history through the trigger. A delayed start cannot rule out a
-rival. Ambiguity or exhaustion blocks the handoff. For a passive carrier,
-the clear records step-zero feedback and terminal failure together,
-without a carrier result. Match the exact proposed field and archived
-definition in either case.
+A non-null first expectation, including the empty string, creates a
+chain even with no later legs. Its untagged take binds the sole member,
+verdict or cancellation control, policy and payments. With neither an
+expectation nor later legs, require a tagged return for the current worker.
+
+In both selectors, a terminal child's current session start before the
+decision proves earlier insertion. Without a start, prove the earlier
+allocation and cancellation or complete no-launch failure, or match a
+passive pipeline to its ordered spawn, inner outcomes and earlier join.
+Keep these children in prompt history without repeating a join. Exclude
+workflow carriers by their own membership. Exhaust the metered parent
+range and require unique membership. A delayed start, a task ID or the
+delegate note cannot resolve a rival. Reconstruct retry selection against
+the population before insertion. Revision accounting still counts the
+earliest completed or failed direct child, including a workflow carrier.
+
+A future attribute can validate at proposal time and fail on advance.
+The direct manager keeps the authorizing decision and gains one feedback
+step at the same number and one later empty-session result with the same
+reason and zero confidence. Feedback replaces the delegate note. A passive
+carrier records step-zero feedback and terminal failure together without a
+result. Verify the complete advance prefix, trigger, winning clear and
+absence of a successor in either case.
+
+The failed validation rolls back before the clear. No validation version
+survives. Seek the reserved key owners and contiguous immutable versions
+for the proposal, preserving relative insertion order within that table.
+Use configuration audits and witnessed value assignments to constrain
+the order. Direct definition edits can lack a configuration audit.
+Require one valid proposal and a later possible state between trigger
+and clear producing the whole ordered error map, including correct paths,
+reason order and valid omissions. Compare all persisted copies. An edit
+between rollback and clear can have the same durable order as one just
+before validation. Either complete outcome can be genuine. Never align
+row IDs across tables or infer the instant from timestamps. Incomplete,
+inconsistent or exhausted evidence withholds the handoff.
 
 For a previously charged successful join, Resume can acknowledge an actual
 put or a matching pending generic item. The unheld root writer compares
@@ -1264,8 +1294,13 @@ For each fanout member and advanced leg, check admission and each ordered
 attachment link after the originating step or prior report and before
 `fanout_spawned` or `chain_auto_advance`. A launch boundary or session
 start must follow that announcement. The initial delegate has no such
-announcement, so its first launch bounds the allocation records. For
-a pending first leg cancelled before launch, use the cancellation instead.
+announcement. Its first attempt bounds allocation, or the cancellation
+itself when no attempt occurred. A pending leg can have refused attempts
+before cancellation. Recheck the entire ordered prefix against its pending
+owner, unique attempt identities, bounded counts and first cause. Require
+independent retirement of both queue and attachment registrations, even
+when preparation never installed an invocation pointer. The parent pays
+only for its own attempts.
 
 The child can complete through a consumed Codex recovery. Match its
 original worker and recovery starts, ends, agent, exact accepted result,

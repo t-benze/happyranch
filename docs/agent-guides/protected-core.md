@@ -22,7 +22,7 @@ this QA step, in addition to the existing review and delivery gates.
 | `runtime/orchestrator/launch_refusals.py` | Checks spent attempts before preparation and verifies current ownership at debit and failure. |
 | `runtime/orchestrator/run_step.py` | Carries the consumed receipt and current roster through recovered joins and conditionally fails the current owner. |
 | `runtime/workflows/sequential_initiator.py` | Distinguishes ordinary membership from mail and control in the source snapshot. |
-| `runtime/orchestrator/ordinary_return.py` | Verifies current membership, terminal reports or failure without POST, cancellation, refused advances, feedback and producer retirement for a wait-set owner. Associates paid join retries only with eligible successful worker outcomes. |
+| `runtime/orchestrator/ordinary_return.py` | Verifies current and historical membership, one-leg chains, terminal reports including legacy decisions, failure without POST, cancellation after refusal, producer retirement and ordered attribute feedback for a wait-set owner. Associates paid join retries only with eligible successful worker outcomes. |
 | `runtime/orchestrator/workflow_continuation.py` | Rechecks source authority and delivery under the roster and DB locks during discovery, prompt preparation and saved-result consumption. |
 | `runtime/orchestrator/task_pause.py` | Fences stale deliveries at the native claim and preserves Resume release intent across publication failures. |
 | `runtime/daemon/queue.py` | Retains original takes through producer retirement, joins native heartbeats on the captured attachment and fences paid puts and pending matches through their actual loop callbacks. |

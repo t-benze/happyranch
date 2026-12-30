@@ -1899,8 +1899,13 @@ recheck legacy ownership before its wake. Both chain advance and conditional
 clear recheck the reviewer policy and receipt in their writer. A lost
 advance has no effect. A rolled-back insertion still needs a matching
 clear before a wake. Cancellation must name the current pending leg.
-For late attribute feedback, verify the exact trigger, winning clear
-and ordered membership again at each admission or refusal writer.
+A pre-reservation refusal can leave that leg pending. Check each debit
+before the control and exclude live custody in both the queue and the
+attachment. A lost readback can retain a worker without an invocation
+pointer. Keep child charges separate from the returning manager.
+For late attribute feedback, verify the exact trigger, winning clear,
+ordered membership and a coherent validation history again at each
+admission or refusal writer.
 Neither cancellation nor feedback supplies a paid retry.
 Fanout keeps both members through the last sibling
 until the manager claim records and clears the join. Release the roster
