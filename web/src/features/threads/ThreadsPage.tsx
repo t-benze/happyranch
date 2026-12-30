@@ -2215,10 +2215,11 @@ function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCoun
     () => new Set([...pairLiveAgents, ...inferredInFlight.map((s) => s.agent_name)]),
     [pairLiveAgents, inferredInFlight],
   );
-  const inFlightKey =
-    pairLive.map((e) => `${e.agent_name}:${e.state}`).join(',') +
-    '|' +
-    inferredInFlight.map((s) => `${s.agent_name}:${s.purpose}:${s.status}`).join(',');
+  // A new range can replace a caption in the same keyed activity row.
+  const inFlightKey = JSON.stringify([
+    pairLive.map((e) => [e.agent_name, e.state, e.from_seq, e.through_seq, e.coalesced_message_count, e.started_at]),
+    inferredInFlight.map((s) => [s.agent_name, s.purpose, s.status, s.started_at]),
+  ]);
 
   const typingAria = (agent: string, working: boolean) =>
     working

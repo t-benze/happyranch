@@ -73,9 +73,7 @@ export function useTranscriptPosition(state: TranscriptState) {
     let held = false;
     let frame: number | undefined;
     let expected = 0;
-    let previousEnd = 0;
-    let previousWidth = 0;
-    let previousRowsHeight = 0;
+    let previousLayout = { end: 0, target: 0, width: 0, rowsHeight: 0, activityHeight: 0, inFlightKey: '' };
     let anchor: Anchor | null = null;
 
     function cancelRelease() {
@@ -130,7 +128,7 @@ export function useTranscriptPosition(state: TranscriptState) {
         // A downward wheel can stop at the rounded difference of the
         // fractional boxes, one pixel before the separately rounded end.
         // This borderless pane must have stable reach and no compensation.
-        const reachedEdge = top > expected && end === previousEnd && !extra &&
+        const reachedEdge = top > expected && end === previousLayout.end && !extra &&
           top === end - 1 && top === Math.round(extent - box.height);
         if (top === end || reachedEdge || (anchor === null && top > expected)) anchor = null;
         else anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
@@ -147,24 +145,30 @@ export function useTranscriptPosition(state: TranscriptState) {
         const offset = rect.height + anchor.offset <= 0 ? Math.min(0, 20 - rect.height) : anchor.offset;
         target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
       }
-      // Measure the message column through its last turn. A wider pane
-      // can leave this column capped, and trailing activity can disappear
-      // independently. A wrap below the saved row still needs compensation.
+      // Measure the actual column, which can stay capped as the pane grows.
+      // Activity below the last turn can wrap too. Only compare its height
+      // across the same set of live replies, excluding the spacer.
       const column = list.getBoundingClientRect();
       const last = list.children[signals.rowCount - 1];
       if (!last) return;
       const rowsHeight = last.getBoundingClientRect().bottom - column.top;
-      const reflow = column.width !== previousWidth && rowsHeight < previousRowsHeight;
-      if (!moved && anchor && !extra && !reflow &&
-          end < previousEnd && top === end && target === expected) {
+      const activityHeight = column.height - rowsHeight - extra;
+      const { inFlightKey } = signals;
+      const reflow = column.width !== previousLayout.width && (
+        rowsHeight < previousLayout.rowsHeight ||
+        (inFlightKey === previousLayout.inFlightKey && activityHeight < previousLayout.activityHeight)
+      );
+      // Auto-grow can temporarily clamp top below the settled end. Test
+      // whether the real range contracted to or past the saved target,
+      // even if a deferred release has already observed the displaced top.
+      if (!moved && anchor && !extra && !reflow && target === previousLayout.target &&
+          end < previousLayout.end && end <= target && target <= previousLayout.end) {
         anchor = null;
         target = end;
       }
 
       if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
-      previousWidth = column.width;
-      previousRowsHeight = rowsHeight;
-      previousEnd = end;
+      previousLayout = { end, target, width: column.width, rowsHeight, activityHeight, inFlightKey };
       // Capture can clear the marker before the default scroll. Remember
       // each observation in order, but defer writes until input settles.
       if (deferred) {
