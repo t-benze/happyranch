@@ -1326,7 +1326,19 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         # compare complete combined references and every retained data family.
         with _sql_budget(conn, legacy):
             if layout.ownership:
-                validate_sequential_ownership_guards(conn, budget=budget)
+                # The guard charges data to C, but only L owns these SQL ticks.
+                # Preserve the native exception until _sql_budget attaches L's cause.
+                def startup_deadline(error: BaseException) -> bool:
+                    active = _sql_budgets.get()
+                    cause = legacy._sql_exhaustion
+                    return (isinstance(error, sqlite3.OperationalError)
+                            and getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
+                            and bool(active) and active[-1][0] is conn and active[-1][1] is legacy
+                            and isinstance(cause, ReadExhaustion) and cause.allowance is legacy
+                            and cause.code == 'interrupted' and cause.dimension == 'deadline')
+
+                validate_sequential_ownership_guards(
+                    conn, budget=budget, startup_deadline=startup_deadline if startup else None)
             retained = _legacy_history(conn, expected_org_slug, budget, data,
                                        retained_budget=retained_budget)
         if reserve_cancellation:

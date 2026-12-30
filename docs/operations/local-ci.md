@@ -600,8 +600,12 @@ The startup-validation cases use synthetic SQLite databases and the real org
 loader without listeners/providers. They distinguish deadline progress interrupts
 from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
 starts and queue admission while pending, and observe full validation, invalid-data
-holds and exhausted-budget audit rows. The separate 60-second background read
-uses its own read-only connection; ordinary reader budgets remain unchanged.
+holds and exhausted-budget audit rows. D1 and D2 isolate the loader's first
+locked decision. Each lets the five-second deadline expire during a real tasks
+scan (type and size predicate or candidate cursor) and checks interrupt identity,
+rollback, fresh structural comparison and pending status without a certificate.
+The separate 60-second background read uses its own read-only connection.
+Ordinary reader budgets remain unchanged.
 
 ## Focused attachment readers (THR-413 P1)
 
