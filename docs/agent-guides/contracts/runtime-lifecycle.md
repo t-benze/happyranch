@@ -306,13 +306,17 @@ whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
 32M SQL, separate A/B/C and five-second startup complete readers remain unchanged.
 
-For the initial daemon attachment only, a `SQLITE_INTERRUPT` attributed to the
-sequential reader's own deadline progress handler loads the org with
-`coding_startup_validation_pending` instead of holding it. SQL/work/byte
-exhaustion, unattributed interrupts and invalid data keep their existing refusal.
+Only the first workflow read during initial daemon attachment can defer after
+rollback, and only for a `SQLITE_INTERRUPT` from the sequential reader's own
+deadline progress handler. The ownership predicates and bounded candidate
+scans preserve the original error when the active legacy SQL meter on that
+connection reports a deadline interrupt. Neither the data meter nor record
+settlement establishes that attribution. SQL/work/byte exhaustion, unattributed
+interrupts and invalid data keep their existing refusal.
 The loader separately compares the entire existing sequential structure before
-attaching ordinary task/thread services. This structural check is explicitly
-incomplete: it supplies no full-reader result or validation reuse certificate.
+attaching ordinary task/thread services. Only a successful comparison and
+attachment lookup allow `coding_startup_validation_pending`. This check supplies
+no full-reader result or validation reuse certificate.
 Full-source startup installation, cutover advancement and preset registration
 are deferred; no schema is installed from incomplete evidence. Existing selected
 ordinary ownership, Pause, native-owner, authority and naming checks still run;
