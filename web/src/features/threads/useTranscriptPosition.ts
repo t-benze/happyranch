@@ -7,7 +7,7 @@ interface TranscriptState {
   viewerCurrent: boolean;
   localSendCount: number;
   count: number;
-  inFlightKey: string;
+  inFlightKeys: readonly string[];
   rowCount: number;
   observeDraftMeasurements: (footer: Element, measured: () => void) => () => void;
 }
@@ -73,7 +73,9 @@ export function useTranscriptPosition(state: TranscriptState) {
     let held = false;
     let frame: number | undefined;
     let expected = 0;
-    let previousLayout = { end: 0, target: 0, width: 0, rowsHeight: 0, activityHeight: 0, inFlightKey: '' };
+    let previousLayout = { end: 0, target: 0, width: 0, rowsHeight: 0, activityHeight: 0 };
+    let activity = new Map<string, number>();
+    let activityChanged = true;
     let anchor: Anchor | null = null;
 
     function cancelRelease() {
@@ -111,13 +113,20 @@ export function useTranscriptPosition(state: TranscriptState) {
       const extra = tail.getBoundingClientRect().height;
       // The padded content includes receipts and activity. Neither the
       // spacer nor the viewer's out-of-flow corner is part of the real end.
-      const extent = inner.getBoundingClientRect().height - extra;
+      const paddedHeight = inner.getBoundingClientRect().height;
+      const extent = paddedHeight - extra;
       const end = Math.max(0, Math.round(extent) - height);
       const clamped = top < expected && top === pane.scrollHeight - height;
       // Only the auto-grow measurement itself can explain a transient
       // clamp. The next pane movement counts even in the same frame.
       const draftClamp = source === 'draft' && top < expected;
-      const moved = !entry && top !== expected && !clamped && !draftClamp;
+      // Rounding up the spacer can expose a final pixel beyond the saved
+      // target. Only count forward travel that the existing space covers
+      // in full. Keep the physical top for clamps and input ordering.
+      const position = extra > 0 && top > end && top > expected
+        ? Math.min(top, Math.max(expected, Math.floor(paddedHeight) - height))
+        : top;
+      const moved = !entry && position !== expected && !clamped && !draftClamp;
 
       const deferred = held || frame !== undefined;
       if (entry || (sent && !deferred && !moved)) {
@@ -131,7 +140,7 @@ export function useTranscriptPosition(state: TranscriptState) {
         const reachedEdge = top > expected && end === previousLayout.end && !extra &&
           top === end - 1 && top === Math.round(extent - box.height);
         if (top === end || reachedEdge || (anchor === null && top > expected)) anchor = null;
-        else anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
+        else anchor = position === 0 ? 'top' : firstVisible(list.children, origin - (top - position));
       } else if (anchor && anchor !== 'top' && anchor.row.parentElement !== list) {
         anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
       }
@@ -146,18 +155,28 @@ export function useTranscriptPosition(state: TranscriptState) {
         target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
       }
       // Measure the actual column, which can stay capped as the pane grows.
-      // Activity below the last turn can wrap too. Only compare its height
-      // across the same set of live replies, excluding the spacer.
       const column = list.getBoundingClientRect();
       const last = list.children[signals.rowCount - 1];
       if (!last) return;
       const rowsHeight = last.getBoundingClientRect().bottom - column.top;
       const activityHeight = column.height - rowsHeight - extra;
-      const { inFlightKey } = signals;
-      const reflow = column.width !== previousLayout.width && (
-        rowsHeight < previousLayout.rowsHeight ||
-        (inFlightKey === previousLayout.inFlightKey && activityHeight < previousLayout.activityHeight)
-      );
+      const resized = column.width !== previousLayout.width;
+      let reflow = resized && rowsHeight < previousLayout.rowsHeight;
+      // One caption can unwrap while a sibling starts, moves or disappears.
+      // Compare only surviving replies. Reuse the measurements on scroll.
+      if (resized || activityChanged || activityHeight !== previousLayout.activityHeight) {
+        const heights = new Map<string, number>();
+        for (const [i, key] of signals.inFlightKeys.entries()) {
+          const row = list.children[signals.rowCount + i];
+          if (!row || row === tail) return;
+          const rowHeight = row.getBoundingClientRect().height;
+          const before = activity.get(key);
+          if (resized && before !== undefined && rowHeight < before) reflow = true;
+          heights.set(key, rowHeight);
+        }
+        activity = heights;
+        activityChanged = false;
+      }
       // Auto-grow can temporarily clamp top below the settled end. Test
       // whether the real range contracted to or past the saved target,
       // even if a deferred release has already observed the displaced top.
@@ -168,7 +187,7 @@ export function useTranscriptPosition(state: TranscriptState) {
       }
 
       if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
-      previousLayout = { end, target, width: column.width, rowsHeight, activityHeight, inFlightKey };
+      previousLayout = { end, target, width: column.width, rowsHeight, activityHeight };
       // Capture can clear the marker before the default scroll. Remember
       // each observation in order, but defer writes until input settles.
       if (deferred) {
@@ -211,8 +230,10 @@ export function useTranscriptPosition(state: TranscriptState) {
         const previous = signals;
         signals = next;
         if (next.localSendCount !== previous.localSendCount) sent = true;
-        if (sent || next.viewerCurrent !== previous.viewerCurrent ||
-            next.count !== previous.count || next.inFlightKey !== previous.inFlightKey) reconcile();
+        if (next.inFlightKeys.length !== previous.inFlightKeys.length ||
+            next.inFlightKeys.some((key, i) => key !== previous.inFlightKeys[i])) activityChanged = true;
+        if (sent || activityChanged || next.viewerCurrent !== previous.viewerCurrent ||
+            next.count !== previous.count) reconcile();
       },
       disconnect() {
         live = false;

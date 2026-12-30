@@ -2215,11 +2215,13 @@ function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCoun
     () => new Set([...pairLiveAgents, ...inferredInFlight.map((s) => s.agent_name)]),
     [pairLiveAgents, inferredInFlight],
   );
-  // A new range can replace a caption in the same keyed activity row.
-  const inFlightKey = JSON.stringify([
-    pairLive.map((e) => [e.agent_name, e.state, e.from_seq, e.through_seq, e.coalesced_message_count, e.started_at]),
-    inferredInFlight.map((s) => [s.agent_name, s.purpose, s.status, s.started_at]),
-  ]);
+  // Match the rendered tail order. A new range can reuse the same DOM node.
+  const inFlightKeys = [
+    ...pairLive.map((e) => JSON.stringify([
+      'pair', e.agent_name, e.state, e.from_seq, e.through_seq, e.coalesced_message_count, e.started_at,
+    ])),
+    ...inferredInFlight.map((s) => JSON.stringify(['inferred', s.agent_name, s.purpose, s.status, s.started_at])),
+  ];
 
   const typingAria = (agent: string, working: boolean) =>
     working
@@ -2228,7 +2230,7 @@ function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCoun
 
   const rows = buildTranscriptRows(messages);
   const { viewport, content, spacer } = useTranscriptPosition({
-    slug, threadId, targetGeneration, viewerCurrent, localSendCount, count: messages.length, inFlightKey,
+    slug, threadId, targetGeneration, viewerCurrent, localSendCount, count: messages.length, inFlightKeys,
     rowCount: rows.length, observeDraftMeasurements,
   });
 
