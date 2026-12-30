@@ -1034,6 +1034,12 @@ API, storage, limits, preview budgets and access rules are unchanged.
   on the Full screen button when it has focus after Exit or Esc.
   Close or a separate normal Esc, including from a focused HTML field,
   restores opener focus and keeps the transcript, rail and draft intact.
+  The transcript preserves the reader's place and follow state while the
+  preview is open, even at the top where there may be no range marker.
+  A pane's marker can outlast the dialog after a resize. Only once both
+  are gone may the transcript remeasure the real end and catch up for a
+  reader who was following. Respect scrolling during release and keep
+  earlier messages in place for a paused reader.
   Explicit .html and .htm files have a self-contained file notice under the
   metadata and a 1 MiB raw limit. Withhold the file unless isolation through
   interaction is assured. Only the verified opaque browser document may
