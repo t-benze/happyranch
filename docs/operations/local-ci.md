@@ -164,8 +164,9 @@ shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
 before executor construction. For explicit Pi providers it checks authored
 save/refetch, invalid selections and compatibility with OpenCode model prefixes.
-A deterministic executable Pi stub captures argv and stdin from new and resumed
-launches on the adapter and inline compatibility paths. It is outside required
+Deterministic Pi and Codex executables capture argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. Codex checks cover
+literal effort, omitted effort and refusal before launch. This is outside required
 lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
@@ -1843,13 +1844,20 @@ uv run --frozen pytest scripts/test_thread_no_callback.py -v --tb=short
 ```
 
 These standalone checks reuse the prompt-size script's synthetic-org fixture
-and real SQLite, with provider execution stubbed and Popen forbidden. They
+and real SQLite, with provider execution stubbed. Process launches are
+restricted to the fixture guardian and a fixed offline Python pipe writer. They
 observe unchanged session and watermark state after a pending rc=0 first pass,
 a fresh full-context nudge through the existing prompt bound, oversize nudge
 settlement, session clearing after `no_callback_after_reprompt`, unchanged
 breaker counting, and session/watermark advancement after genuine reply/decline
 callbacks on either pass. Pi cases check terminal usage beyond the first 2000
 stdout characters and tail preservation when terminal usage cannot be parsed.
+Codex cases check the invocation and timeline audit for failed follow-ups,
+including warning precedence, stderr records, masking, truncation, malformed
+events and the separate audit tails. The pipe writer exercises physical
+LF/CRLF boundaries and embedded lookalikes through direct, passthrough and
+contained launch seams. Signed exits exercise both responder status and
+the current retry-required category against stored reply failures.
 This adds no required CI check, E2E trigger or provider-compliance claim.
 
 ## Focused manager prompt parse failure coverage (#602)

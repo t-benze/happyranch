@@ -130,7 +130,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         model_arg=("-m", "{model}"),
         adapter_cls=CodexAdapter,
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'),
-        effort_arg=('-c', 'model_reasoning_effort="{effort}"'),
+        effort_arg=('--effort', '{effort}'),
         model_pattern=(
             r"(?:(?:gpt|chatgpt|codex)-[A-Za-z0-9][A-Za-z0-9._-]*|"
             r"o[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?)"

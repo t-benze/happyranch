@@ -21,7 +21,7 @@ from runtime.daemon.org_state import OrgState
 from runtime.models import TaskRecord, TaskStatus
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
-from runtime.orchestrator.agent_def import AgentDef, render_agent_text
+from runtime.orchestrator.agent_def import render_agent_text
 from runtime.orchestrator.executor_registry import ExecutorProfile, get_registry
 from runtime.orchestrator.orchestrator import completion_report_from_result_row
 from runtime.orchestrator.run_step import _consume_completion_report
@@ -208,11 +208,13 @@ async def test_custom_profile_keeps_its_model_contract(tmp_path: Path) -> None:
     ("opencode", "lab", "m", "Next_2", ["-m", "lab/m#Next_2"]),
     ("opencode", "lab", "lab/vendor/m#high", "high", ["-m", "lab/vendor/m#high"]),
     ("codex", "lab_a", "gpt-5", "high",
-     ["-m", "gpt-5", "-c", 'model_reasoning_effort="high"', "-c", 'model_provider="lab_a"']),
+     ["-m", "gpt-5", "--effort", "high", "-c", 'model_provider="lab_a"']),
+    ("codex", None, None, "Next_2", ["--effort", "Next_2"]),
+    ("codex", None, "gpt-5", None, ["-m", "gpt-5"]),
     ("codex", "01", None, None, ["-c", 'model_provider="01"']),
     ("claude", "vertex", "sonnet", "high", ["--model", "sonnet", "--effort", "high"]),
 ])
-def test_model_provider_argv(cli: str, provider: str | None, model: str | None,
+def test_model_provider_argv(tmp_path: Path, cli: str, provider: str | None, model: str | None,
                              effort: str | None, expected: list[str]) -> None:
     from runtime.adapters import get_builtin_catalog
     descriptor = next(d for d in get_builtin_catalog() if d.name == cli)
@@ -229,6 +231,8 @@ def test_model_provider_argv(cli: str, provider: str | None, model: str | None,
         if cli == "pi":
             tail = ["-p", "--mode", "json"] + (["--session", sid] if sid else [])
             assert argv == ["stub", *expected, *tail]
+    if cli == "codex":
+        verify_stub_launch(tmp_path / cli, cli, model, provider, effort, expected)
 
 
 @pytest.mark.parametrize("cli,provider,models", [
@@ -250,10 +254,11 @@ def test_model_provider_rejection(cli: str, provider: str, models: list[str | No
             validate_reasoning_selection(cli, "m", None, model_provider=invalid)
 
 
-def verify_pi_stub_launch(root: Path, agent: AgentDef, model_args: list[str]) -> None:
+def verify_stub_launch(root: Path, cli: str, model: str | None, provider: str | None,
+                       effort: str | None, model_args: list[str]) -> None:
     from runtime.orchestrator.executor_binary_registry import set_binary
     from runtime.orchestrator.executor_registry import build_executor
-    from runtime.orchestrator.executors import PiExecutor
+    from runtime.orchestrator.executors import CodexExecutor, PiExecutor
     from runtime.platform.isolation import detect_platform_isolation
 
     root.mkdir()
@@ -261,7 +266,7 @@ def verify_pi_stub_launch(root: Path, agent: AgentDef, model_args: list[str]) ->
     workspace.mkdir()
     home = root / "home"
     home.mkdir()
-    stub = root / "pi"
+    stub = root / cli
     source = (
         f"#!{sys.executable}\n"
         "import json, sys\n"
@@ -280,18 +285,30 @@ def verify_pi_stub_launch(root: Path, agent: AgentDef, model_args: list[str]) ->
                                  "PATH": str(home), "LANG": "C.UTF-8"}, clear=True), patch.object(
         isolation, "launch_executor", autospec=True, side_effect=launch_stub,
     ) as spawned:
-        set_binary("pi", str(stub))
-        standard = build_executor("pi", config.Settings())
-        assert isinstance(standard, PiExecutor) and standard._adapter is not None
-        fallback = PiExecutor(str(stub), ["--model", "{model}"])
+        set_binary(cli, str(stub))
+        standard = build_executor(cli, config.Settings())
+        assert standard._adapter is not None
+        if cli == "codex":
+            assert isinstance(standard, CodexExecutor)
+            fallback = CodexExecutor(str(stub), "workspace-write", ["-m", "{model}"])
+        else:
+            assert cli == "pi" and isinstance(standard, PiExecutor)
+            fallback = PiExecutor(str(stub), ["--model", "{model}"])
         for executor in (standard, fallback):
             for sid in (None, "synthetic-existing"):
-                prompt = "Synthetic Pi prompt\nwith an authored second line."
-                args = dict(model=agent.model, model_provider=agent.model_provider,
-                            reasoning_effort=agent.reasoning_effort, resume_session_id=sid)
-                expected = [str(stub), *model_args, "-p", "--mode", "json"]
-                if sid:
-                    expected.extend(["--session", sid])
+                prompt = "Synthetic prompt\nwith an authored second line."
+                args = dict(model=model, model_provider=provider, reasoning_effort=effort, resume_session_id=sid)
+                if cli == "codex":
+                    prefix = ["exec", "resume", sid] if sid else ["exec"]
+                    sandbox = ["-c", 'sandbox_mode="workspace-write"'] if sid else ["--sandbox", "workspace-write"]
+                    expected = [str(stub), *prefix, *model_args, *sandbox, "-c",
+                                "sandbox_workspace_write.network_access=true", "--skip-git-repo-check", "--json", "-"]
+                    with pytest.raises(ValueError, match="reasoning_effort"):
+                        executor.run(workspace, prompt, reasoning_effort="bad value", resume_session_id=sid)
+                else:
+                    expected = [str(stub), *model_args, "-p", "--mode", "json"]
+                    if sid:
+                        expected.extend(["--session", sid])
                 spec = executor.build_launch_spec(workspace=workspace, prompt=prompt, **args)
                 assert list(spec.argv) == expected
                 result = executor.run(workspace, prompt, timeout_seconds=10, **args)
@@ -320,7 +337,8 @@ async def test_pi_namespaced_selection_save_reload_and_launch(tmp_path: Path) ->
             model_args = ["--provider", "sail", "--model", "zai-org/GLM-5.3"]
             if fields["reasoning_effort"]:
                 model_args.extend(["--thinking", "high"])
-            verify_pi_stub_launch(tmp_path / label, agent, model_args)
+            verify_stub_launch(tmp_path / label, "pi", agent.model, agent.model_provider,
+                               agent.reasoning_effort, model_args)
         assert [row["payload"] for row in org.db.get_audit_logs("founder") if row["action"] == "agent_managed"] == [
             {"action": "update", "name": "worker", "source": "founder"},
             {"action": "update", "name": "worker", "source": "founder"},
