@@ -219,10 +219,14 @@ class CodingStartupValidation:
                 state.queue.bind_loop(loop)
                 await joined_thread(self._release_joins, state)
                 queue = _AttachmentNotificationQueue(state.queue, loop, org.thread_queue)
-                try:
-                    await joined_thread(org.orchestrator._rediscover_returned, queue=queue)
-                finally:
-                    await queue.join_puts()
+                async with org._boot_rediscovery:
+                    if org._uncertain_publications:
+                        raise RuntimeError('publication_return_unknown')
+                    with queue.track(org):
+                        try:
+                            await joined_thread(queue.run, org.orchestrator._rediscover_returned, queue=queue)
+                        finally:
+                            await queue.join_puts()
             else:
                 self._release_joins(None)
 

@@ -302,8 +302,14 @@ async def _sweep_sequential(org: Any, queue: Any, *, publish: bool) -> None:
     except Exception as exc:
         logger.warning('sweep_failed org=%s reason=%s', org.slug, type(exc).__name__)
     if publish:
+        from runtime.daemon.queue import _Publication
+        owner = _Publication()
         try:
-            await joined_thread(org.orchestrator._workflow_continuation.rediscover, queue=queue)
+            with owner.track(org):
+                try:
+                    await joined_thread(owner.run, org.orchestrator._workflow_continuation.rediscover, queue=queue)
+                finally:
+                    await owner.join_puts()
         except Exception as exc:
             logger.warning('publication_failed org=%s reason=%s', org.slug, type(exc).__name__)
     try:

@@ -853,8 +853,11 @@ class DaemonState:
                 from runtime.daemon.queue import _AttachmentNotificationQueue
                 queue = _AttachmentNotificationQueue(self.queue, loop, org.thread_queue)
                 owner["notifications"] = queue
-                await self._attachment_native(owner, lambda: org.orchestrator._rediscover_returned(queue=queue))
-                await queue.join_puts()
+                try:
+                    await self._attachment_native(owner, lambda: queue.run(
+                        org.orchestrator._rediscover_returned, queue=queue))
+                finally:
+                    await queue.join_puts()
                 self.broken_orgs.pop(slug, None)
             except BaseException as exc:
                 primary = exc

@@ -4443,10 +4443,20 @@ chain's wake. An earlier leg cannot substitute for it. The original
 clear winner and a tagged plain delegation keep their own paths.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.
+Follow a passive carrier through its real inner legs and a manager through
+its applied decision. Keep each native status, verdict, excerpt and
+failure context in the original handoff. A live job park, pending decision
+or report awaiting settlement cannot complete a member. The original take
+may wait for the identified producers to retire before admission.
 
-Discovery can request fresh consideration only after a matching pure
-capacity refusal following the final report, with no competing custody.
-It never infers a first publication or repeats a chain transition.
+Discovery can request fresh consideration only for a successful worker
+join after a matching pure capacity refusal following the final report.
+Require exact debit readback, positive release and no competing custody.
+Native failure, manager and carrier outcomes remain original-only.
+After a refusal, a consumed child receipt on startup must also pass
+the paid join checks before it can wake a retained fanout. Before the
+first charge, the original receipt keeps its native handoff.
+Discovery never infers a first publication or repeats a chain transition.
 The existing publisher rechecks the same obligation and release before
 put or coalescence. A pending untagged item can serve that current
 obligation without establishing its insertion history. An incompatible
@@ -4463,6 +4473,14 @@ ordinary admission. A 257th member or an incomplete read makes it unavailable.
 Charge keys and projections to the same reader and repeat the check in the
 writer. Preview, saved results, callbacks and source pages retain their
 existing reads.
+
+At selection and in the fresh writer, seek the source task range in
+`idx_audit_log_task_id` for the legacy session binding check. Read by
+audit ID through the final miss. The same observation budget covers
+candidate traversal, projected bytes, decoding and SQLite work, including
+the terminal probe. Require one matching legacy binding for a legacy
+session and none for the current v2 session. The independent result-stage
+conflict check still covers every task.
 
 The internal closed decisions are `workflow_control` with `workflow` containing
 the existing `workflow-sequential-control@2` command, and `workflow_wait` with

@@ -3565,7 +3565,10 @@ Then settings persist as optional additive JSON keys; omitted keys, legacy
 state and unset audits stay unchanged. Auto-advance stores the saved setting;
 the unchanged PR1 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
-See [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
+For a linked chain or fanout return, match the effective tuple to the
+predecessor and reconstruct both sibling queries before allocation.
+See [manager handoffs](contracts/task-orchestration.md#manager-model-and-effort-handoffs-thr-356)
+and [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
 
 Thread self-dispatch accepts `model` / `reasoning_effort` in JSON or matching
 CLI flags. Validate against the dispatcher's current executor before allocation;
@@ -4692,8 +4695,11 @@ attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
 first safe cause. For a pending ordinary worker or a manager returning on
-a child delivery or workflow event, the writer checks the latest three
+a child delivery, workflow event or completed join, the writer checks up to three
 bounded payloads before preparation, at debit and at conditional failure.
+An original terminal handoff can survive overlapping producer retirement.
+Only a successful worker join with a matching capacity debit, readback
+and release is eligible for paid rediscovery.
 Pause fences each writer without resetting the count. A third debit that
 outlives a lost failure stays spent on Resume. Only a fresh current owner
 can fail the task, without new pricing, preparation, launch or debit.

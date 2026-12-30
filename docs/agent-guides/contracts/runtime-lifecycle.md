@@ -1763,10 +1763,40 @@ Before task workers start, `discover_completed_workflow_handoffs` calls
 and stall observation stay before workers. Thread/main-loop attachment then awaits
 `_rediscover_returned` on a joined native worker, publishing continuation work
 once with fresh wake checks. Its existing notification adapter marshals only
-raw task/thread insertion to the main loop and retains each insertion outcome.
-The original org runner lifetime encloses the native join and publication;
-cancellation joins that worker before propagating and never starts task workers.
-Normal task workers start only after all startup publication returns.
+raw task/thread actions to the main loop and retains their outcomes.
+Wiring binds the queue even if validation deferred settlement. Wiring and
+the successful validation follow-up serialize just their two rediscovery
+passes per attachment, from before native submission through callback
+drain. Each starts a fresh traversal. Wiring can start workers while
+validation is pending. Later validation can publish to those same workers.
+Cancelled wiring cannot start them.
+
+The original org runner owns each submission before launch and joins
+the worker and every registered callback, even on error or repeated
+cancellation. Dynamic attachment keeps its own ticket and native token.
+A submission can queue the callback and then raise. Withdrawal before
+entry prevents any late action. Entry has one actual outcome. Missing
+return retains the close barrier and any reservation, even when the
+caller has already returned an error.
+
+For a paid ordinary join, the loop tries the authority, teams and DB
+coroutine gates in that order. A busy gate refuses the attempt. The
+same joined worker acquires the roster before the DB, repeats the
+native proof and classifies routing, then releases both before waiting
+for the loop. Within the gates the loop tries the publisher mutex
+without reentry, then queue custody. The local authority stamp can
+veto an obsolete proof. Tracked removal or registration invalidates
+an active observation even after the same key returns. Recheck both
+native registries and the attachment before inserting a reserved generic
+item or confirming a pending one. Release credit requires a separate
+fresh check in the matching root writer.
+
+An original join waiting for producers holds neither a native lock
+nor an executor slot. The queue keeps the captured attachment through
+the producer's real return, heartbeat teardown and owner retirement.
+Each heartbeat, including the first, classifies and updates on a native
+worker. Cancellation joins that tick before removing either registration.
+Lost close or release evidence and failed retirement keep admission fenced.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
 The reaper's blocking DB work runs on joined native workers: sequential page

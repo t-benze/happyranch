@@ -13,7 +13,7 @@ import os
 import sys
 import uuid
 from copy import deepcopy
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
@@ -55,6 +55,7 @@ class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
 
+_queue_work: ContextVar[Any] = ContextVar("task_queue_work", default=None)
 _invocation: ContextVar[TaskInvocation | None] = ContextVar("task_pause_invocation", default=None)
 
 
@@ -210,6 +211,9 @@ class TaskInvocation:
     # Comparison witnesses only. Neither changes the durable refusal key.
     event_owner: tuple | None = None
     join_owner: tuple | None = None
+    selecting_original: bool = False
+    join_overlap: tuple = field(default=(), repr=False)
+    join_pending: tuple = field(default=(), repr=False)
     admission_generation: tuple[str, int] | None = None
     preparation_effects_entered: bool = False
     _repository_preparations: dict = field(default_factory=dict, repr=False)
@@ -1191,6 +1195,25 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
                         owner_live=reservation.owner_live, cleanup_failed=reservation.cleanup_failed,
                         possible_launch=reservation.possible_launch, quiescent=reservation.quiescent,
                         removed=owned and invocation.orch._team_moves._reservations.get(reservation.owner_id) is None)
+                    work = _queue_work.get()
+                    if (work is not None and work.invocation is invocation
+                            and not failed and tail_error is None and cleanup and cleanup.kind == 'safe'
+                            and close_disposition and close_disposition['removed'] and release_disposition['removed']
+                            and not reservation.owner_live and reservation.quiescent and not reservation.cleanup_failed
+                            and not invocation.unsettled and all(reservation.repository_obligations.values())
+                            and native_entry['phase'] == 'result_processing'
+                            and not native_entry['context'].get('execution_unknown')
+                            and native_entry['context'].get('recovery_return') == invocation.recovery_proof
+                            and native_entry['id'] == reservation.owner_id == invocation.identity
+                            and native_entry['agent'] == reservation.identity.agent_id == invocation.agent
+                            and native_entry['session_id'] == reservation.session_id == invocation.session_id
+                            and native_entry['task_id'] == reservation.task_id == invocation.task.id
+                            and native_entry['owner'] == invocation.owner
+                            and (invocation.identity, invocation.session_id) not in invocation.store._promises):
+                        # This receipt never outlives the overlapping queue users.
+                        # Absence of a reservation cannot replace either removal.
+                        work.released = (invocation.identity, id(reservation), invocation.task.id, invocation.agent,
+                                         invocation.session_id, invocation.owner, native_entry['generation'])
         except BaseException as exc:
             failed = True
             if tail_error is None:
@@ -1558,12 +1581,28 @@ async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generatio
         loop = asyncio.get_running_loop()
         if queue is not None and hasattr(queue, "bind_loop"):
             queue.bind_loop(loop)
-        return await joined_thread(_discover_root_pause_work, org, queue, root_id, generation, loop)
+        from runtime.daemon.queue import _Publication
+        owner = _Publication()
+        with owner.track(org):
+            try:
+                return await joined_thread(owner.run, _discover_root_pause_work, org, queue, root_id, generation, loop)
+            finally:
+                await owner.join_puts()
 
 
 def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int,
                              loop: asyncio.AbstractEventLoop) -> bool:
     """Rediscover one root; acknowledge release only after a complete inspection."""
+    with ExitStack() as observations:
+        return _rediscover_root(org, queue, root_id, generation, loop, observations)
+
+
+class _DeliveryLost(Exception):
+    """Roll back only this acknowledgement if a take won during the write."""
+
+
+def _rediscover_root(org: Any, queue: Any, root_id: str, generation: int,
+                     loop: asyncio.AbstractEventLoop, observations: ExitStack) -> bool:
     store = getattr(org.db, "_task_pause_store", None)
     if store is None or queue is None:
         return False
@@ -1625,6 +1664,14 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                 queue.enqueue_if_absent(org.slug, entry["task_id"], metadata=dict(entry["owner_identity"]))
     else:
         release_failed = False
+        paid = {}
+
+        def remember(task_id, delivery, observed, scope):
+            # Transfer the exact pre-selection observation without a gap.
+            # The stack owns no locks, and unwinds after the root writer.
+            observations.enter_context(scope.pop_all())
+            paid[task_id] = delivery, observed
+
         deferred = {e["task_id"]: e for e in entries if e["owner"] != "job"
                     and not e["context"].get("producer_settled")
                     and e["phase"] in {"retry_deferred", "recovery_deferred"}}
@@ -1662,7 +1709,7 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                 continue
             elif delegated_owner and delegated_owner.kind == 'seq_source_wait_set':
                 publication = org.orchestrator._workflow_continuation.wake(
-                    task_id, queue=queue, recover=True, resume=True)
+                    task_id, queue=queue, recover=True, resume=True, paid=remember)
                 if publication is None:
                     continue
             elif eligible(org.orchestrator, task):
@@ -1708,9 +1755,20 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                         logging.getLogger(__name__).exception("pause rediscovery job remains pending: %s", job_id)
                 elif job is None or job.status.value != "running":
                     release_failed = True
-        with store.writer(root_id) as (_, current):
-            if not release_failed and current["generation"] == generation and not current["held"]:
-                store.write_control_uncommitted("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
+        if not release_failed:
+            from contextlib import nullcontext
+            from runtime.orchestrator.workflow_continuation import _source_roster
+            # Acquire roster before the writer. Only a nonblocking local
+            # delivery veto may touch queue state inside the transaction.
+            with _source_roster(org.db) if paid else nullcontext(True) as held_roster:
+                if held_roster:
+                    with suppress(_DeliveryLost), store.writer(root_id) as (_, current):
+                        if (current["generation"] == current["release_pending_generation"] == generation
+                                and not current["held"]
+                                and (not paid or org.orchestrator._workflow_continuation.paid_release_current(queue, paid))):
+                            store.write_control_uncommitted("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
+                            if paid and not queue.join_credit_current(org, loop, paid):
+                                raise _DeliveryLost
     return True
 
 

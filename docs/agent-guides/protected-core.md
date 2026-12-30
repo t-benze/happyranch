@@ -25,7 +25,7 @@ this QA step, in addition to the existing review and delivery gates.
 | `runtime/orchestrator/ordinary_return.py` | Verifies the current delegation or completed join, terminal reports and producer retirement for a wait-set owner. Associates paid retries with the current obligation. |
 | `runtime/orchestrator/workflow_continuation.py` | Rechecks source authority and delivery under the roster and DB locks during discovery, prompt preparation and saved-result consumption. |
 | `runtime/orchestrator/task_pause.py` | Fences stale deliveries at the native claim and preserves Resume release intent across publication failures. |
-| `runtime/daemon/queue.py` | Distinguishes pending deliveries from reservations, checks native and attachment custody for paid joins and fences recovered puts on the bound loop. |
+| `runtime/daemon/queue.py` | Retains original takes through producer retirement, joins native heartbeats on the captured attachment and fences paid puts and pending matches through their actual loop callbacks. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
 
@@ -78,7 +78,7 @@ The host supervisor listed above also owns host session supervision.
 
 | Path | Why protected |
 | --- | --- |
-| `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. |
+| `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. Wiring shares the per-attachment rediscovery lock with validation through callback drain. |
 | `runtime/daemon/state.py` | Constructs process-wide supervision, attaches orgs and binds cleanup recovery before admission. |
 | `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
 | `runtime/daemon/metrics_store.py` | Startup and periodic sampler collection, DB-lock waits and pruning run off-loop; shutdown must join active collection. |

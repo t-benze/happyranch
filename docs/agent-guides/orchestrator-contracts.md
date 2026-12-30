@@ -4479,7 +4479,10 @@ Then settings persist as optional additive JSON keys; omitted keys, legacy
 state and unset audits stay unchanged. Auto-advance stores the saved setting;
 the unchanged PR1 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
-See [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
+For a linked chain or fanout return, match the effective tuple to the
+predecessor and reconstruct both sibling queries before allocation.
+See [manager handoffs](contracts/task-orchestration.md#manager-model-and-effort-handoffs-thr-356)
+and [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
 
 A manager can declare a multi-leg workflow in one `delegate` decision using `NextStep.then` and optional per-leg `expect_verdict` gates. The orchestrator auto-advances to the next leg when a child terminates completed with a matching verdict. Since THR-211, auto-advance may also fire from a child whose completion report has durably landed while its task row still reads `in_progress` (the completion-status-lag window) — the recognition is session-safe and at-most-once, and the chain gate consumes the exact authenticated `(task_id, assigned_agent, current_session_id)` report so a newer unrelated row can never advance or clear the chain.
 
@@ -6088,6 +6091,10 @@ Each read seeks the task in `idx_audit_log_task_id` and works backwards
 by audit ID. It can examine other actions on that task until it finds
 three launch boundaries or reaches the end of the task range. Capacity
 readback uses the same range and stops at the first match.
+An original join waiting for producer close and move release spends no
+attempt. For rediscovery require a successful worker join, matching
+capacity debit, readback and positive retirement. Neither native failure
+nor a manager or carrier outcome qualifies for that retry.
 Pause fences each writer without resetting the count. A third debit that
 outlives a lost failure stays spent on Resume. Only a fresh current owner
 can fail the task, without new pricing, preparation, launch or debit.

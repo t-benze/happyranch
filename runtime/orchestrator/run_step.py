@@ -1317,13 +1317,24 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
         return
     if _progress_passive_chain_owner(orch, task):
         return
-    invocation = TaskInvocation(orch, task, task.assigned_agent or _default_agent_for_root(orch, task),
+    from runtime.orchestrator.task_pause import _queue_work, fingerprint
+    work = _queue_work.get()
+    if work is not None and (work.item[1] != task_id or work.attachment is None
+                             or work.attachment.orchestrator is not orch):
+        work = None
+    selected = work.selected if work is not None else None
+    if selected is not None and (kind != "seq_source_wait_set" or selected.orch is not orch
+            or selected.join_pending or not selected.join_owner or fingerprint(task) != fingerprint(selected.task)):
+        return
+    invocation = selected or TaskInvocation(orch, task, task.assigned_agent or _default_agent_for_root(orch, task),
         orch._build_session_id(),
         owner="v2" if isinstance(metadata, dict) and "authority_v2_generation" in metadata else "ordinary",
         metadata=metadata or {})
     try:
         deferred = deferred_invocation(orch, task, metadata, adopt=False)
         if deferred is not None:
+            if selected is not None:
+                return
             if delivery is not None:
                 delivery.observe('worker', 'producer')
                 return
@@ -1365,6 +1376,8 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
             if settle_refusal(invocation, exc, prepared=False):
                 return
         raise
+    if work is not None:
+        work.invocation = invocation
     token = _invocation.set(invocation)
     root_delivery = dict(orch=orch, events=_RootWorktreeTransitions(), active=True, teardown_incomplete=False, consumption_pending=False)
     root_token = _ROOT_WORKTREE_OWNER_EVENTS.set(root_delivery)
@@ -6277,8 +6290,7 @@ def _enqueue_parent_if_waiting(
                 try:
                     event, delivery = continuation.ordinary_delivery(
                         parent.id, child_id=task_id, manager=recovery_manager,
-                        unlinked_receipt=(recovery is not None and parent.active_chain is None
-                                          and parent.active_fanout is None))
+                        recovered_receipt=recovery is not None and parent.active_chain is None)
                 except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.Error, PauseControlError):
                     return
                 if event:

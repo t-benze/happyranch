@@ -65,6 +65,33 @@ class Dispatcher:
             return False
         return True
 
+    def select_join(self, task_id: str, overlap: tuple, *, attachment: OrgState):
+        """Select an overlapping untagged join without entering preparation."""
+        from runtime.orchestrator.task_pause import TaskInvocation, eligible
+        from runtime.workflows.recovery import classify_task
+
+        org = attachment
+        if classify_task(org.db, task_id, org_slug=org.slug).kind != 'seq_source_wait_set':
+            return None
+        task = org.db.get_task(task_id)
+        if (not task or task.status != 'in_progress' or task.block_kind != 'delegated'
+                or task.active_chain is not None or not task.assigned_agent):
+            return None
+        orch = org.orchestrator
+        candidate = TaskInvocation(orch, task, task.assigned_agent, orch._build_session_id())
+        candidate.join_overlap = overlap
+        try:
+            allowed = eligible(orch, task, invocation=candidate)
+        finally:
+            candidate.join_overlap = ()
+        if not candidate.selecting_original:
+            return None
+        # A failed original proof must not fall through and try again as
+        # a different take if the conflicting owner disappears meanwhile.
+        if not allowed:
+            candidate.join_owner = None
+        return candidate
+
     def worker_started(self, slug: str, task_id: str, *, attachment: OrgState | None = None) -> object:
         try:
             org = attachment if attachment is not None else self._state.get_org(slug)

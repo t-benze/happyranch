@@ -963,6 +963,25 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | retained_ids | Old hash, carrier, first-task and visit IDs stay linked through full and scoped history. |
 | numbering | Atomic run numbers, replay, rollback, legacy rows, views, briefs, CLI and wake labels. |
 
+In `ordinary_failures`, check allocation audit order and attachment links
+on fanout and chain advances. Compare inherited, cleared and edited retry
+settings against the failed predecessor. Match both retry projections
+and their size checks to the population before allocation. Keep prior
+failures and their retiring edges, challenge inherited settings at
+both refusal writers and deny rediscovery after an original failure.
+Observe original manager input
+for native failures, manager children and passive carriers. Require the
+same early take through the last producer's retirement, including both
+sibling orders and the last available executor slot. Check the legacy
+binding range through terminal misses and exhaustion on both views.
+
+In `ordinary_contention`, observe the actual paid put and pending match
+separately from release acknowledgement. Race the supported writers
+and tracked removal. Check both task and attachment custody on missing
+callback return. In `ordinary_validation`, require both charged sources
+past page one to reach the manager on one boot in either discovery
+order and with late readiness. Allow no later sweep before the claims.
+
 In `ordinary_failures`, distinguish admission from a later first set and
 clear, including a same-actor edit. Check live and startup recovery through
 the next chain leg, rollback and conditional clear, both fanout orders,

@@ -136,6 +136,13 @@ correction retains its exact accepted-result/audit binding. Historical omitted
 keys still match without normalization. Auto-advance stores the saved setting;
 the unchanged PR1 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
+When a wait-set owner returns from a linked delegation, check the effective
+tuple against the predecessor, accepted fields and `task_created` record.
+Reconstruct the failed siblings and the edges retiring them as they stood
+before allocation. In both reads exclude the same authenticated child IDs
+from this fanout batch or this chain's actual advances. Keep earlier edges
+and failures in the check. A new sibling or later leg that failed still
+appears in the manager's terminal context. Each advance uses its own settings.
 See [THR-356](../../specs/2026-11-13-task-model-reasoning-overrides.md).
 
 ## Creation-time task ownership (THR320 seq432/433, seq436/437)
@@ -1181,6 +1188,26 @@ session, decision, ordered members and authenticated reports under
 roster-before-DB ownership. The shared refusal fingerprint survives
 Pause and does not identify which purpose is due.
 
+The first generic delivery can reach a consumer while a child, an inner
+leg or the source itself is still retiring. Retain this take and its exact
+producer references through positive journal close, move release and
+native retirement. Recheck the original purpose before pricing. A native
+failure, failed verdict gate or rolled-back advance preserves the original
+manager handoff. A fanout retains the ordered outcomes, including a
+manager child's decision, passive carrier outcome and any cancelled or
+superseded members. The claim records one `fanout_join` and clears that
+membership in the same transaction. These outcomes alone grant no retry.
+
+For a previously charged successful join, Resume can acknowledge an actual
+put or a matching pending generic item. The unheld root writer compares
+purpose, manager revision, authority, payment, release and generation
+again. A changed manager can invalidate credit even in the same generation.
+The writer retains the original queue observation through the debt update.
+An intervening take, including a lost or failed dispatch, vetoes credit
+even if another item has replaced it. Uncertain publication retains the
+release intent. See the
+[publication and retirement rules](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening).
+
 For a plain ordinary return on that source, queue metadata binds the org
 attachment, manager revision, step, session, result, committed child and
 Pause and authority generations. A worker checks the current dispatch
@@ -1201,6 +1228,11 @@ admission events, historical definitions and post-delegation set audits.
 A first edit of a previously unset attribute can also have revision one,
 even from the same actor. It needs its own edit event and audit. A later
 clear leaves both the edit history and the original admission intact.
+For each fanout member and advanced leg, check admission and each ordered
+attachment link after the originating step or prior report and before
+`fanout_spawned` or `chain_auto_advance`. A launch boundary or session
+start must follow that announcement. The initial delegate has no such
+announcement, so its first launch bounds the allocation records.
 
 The child can complete through a consumed Codex recovery. Match its
 original worker and recovery starts, ends, agent, exact accepted result,

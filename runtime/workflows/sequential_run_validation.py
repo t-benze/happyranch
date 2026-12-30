@@ -60,6 +60,7 @@ def _selected_structure(conn: sqlite3.Connection, budget: _Budget) -> tuple[tupl
 def _selected_rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],
                    budget: _ReadBudget, *, columns: tuple[str, ...],
                    where: str, args: tuple,
+                   selected_index: str | None = None,
                    repeat_probe: tuple[str, int, Callable[[int, int], bool]] | None = None) -> Iterator[dict]:
     # Complete schema was independently matched; names/types are trusted only
     # after that match. Reuse pre-fetch typeof/length gating, never SELECT *.
@@ -75,7 +76,7 @@ def _selected_rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, 
     kinds = {'TEXT': 'text', 'INTEGER': 'integer', 'BLOB': 'blob'}
     allowed = tuple((kinds[row[2]],) + (() if row[3] else ('null',)) for row in metadata)
     for row in _bounded_rows(conn, table, names, allowed, budget, where=where, args=args,
-                             repeat_probe=repeat_probe):
+                             selected_index=selected_index, repeat_probe=repeat_probe):
         values = row[:len(names)]
         budget.reserve(512 + 128 * len(names) + 2 * sum(
             len(value.encode('utf8')) if type(value) is str else len(value)

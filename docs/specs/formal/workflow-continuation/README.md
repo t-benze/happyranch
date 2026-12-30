@@ -71,8 +71,15 @@ failure, or a clean return. Only release permits paid discovery in this
 lifetime. An unclosed preparation stays unknown even when Pause defeats
 the original conditional failure.
 
-`Publish`, `Ack` and `Retake` separate a serviceable pending item from
-release debt and admission. A second hold can preempt acknowledgement.
+`originalOnly` covers terminal outcomes eligible for the original claim
+only. Even a released debit cannot make them discoverable. For successful
+worker joins, `BeginPublish` separates the proof in flight from `Publish`,
+which either inserts or matches a generic pending item. A single
+`Withdraw` can lose the attempt before that effect. The pending item,
+if any, survives without a receipt. `PublicationReceipt` checks that only
+an actual effect can enter the acknowledgement phase. `Ack` rechecks
+the evidence and matching debt before `Retake`. A change of purpose
+or a second hold can preempt acknowledgement.
 `PaidDelivery` checks generation, custody and claim count. Under fair
 service, a current released owner reaches a claim or conditional failure
 unless a competing owner or unavailable proof intervenes. Restoring
@@ -96,12 +103,19 @@ without displacing the receipt, parent, roster or join. `Displace`
 models a competing writer, including one after
 an insert rolls back and before the conditional clear. Only a matching
 then leg advances. A verdict mismatch or rollback still needs the clear.
-Fanout waits for the other member in either landing order. The source
-claim absorbs the final join. `JoinPublication` checks the selection and
+Fanout waits for the other member in either landing order. A failure,
+manager or carrier outcome can authorize the original wake. Allocation
+outside its interval or an invalid effective selection prevents selection.
+Once the original wake is authorized, `Retirement` advances the last
+producer from live through close and release to retired, or leaves it
+unsafe. A consumer can take before, between or after these transitions.
+`KeepTake` requires the same take to survive until claim. Only positive
+retirement allows that claim. `JoinPublication` checks the selection and
 put limits. The two paid boot cases assume an independently proved current
 obligation and retirement. Discovery and the consumed handoff can coalesce
 while pending or publish twice across tracked removal. They permit one
-claim. Progress assumes successful validation, service and a current owner.
+claim. Progress assumes valid allocation and selection, successful
+validation, safe retirement, fair service and a current owner.
 Removing the receipt fence violates `JoinOwner`.
 
 Use the pinned jar/Java command documented in

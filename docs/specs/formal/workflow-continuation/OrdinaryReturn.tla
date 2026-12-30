@@ -27,6 +27,7 @@ NewAccount(shape) == [count |-> 0, first |-> 0, attempt |-> 1, phase |-> "take",
                held |-> FALSE, resumed |-> FALSE, priced |-> 0,
                shape |-> shape, purpose |-> shape, evidence |-> "complete",
                rival |-> "none", custody |-> "active", generation |-> 0,
+               lost |-> FALSE, effect |-> "none",
                debt |-> 0, pending |-> 0, acknowledged |-> 0, claims |-> 0]
 Initial(shape) ==
         /\ account = NewAccount(shape)
@@ -115,7 +116,8 @@ Progress == <>(due = 3)
 \* establish membership, absence of mail, custody or authority to retry.
 Owns == account.current /\ account.purpose = account.shape /\ account.evidence = "complete"
 Available == Owns /\ ~account.held
-Serviceable == Available /\ account.custody = "released" /\ ~account.sticky
+Repeatable == account.shape \in {"then","fanout"}
+Serviceable == Repeatable /\ Available /\ account.custody = "released" /\ ~account.sticky
                /\ account.count > 0
 Change == /\ Available /\ account.phase \notin {"failed","done"}
           /\ \/ account' = [account EXCEPT !.current = FALSE]
@@ -152,35 +154,43 @@ LoseDebit == /\ account.rival = "priced" /\ account.count = 3
              /\ account' = [account EXCEPT !.rival = "lost"]
 \* A hold can defeat a paid failure or invalidate an earlier pending
 \* generation. Re-hold once after publication, before acknowledgment.
-Pause == /\ Available /\ account.phase \in {"paid","pending","fail"}
+Pause == /\ Available /\ account.phase \in {"paid","publishing","pending","fail"}
          /\ account.generation = 0 \/ (account.phase = "pending" /\ account.generation = 2)
          /\ account' = [account EXCEPT !.held = TRUE, !.phase = "paid", !.generation = @+1,
-                                        !.pending = 0, !.debt = 0]
+                                        !.pending = 0, !.debt = 0, !.effect = "none"]
 Resume == /\ account.held
           /\ account' = [account EXCEPT !.held = FALSE, !.resumed = TRUE,
                           !.generation = @+1, !.debt = account.generation+1]
-Publish == /\ account.phase = "paid" /\ Serviceable
-           /\ account' = [account EXCEPT !.phase = "pending", !.pending = account.generation+1]
+\* Selection can see a pending generic item left by an independent sweep.
+\* A reservation or a withdrawn attempt cannot supply an effect receipt.
+BeginPublish == /\ account.phase = "paid" /\ Serviceable
+                /\ \E existing \in {account.pending, account.generation+1} :
+                       account' = [account EXCEPT !.phase = "publishing", !.pending = existing]
+Withdraw == /\ account.phase = "publishing" /\ ~account.lost
+            /\ account' = [account EXCEPT !.phase = "paid", !.lost = TRUE]
+Publish == /\ account.phase = "publishing" /\ Serviceable
+           /\ account' = [account EXCEPT !.phase = "pending", !.pending = account.generation+1,
+                           !.effect = IF account.pending = 0 THEN "put" ELSE "match"]
 Ack == /\ account.phase = "pending" /\ Serviceable
        /\ account.debt > 0 /\ account.debt = account.generation
-       /\ account.pending = account.generation+1
+       /\ account.pending = account.generation+1 /\ account.effect \in {"put","match"}
        /\ account' = [account EXCEPT !.acknowledged = account.generation, !.debt = 0]
 Retake(fenced) ==
     /\ account.phase = "pending" /\ Serviceable /\ account.debt = 0
     /\ account.pending = account.generation+1
     /\ LET spent == account.count = 3 /\ fenced
        IN account' = [account EXCEPT !.phase = IF spent THEN "fail" ELSE "take",
-                         !.pending = 0, !.custody = "active",
+                         !.pending = 0, !.custody = "active", !.effect = "none",
                          !.attempt = IF spent THEN @ ELSE @+1]
 Fail == /\ account.phase = "fail" /\ ~account.held /\ (Owns \/ ~FinalFence)
         /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~Owns]
 RefusalNext(fenced) == Fault \/ Change \/ Admit \/ Claim \/ Debit \/ Duplicate \/ Retire
-                       \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ Publish \/ Ack
+                       \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ BeginPublish \/ Withdraw \/ Publish \/ Ack
                        \/ Retake(fenced) \/ Fail
-AccountInit == \E shape \in {"then","fanout"} : Initial(shape)
+AccountInit == \E shape \in {"then","fanout","originalOnly"} : Initial(shape)
 AccountFair == /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Claim) /\ WF_account(Fail)
                /\ WF_account(Resume) /\ WF_account(Retire) /\ WF_account(LoseDebit)
-               /\ WF_account(Publish) /\ WF_account(Ack)
+               /\ WF_account(BeginPublish) /\ WF_account(Publish) /\ WF_account(Ack)
 RefusalSpec ==
     /\ AccountInit
     /\ [][RefusalNext(TRUE) /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
@@ -208,7 +218,12 @@ PaidDelivery ==
           account.acknowledged = account.generation)
     /\ (account.custody = "retained" => account.phase = "paid")
     /\ (account.custody = "unknown" => account.sticky)
+PublicationReceipt ==
+    /\ ((account.phase = "pending") = (account.effect \in {"put","match"}))
+    /\ (account.effect # "none" => account.pending = account.generation+1)
+    /\ (~Repeatable => account.attempt = 1 /\ account.pending = 0 /\ account.acknowledged = 0)
 Unavailable == ~Owns \/ account.custody = "retained"
+               \/ (~Repeatable /\ account.phase = "paid")
                \/ (account.custody = "unknown" /\ account.phase = "paid")
 Stops == <>(Unavailable \/ account.phase \in {"failed","done"})
 SpentProgress == (account.held /\ account.count = 3) ~>

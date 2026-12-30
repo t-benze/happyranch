@@ -134,3 +134,18 @@ All ten OrdinaryReturn configurations ran with the same model bytes.
 assume fair service and model ownership changes as discrete transitions.
 They leave actual lock order, stored evidence and resource retirement to
 the native cases.
+
+## Original delivery, retirement and publication receipts
+
+TLC 2.19 (5a47802), OpenJDK 21.0.13.1, the same pinned jar, one worker,
+fingerprint 0, seed 1, 512 MiB heap and distinct scratch metadirs.
+The positive runs exhausted their state queues. The negative runs stopped
+at the first counterexample.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 16,306 | 6,872 | 19 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 6,493 | 2,714 | 5 | A displaced paid chain publishes, violating JoinOwner |
+| OrdinaryReturn refusal | 0 | 22,320 | 15,924 | 31 | OnlyOwner, BoundedDebit, PaidDelivery, PublicationReceipt, Stops, ServiceProgress and SpentProgress hold |
+| OrdinaryReturn negative-debit | 12 | 453 | 412 | 5 | A displaced owner fails the task, violating OnlyOwner |
+| OrdinaryReturn negative-spent | 12 | 14,503 | 10,879 | 23 | A spent take returns to pricing, violating BoundedDebit |

@@ -124,6 +124,8 @@ class OrgState:
     _local_close_complete: bool = field(init=False, default=False, repr=False)
     _local_close_error: BaseException | None = field(init=False, default=None, repr=False)
     _runner_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
+    _uncertain_publications: dict[asyncio.Task, list] = field(init=False, default_factory=dict, repr=False)
+    _boot_rediscovery: asyncio.Lock = field(init=False, default_factory=asyncio.Lock, repr=False)
     # Queue tokens survive consumer cancellation through native retirement.
     _native_task_users: set[object] = field(init=False, default_factory=set, repr=False)
 
@@ -190,7 +192,7 @@ class OrgState:
         try:
             yield True
         finally:
-            if registered:
+            if registered and task not in self._uncertain_publications:
                 self._runner_tasks.remove(task)
 
     def _acquire_native_task(self, owner: object) -> bool:

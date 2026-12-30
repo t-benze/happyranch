@@ -100,13 +100,17 @@ Spec == Init /\ handoff = "idle" /\ [][Next /\ UNCHANGED handoff]_<<vars,handoff
 
 \* One consumed receipt. The two paid cases start after a complete join,
 \* one pre-reservation debit and positive proof of retirement on boot.
+PaidKinds == {"paidThen","paidFanout"}
+OriginalKinds == {"then","final","mismatch","rollback","fanout","failed","manager","carrier"}
+Fanouts == {"fanout","manager","carrier"}
 JoinInit == handoff \in {
     [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
-     sibling |-> s, advanced |-> 0, claims |-> 0, stale |-> FALSE,
+     binding |-> a, original |-> FALSE, advanced |-> 0, claims |-> 0, stale |-> FALSE,
+     sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired" ELSE "live",
      validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
-     ticks |-> {}, paid |-> k \in {"paidThen","paidFanout"},
+     ticks |-> {}, paid |-> k \in PaidKinds,
      pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0] :
-    k \in {"then","final","mismatch","rollback","fanout","paidThen","paidFanout"},
+    k \in OriginalKinds \cup PaidKinds, a \in {"valid","outsideAllocation","wrongSelection"},
     b \in BOOLEAN, s \in BOOLEAN}
 BootRetry == /\ handoff.busy /\ handoff.phase = "select"
              /\ handoff' = [handoff EXCEPT !.busy = FALSE]
@@ -117,7 +121,7 @@ Validate == /\ handoff.validation = "pending"
                    handoff' = [handoff EXCEPT !.validation = result]
 Wire == /\ ~handoff.wired
         /\ handoff' = [handoff EXCEPT !.wired = TRUE]
-JoinReady == handoff.validation = "success" /\ handoff.wired
+JoinReady == handoff.validation = "success" /\ handoff.wired /\ handoff.binding = "valid"
 Select == /\ ~handoff.busy /\ handoff.phase = "select" /\ handoff.current
           /\ handoff.drained /\ JoinReady
           /\ handoff' = [handoff EXCEPT !.phase = "effect", !.selected = @+1]
@@ -133,23 +137,34 @@ Effect(fence) ==
          !.stale = ~handoff.current,
          !.advanced = IF handoff.kind = "then" THEN @+1 ELSE @,
          !.phase = CASE handoff.kind = "then" -> "legPut"
-                     [] handoff.kind = "fanout" -> "siblings"
-                     [] handoff.kind \in {"paidThen","paidFanout"} -> "wake"
+                     [] handoff.kind \in Fanouts -> "siblings"
+                     [] handoff.kind \in PaidKinds -> "wake"
                      [] OTHER -> "clear"]
 PutLeg(fence) == /\ handoff.phase = "legPut" /\ (handoff.current \/ ~fence)
                  /\ handoff' = [handoff EXCEPT !.phase = "nextLeg", !.stale = ~handoff.current]
 LandLeg == /\ handoff.phase = "nextLeg"
            /\ handoff' = [handoff EXCEPT !.phase = "clear"]
-LandSibling == /\ handoff.kind = "fanout" /\ ~handoff.sibling
+LandSibling == /\ handoff.kind \in Fanouts /\ ~handoff.sibling
                /\ handoff' = [handoff EXCEPT !.sibling = TRUE]
 ReadyToWake(fence) ==
     /\ handoff.phase = "clear" \/ (handoff.phase = "siblings" /\ handoff.sibling)
     /\ handoff.current \/ ~fence
-    /\ handoff' = [handoff EXCEPT !.phase = "wake", !.stale = ~handoff.current]
+    /\ handoff' = [handoff EXCEPT !.phase = "wake", !.original = TRUE,
+                                  !.stale = ~handoff.current]
+\* The original consumer keeps its take through the last producer's
+\* close, release and native return, in either order with subscription.
+Retirement ==
+    /\ handoff.original /\ handoff.producer \in {"live","closed","released"}
+    /\ LET next == CASE handoff.producer = "live" -> "closed"
+                     [] handoff.producer = "closed" -> "released"
+                     [] OTHER -> "retired"
+       IN \E result \in {next,"unsafe"} :
+              handoff' = [handoff EXCEPT !.producer = result]
 \* Either publisher may arrive first. A reservation is never pending.
 JoinPut(paid, fence) ==
     /\ JoinReady /\ (handoff.current \/ ~fence) /\ handoff.phase # "done"
-    /\ IF paid THEN handoff.paid ELSE handoff.phase = "wake"
+    /\ IF paid THEN handoff.paid
+       ELSE handoff.phase = "wake" /\ (handoff.original \/ handoff.kind \in PaidKinds)
     /\ handoff' = [handoff EXCEPT !.stale = ~handoff.current,
                     !.puts = IF handoff.pending THEN @ ELSE @+1, !.pending = TRUE,
                     !.paid = IF paid THEN FALSE ELSE @,
@@ -157,11 +172,12 @@ JoinPut(paid, fence) ==
 JoinTake == /\ handoff.pending /\ ~handoff.taken
             /\ handoff' = [handoff EXCEPT !.pending = FALSE, !.taken = handoff.phase # "done"]
 JoinClaim(fence) == /\ handoff.taken /\ (handoff.current \/ ~fence)
+                    /\ handoff.producer = "retired"
                     /\ handoff' = [handoff EXCEPT !.phase = "done", !.claims = @+1,
                                     !.taken = FALSE, !.stale = ~handoff.current]
 Serve(fence) == BootRetry \/ Validate \/ Wire \/ JoinDrain \/ Select \/ Effect(fence)
                 \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ ReadyToWake(fence)
-                \/ JoinPut(TRUE,fence) \/ JoinPut(FALSE,fence) \/ JoinTake
+                \/ Retirement \/ JoinPut(TRUE,fence) \/ JoinPut(FALSE,fence) \/ JoinTake
                 \/ (handoff.phase # "done" /\ JoinClaim(fence))
 JoinSpec ==
     /\ Init /\ JoinInit
@@ -176,14 +192,20 @@ JoinOwner ==
     /\ (handoff.advanced = 1 => handoff.kind = "then")
     /\ (handoff.phase \in {"wake","published","done"} =>
         /\ (handoff.kind = "then" => handoff.advanced = 1)
-        /\ (handoff.kind = "fanout" => handoff.sibling))
+        /\ (handoff.kind \in Fanouts => handoff.sibling))
+    /\ (handoff.claims = 1 => handoff.producer = "retired")
+    /\ (handoff.original => handoff.kind \in OriginalKinds /\ JoinReady)
 JoinPublication ==
     /\ handoff.selected \in 0..1
     /\ (handoff.selected = 1 => JoinReady /\ handoff.drained)
-    /\ (handoff.puts > 0 => JoinReady)
+    /\ (handoff.puts > 0 => JoinReady /\ (handoff.original \/ handoff.kind \in PaidKinds))
+    /\ (handoff.paid => handoff.kind \in PaidKinds /\ handoff.producer = "retired")
     /\ (handoff.claims = 1 => handoff.puts > 0)
-    /\ IF handoff.kind \in {"paidThen","paidFanout"} THEN handoff.puts \in 0..2
+    /\ IF handoff.kind \in PaidKinds THEN handoff.puts \in 0..2
        ELSE handoff.puts \in 0..handoff.selected
 JoinProgress == <>(~handoff.current \/ handoff.validation \in {"invalid","exhausted"}
+                    \/ handoff.binding # "valid" \/ handoff.producer = "unsafe"
                     \/ handoff.claims = 1)
+KeepTake == (handoff.original /\ handoff.phase = "published" /\ ~handoff.pending)
+            => handoff.taken
 =============================================================================
