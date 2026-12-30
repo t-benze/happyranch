@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -655,21 +655,43 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
         if detail:
             return detail
 
-    # A pretty-printed object or array spans lines. Accept prose, never
-    # quoted fields, array elements, delimiters or prefixed JSON payloads.
-    # Fold controls within a line so a Unicode separator inside a string
-    # cannot turn its contents into a separate human diagnostic.
+    def stderr_prose(text: str) -> Iterator[str]:
+        # Look for an object key or array value, even after a log prefix.
+        # Brackets in human annotations need not introduce JSON.
+        literal = r"(?:true|false|null|NaN|Infinity)"
+        value_start = r'(?:["{\[]|-?[0-9]|' + literal + r'\b)'
+        record = re.compile(
+            r'\{(?=[ \t]*(?:["}]|$))|'
+            rf'\[(?=[ \t]*(?:\]|$|{value_start}))'
+        )
+        # A detached member needs a JSON value after the colon. A quoted
+        # filename followed by a human explanation is still prose.
+        element = re.compile(literal + r'\s*(?:[,}\]]|$)')
+        member = re.compile(r'"\s*:\s*' + value_start)
+        decoder: json.JSONDecoder | None = json.JSONDecoder()
+        record_end = 0
+        for physical in re.finditer(r"[^\n]+", text):
+            if physical.start() < record_end:
+                continue
+            payload = record.search(text, physical.start(), physical.end())
+            if payload:
+                if decoder is not None:
+                    try:
+                        _, record_end = decoder.raw_decode(text, payload.start())
+                    except (ValueError, RecursionError):
+                        # Don't repeatedly parse a broken stream. Keep rejecting
+                        # record starts and orphaned fields/elements below.
+                        decoder = None
+                continue
+            line = single_line(physical.group())
+            if not line or not line[0].isalpha() or not _meaningful_stderr(line):
+                continue
+            if element.match(line) or member.search(line) or '"turn.failed"' in line:
+                continue
+            yield line
+
     fallback = warning = ""
-    for line in mask_text(stderr).split("\n"):
-        line = single_line(line)
-        if not line or not line[0].isalpha() or not _meaningful_stderr(line):
-            continue
-        if re.fullmatch(r"(?:true|false|null|NaN|Infinity)\s*,?", line):
-            continue
-        # Keep human annotations such as "{line 4}" and redaction markers.
-        prose = re.sub(r"\{[A-Za-z][\w .-]*\}", "", line.replace("[REDACTED]", ""))
-        if re.search(r'[\[\]{}]|"\s*:', prose) or '"turn.failed"' in line:
-            continue
+    for line in stderr_prose(mask_text(stderr)):
         if re.match(r"(error|fatal)\s*:", line, re.IGNORECASE):
             return line
         if re.match(r"warn(ing)?\b", line, re.IGNORECASE):

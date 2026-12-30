@@ -1639,6 +1639,7 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
 @pytest.mark.parametrize("case", [
     "warning", "before-tail", "long", "invalid", "stderr", "empty",
     "pretty", "array", "fatal", "braces",
+    "mixed-array", "warning-array", "quoted-path", "section",
 ])
 async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
     state, _ = conversation
@@ -1692,9 +1693,22 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
             '["item.completed", "unrelated"]\n[\n  true ,\n  null\n]'
         )
         cause = ""
-    elif case in ("fatal", "braces"):
+    elif case == "mixed-array":
         output = ""
-        cause = "fatal: invalid model" if case == "fatal" else "Error: failed to parse config {line 4}"
+        stderr = '[\n  true, "item.completed", "unrelated"\n]'
+        cause = ""
+    elif case == "warning-array":
+        output = ""
+        stderr += '\n[\n  null, "unrelated"\n]'
+        cause = warning
+    elif case in ("fatal", "braces", "quoted-path", "section"):
+        output = ""
+        cause = {
+            "fatal": "fatal: invalid model",
+            "braces": "Error: failed to parse config {line 4}",
+            "quoted-path": 'Error: failed to read "config.toml": permission denied',
+            "section": "Error: missing [profiles.lab] in config.toml",
+        }[case]
         stderr += "\n" + cause
 
     _, observations, _, _ = await invoke(state, token, "contained", [(output, stderr, 1, None)])
