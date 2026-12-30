@@ -200,6 +200,7 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                   with_rowid: bool = False, value_limit: int = _VALUE_LIMIT,
                   pinned_rowid: bool = False,
                   selected_index: str | None = None,
+                  startup_deadline: Callable[[BaseException], bool] | None = None,
                   repeat_probe: tuple[str, int, Callable[[int, int], bool]] | None = None) -> Iterator[tuple]:
     """Private trusted-schema composition; singleton keyset pages, no OFFSET.
 
@@ -341,7 +342,9 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                                 + 'candidate AS (' + select + ' WHERE rowid=' + lower + ' AND ' + hit
                                 + ' UNION ALL SELECT * FROM ordered), '
                                 + measured(shape, size) + projection)
-    except (sqlite3.Error, UnicodeError, OverflowError):
+    except (sqlite3.Error, UnicodeError, OverflowError) as exc:
+        if startup_deadline is not None and startup_deadline(exc):
+            raise
         raise CodingAuthorityHistoryError(_REFUSAL) from None
     finally:
         cursor.close()

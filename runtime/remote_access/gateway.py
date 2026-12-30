@@ -21,19 +21,21 @@ from __future__ import annotations
 import http.client
 import uuid
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from runtime.remote_access.release_verifier import VerificationRefused
 from runtime.remote_access.source_proof import SourceRefused
 from runtime.remote_access.attachment_reads import (
-    AttachmentExchange, AttachmentReadsBusy, AttachmentSlot, AttachmentTooLarge, guards_attachment,
+    AttachmentExchange, AttachmentReadsBusy, AttachmentSlot, AttachmentTooLarge, client_socket, guards_attachment,
 )
 from runtime.remote_access.allowlist import template_matches
 from runtime.remote_access.audit import ALLOWED_DETAIL, detail_for, redact_exception
 from runtime.remote_access.authorization import AuthorizationVerifier, AuthorizationVerdict
 from runtime.remote_access.credentials import CredentialUnavailable, DaemonCredentialProvider
-from runtime.remote_access.forwarding import LOOPBACK_HOST, LoopbackForwarder, OutboundLeakError
+from runtime.remote_access.forwarding import (
+    LOOPBACK_HOST, HttpLoopbackForwarder, LoopbackForwarder, ManagedSSE, OutboundLeakError,
+)
 from runtime.remote_access.identity import (
     ConnectorIdentity,
     DeviceProof,
@@ -371,9 +373,14 @@ class ConnectorGateway:
             # registry returns its tracked wrapper — the only stream surface
             # that ever escapes the gateway — so a revocation can seal it
             # irrevocably even if the underlying transport close raises.
-            handle = ctx.forwarder.open_stream(
-                target.method, target.path, target.query, state.headers, request.body, bearer, stream_id
-            )
+            args = (target.method, target.path, target.query, state.headers, request.body, bearer, stream_id)
+            client = client_socket.get()
+            if (ctx.pinned_admission is not None and request.stream_type == "sse"
+                    and client is not None and isinstance(ctx.forwarder, HttpLoopbackForwarder)):
+                # Own the request worker before even the first upstream byte.
+                handle = ManagedSSE(stream_id, client)
+            else:
+                handle = ctx.forwarder.open_stream(*args)
             try:
                 if ctx.pinned_admission is None:
                     tracked = ctx.stream_registry.open(stream_id, handle)
@@ -386,13 +393,27 @@ class ConnectorGateway:
                         stream_id, handle, device_id=admitted.device_id,
                         epoch=admitted.authorization_epoch,
                     )
+                if isinstance(handle, ManagedSSE):
+                    exchange = handle
+                    handle = None  # only the registry may close this exchange
+                    exchange.registered = True
+                    if tracked.closed:
+                        raise StreamClosed(stream_id)
+                    try:
+                        exchange.reader = ctx.forwarder.open_stream(*args, sse=exchange)
+                    except Exception as exc:
+                        if tracked.closed:
+                            raise StreamClosed(stream_id) from None
+                        # A seal can still race the error response. Keep it on
+                        # the same guarded delivery path as ordinary SSE data.
+                        return replace(self._redact(_forward_failure(exc)), stream=tracked)
+                    if tracked.closed:
+                        raise StreamClosed(stream_id)
             except StreamClosed:
-                # The seal already linearized: the admission was NOT fully
-                # registered before it, so the registry failed it closed —
-                # the allocated transport is owned and already closed by the
-                # registry (never leaked, never returned). The denial is the
-                # normative revocation category.
-                return self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+                # A refused registration has no wrapper and gets a normal
+                # denial. An already registered, sealed exchange ends silently.
+                denial = self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+                return replace(denial, stream=tracked)
             if request.stream_type == "http":
                 try:
                     chunks: list[bytes] = []

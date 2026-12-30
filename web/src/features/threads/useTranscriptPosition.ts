@@ -1,0 +1,206 @@
+import { useLayoutEffect, useRef } from 'react';
+
+interface TranscriptState {
+  slug?: string;
+  threadId?: string;
+  targetGeneration: string | null;
+  viewerCurrent: boolean;
+  localSendCount: number;
+  count: number;
+  inFlightKey: string;
+}
+
+type Anchor = 'top' | { row: Element; offset: number };
+
+function firstVisible(rows: HTMLCollection, origin: number): Anchor {
+  // Exclude the spacer. Search only when the reader moves, then measure
+  // just the saved turn throughout a sidebar transition.
+  let lo = 0;
+  let hi = rows.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= origin) lo = mid + 1;
+    else hi = mid;
+  }
+  const row = rows[lo];
+  return { row, offset: row.getBoundingClientRect().top - origin };
+}
+
+/** Sole owner of the inner transcript. The properties rail and inbox scroll independently. */
+export function useTranscriptPosition(state: TranscriptState) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const spacer = useRef<HTMLDivElement>(null);
+  const owner = useRef<{
+    current: () => boolean;
+    update: (next: TranscriptState) => void;
+    disconnect: () => void;
+  }>();
+  const { slug, threadId, targetGeneration, count } = state;
+  const populated = count > 0;
+
+  useLayoutEffect(() => () => {
+    owner.current?.disconnect();
+    owner.current = undefined;
+  }, [slug, threadId, targetGeneration, populated]);
+
+  // Check the actual ref bindings after each commit, even on same-ID returns.
+  useLayoutEffect(() => {
+    if (owner.current?.current()) {
+      owner.current.update(state);
+      return;
+    }
+    owner.current?.disconnect();
+    owner.current = undefined;
+    const pane = viewport.current;
+    const inner = content.current;
+    const tail = spacer.current;
+    const list = tail?.parentElement;
+    if (!populated || !pane || !inner || !tail || !list) return;
+
+    let live = true;
+    const current = () => live && pane.isConnected && pane === viewport.current &&
+      inner === content.current && inner.parentElement === pane &&
+      tail === spacer.current && list.parentElement === inner && list.lastElementChild === tail;
+
+    let signals = state;
+    let entry = true;
+    let sent = false;
+    let held = false;
+    let frame: number | undefined;
+    let expected = 0;
+    let previousEnd = 0;
+    let anchor: Anchor | null = null;
+
+    function cancelRelease() {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+
+    function afterInput() {
+      if (!current() || (!held && frame === undefined)) return;
+      if (signals.viewerCurrent || pane?.hasAttribute('data-viewer-range')) return;
+      cancelRelease();
+      frame = requestAnimationFrame(() => {
+        if (!current() || signals.viewerCurrent || pane?.hasAttribute('data-viewer-range')) {
+          frame = undefined;
+          return;
+        }
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          reconcile();
+        });
+      });
+    }
+
+    const reconcile = () => {
+      if (!current()) return;
+      if (signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) {
+        cancelRelease();
+        held = true;
+        return;
+      }
+      const top = Math.round(pane.scrollTop);
+      const height = pane.clientHeight;
+      const box = pane.getBoundingClientRect();
+      const origin = box.top + pane.clientTop;
+      const extra = tail.getBoundingClientRect().height;
+      // The padded content includes receipts and activity. Neither the
+      // spacer nor the viewer's out-of-flow corner is part of the real end.
+      const extent = inner.getBoundingClientRect().height - extra;
+      const end = Math.max(0, Math.round(extent) - height);
+      const clamped = top < expected && top === pane.scrollHeight - height;
+      const moved = !entry && top !== expected && !clamped;
+
+      // Capture can clear the marker before the default scroll. Remember
+      // real equality now, before a possible arrival, but defer movement
+      // until the pane has had an opportunity to receive that input.
+      if (held || frame !== undefined) {
+        if (!extra && top === end && (clamped || end < previousEnd)) {
+          anchor = null;
+          previousEnd = end;
+          expected = top;
+        }
+        if (held) afterInput();
+        held = false;
+        return;
+      }
+
+      if (entry || (sent && !moved)) {
+        anchor = null;
+      } else if (moved) {
+        // Growth can carry a follower partway beyond the previous end.
+        // Even a small move back from that end pauses following.
+        // A downward wheel can stop at the rounded difference of the
+        // fractional boxes, one pixel before the separately rounded end.
+        // This borderless pane must have stable reach and no compensation.
+        const reachedEdge = top > expected && end === previousEnd && !extra &&
+          top === end - 1 && top === Math.round(extent - box.height);
+        if (top === end || reachedEdge || (anchor === null && top >= previousEnd)) anchor = null;
+        else anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
+      } else if (anchor && anchor !== 'top' && anchor.row.parentElement !== list) {
+        anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
+      }
+
+      let target = end;
+      if (anchor === 'top') target = 0;
+      else if (anchor) {
+        const rect = anchor.row.getBoundingClientRect();
+        // Reveal the last line only on whole loss. Preserve the original
+        // offset on the return trip, even when a sliver was visible.
+        const offset = rect.height + anchor.offset <= 0 ? Math.min(0, 20 - rect.height) : anchor.offset;
+        target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
+      }
+      // A taller pane or a shorter transcript can silently reach the end.
+      // Reflow can instead need temporary reach beyond it.
+      if (!moved && anchor && !extra && end < previousEnd && top === end && target === expected) {
+        anchor = null;
+        target = end;
+      }
+
+      const reach = target > end ? Math.ceil(target + height - extent) : 0;
+      if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
+      const size = reach ? `${reach}px` : '';
+      if (tail.style.height !== size) tail.style.height = size;
+      if (Math.round(pane.scrollTop) !== target) pane.scrollTop = target;
+      expected = Math.round(pane.scrollTop);
+      previousEnd = end;
+      entry = false;
+      sent = false;
+    };
+
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reconcile);
+    resize?.observe(pane);
+    resize?.observe(inner);
+    const range = new MutationObserver(reconcile);
+    range.observe(pane, { attributes: true, attributeFilter: ['data-viewer-range'] });
+    pane.addEventListener('scroll', reconcile);
+    pane.addEventListener('wheel', afterInput, { passive: true });
+    pane.addEventListener('keydown', afterInput);
+    pane.addEventListener('pointerdown', afterInput);
+    owner.current = {
+      current,
+      update(next) {
+        const previous = signals;
+        signals = next;
+        if (next.localSendCount !== previous.localSendCount) sent = true;
+        if (sent || next.viewerCurrent !== previous.viewerCurrent ||
+            next.count !== previous.count || next.inFlightKey !== previous.inFlightKey) reconcile();
+      },
+      disconnect() {
+        live = false;
+        cancelRelease();
+        resize?.disconnect();
+        range.disconnect();
+        pane.removeEventListener('scroll', reconcile);
+        pane.removeEventListener('wheel', afterInput);
+        pane.removeEventListener('keydown', afterInput);
+        pane.removeEventListener('pointerdown', afterInput);
+        tail.style.height = '';
+      },
+    };
+    reconcile();
+  });
+
+  return { viewport, content, spacer };
+}

@@ -20,9 +20,13 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from runtime_copy import QaRefusal, install_cgroup_diagnostics, redacted_scope_blocks, require, write_json
+from runtime_copy_companion import attest
+from runtime_copy_integrity import Boot
+from runtime_copy_recorder import LIMITS, Startup, Publication, native_sample
 
 RUN = Path("/run/hr-qa")
 STATE = None
+STARTUP = Startup()
 CGROUP_DIAGNOSTICS = []
 ORG_STARTUP_DIAGNOSTICS = []
 OBSERVATIONS = {"boot_seconds": None, "admission_open_seconds": None, "orgs_loaded": None,
@@ -111,6 +115,7 @@ def qualified() -> dict:
     require(os.environ.get("DBUS_SESSION_BUS_ADDRESS") == f"unix:path=/run/user/{os.getuid()}/bus",
             "qa_requires_private_bus")
     require(not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"), "qa_host_credentials")
+    manifest['binding'] = attest(manifest['challenge'], 'copy', manifest['scenario_phase'])
     return manifest
 
 
@@ -155,28 +160,7 @@ def install_gates(manifest: dict) -> None:
     jobs_runner.start_registered_job = jobs_disabled
     from runtime.daemon.routes import jobs
     jobs._spawn_job = jobs_disabled
-    from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
-    OrgIntegrityMonitor.launch = lambda *args, **kwargs: None
-    OrgIntegrityMonitor.run_pass = parked
-
-    # Retain genuine queue publication/acknowledgement. Gate consumers before
-    # preparation/launch rather than falsely acknowledging a dropped publish.
-    from runtime.daemon.dispatcher import Dispatcher
-    admission = Dispatcher.task_admission_allowed
-
-    def filtered_admission(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> bool:
-        return task_allowed(slug, task_id, manifest) and admission(self, slug, task_id, metadata, **kwargs)
-
-    Dispatcher.task_admission_allowed = filtered_admission
-    from runtime.orchestrator.orchestrator import Orchestrator
-    run_step = Orchestrator.run_step
-
-    def filtered_run(self, task_id: str, metadata: dict | None = None, **kwargs: object) -> object:
-        if task_allowed(self._slug, task_id, manifest):
-            return run_step(self, task_id, metadata, **kwargs)
-        return None
-
-    Orchestrator.run_step = filtered_run
+    install_consumers(manifest)
     from runtime.daemon import thread_runner
     run_invocation = thread_runner.run_invocation
 
@@ -190,6 +174,32 @@ def install_gates(manifest: dict) -> None:
     thread_runner.run_invocation = filtered_thread
 
 
+def install_consumers(manifest: dict) -> None:
+    from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
+    OrgIntegrityMonitor.launch = lambda *args, **kwargs: None
+    OrgIntegrityMonitor.run_pass = parked
+
+    # Retain genuine queue publication/acknowledgement. Gate consumers before
+    # preparation/launch rather than falsely acknowledging a dropped publish.
+    from runtime.daemon.dispatcher import Dispatcher
+    admission = Dispatcher.task_admission_allowed
+
+    def filtered_admission(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> bool:
+        return task_allowed(slug, task_id, manifest) and admission(self, slug, task_id, metadata, **kwargs)
+
+    filtered_admission.original_code = admission.__code__
+    Dispatcher.task_admission_allowed = filtered_admission
+    from runtime.orchestrator.orchestrator import Orchestrator
+    run_step = Orchestrator.run_step
+
+    def filtered_run(self, task_id: str, metadata: dict | None = None, **kwargs: object) -> object:
+        if task_allowed(self._slug, task_id, manifest):
+            return run_step(self, task_id, metadata, **kwargs)
+        return None
+
+    filtered_run.original_code = run_step.__code__
+    Orchestrator.run_step = filtered_run
+
 def http(manifest: dict, route: str, body: dict | None = None) -> tuple[int, dict]:
     home = Path(manifest["live"])
     port = int((home / "daemon.port").read_text())
@@ -202,6 +212,64 @@ def http(manifest: dict, route: str, body: dict | None = None) -> tuple[int, dic
             return response.status, json.load(response)
     except HTTPError as error:
         return error.code, {}  # Never emit copied user data or credential context.
+
+
+def observe_unfinished(manifest: dict, publication: Publication, db: object, task_id: str, deadline: float) -> None:
+    path = RUN / (task_id + ".json")
+    while True:
+        candidate = publication.completed_pair
+        now = time.monotonic()
+        if now < deadline:
+            publication.witness = candidate
+        present = path.is_file()
+        if present or now >= deadline:
+            trace, claimed, handle = publication.snapshot(task_id)
+            marker = {}
+            if present:
+                try:
+                    value = json.loads(path.read_text())
+                    if isinstance(value, dict):
+                        marker = value
+                except (OSError, ValueError):
+                    pass
+            task = db.get_task(task_id)
+            sid = task.current_session_id if task is not None else None
+            pid = marker.get('stub_pid')
+            digest = marker.get('session_sha256')
+            scope = marker.get('native_scope')
+            valid = (type(pid) is int and 1 < pid <= 2**31 - 1 and type(scope) is bool and isinstance(digest, str)
+                     and re.fullmatch('[a-f0-9]{64}', digest) is not None
+                     and isinstance(marker.get('stub_start'), str) and marker['stub_start'].isdigit())
+            task_match = marker.get('task_id') == task_id if present else None
+            matched = hashlib.sha256(sid.encode()).hexdigest() == digest if sid and valid else None
+            status = task.status.value if task is not None else None
+            sample = OBSERVATIONS['unfinished_observation'] = dict(trace=trace, status=status,
+                session_present=bool(sid) if task is not None else None, marker_present=present,
+                marker_valid=valid if present else None, task_match=task_match, digest_match=matched, scope_flag=scope if valid else None,
+                claim_match=claimed == sid if claimed and sid else None, timely=False)
+            # A cutoff observation is diagnostic only, even if it completes with all facts.
+            facts = native_sample(handle, marker if valid else {}, manifest,
+                                  deadline if now < deadline else now + 1)
+            sample.update(facts)
+            ready = (trace['missing'] is None and trace['refusal'] is None and trace['joined']
+                     and trace['steps'].get('receipt') and trace['steps'].get('publisher')
+                     and task_match and sid and sid == claimed and status == "in_progress" and scope is True and matched)
+            if ready and facts['live'] is False:
+                raise ProcessLookupError()
+            if (ready and facts.get('identity') and facts.get('live') and facts.get('membership')
+                    and facts.get('generation') and all(facts.get(key) is True for key in LIMITS)
+                    and time.monotonic() < deadline):
+                # Preserve the original signal-zero check, only on the independently
+                # bound member. A slow check cannot extend the response window.
+                os.kill(pid, 0)
+                require(time.monotonic() < deadline, "unfinished_session_not_observed")
+                sample['timely'] = True
+                OBSERVATIONS["unfinished_session"] = dict(task_id=task_id, stub_pid=pid,
+                    session_sha256=digest, native_scope=True, status_before_crash="in_progress", started_in_copy=True)
+                return
+            if now >= deadline or time.monotonic() >= deadline:
+                raise QaRefusal("unfinished_session_not_observed")
+        time.sleep(min(.1, max(0, deadline - time.monotonic())))
 
 
 def observe(manifest: dict) -> None:
@@ -225,13 +293,29 @@ def observe(manifest: dict) -> None:
         causes = [block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold"
                   for key, block in facts["blocks"].items() if key.startswith("org_admission:")]
         OBSERVATIONS["held_org_reason"] = "; ".join(sorted(set(causes))) if causes else "none"
-        OBSERVATIONS["held_orgs"] = [
-            {"org": key.removeprefix("org_admission:"),
-             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
-             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
-                                     if record["org"] == key.removeprefix("org_admission:")]}
-            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")
-        ]
+        OBSERVATIONS["startup_reads"] = list(STARTUP.records.values())
+        OBSERVATIONS["startup_observer_incomplete"] = STARTUP.incomplete
+
+        def held_sample(blocks: dict) -> list[dict]:
+            # Snapshot each reader now, before a later refusal or audit update.
+            holds = []
+            for key, block in sorted(blocks.items()):
+                if not key.startswith("org_admission:"):
+                    continue
+                slug = key.removeprefix("org_admission:")
+                cause = block.get("cause")
+                hold = {"org": slug,
+                        "reason": cause if cause in allowed_causes else "unclassified_inherited_hold",
+                        "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                                if record["org"] == slug]}
+                if reader := STARTUP.records.get(slug):
+                    hold["reader"] = reader.copy()
+                holds.append(hold)
+            return holds
+
+        OBSERVATIONS["held_orgs"] = held_sample(facts["blocks"])
+        if STARTUP.boot:
+            STARTUP.boot.sample(orgs, OBSERVATIONS["held_orgs"])
         OBSERVATIONS["held_org_startup_diagnostics"] = ORG_STARTUP_DIAGNOSTICS
         print(json.dumps({"private_held_org_observation": {"count": OBSERVATIONS["orgs_held"],
               "reason": OBSERVATIONS["held_org_reason"], "startup": ORG_STARTUP_DIAGNOSTICS}}), flush=True)
@@ -264,45 +348,33 @@ def observe(manifest: dict) -> None:
         # A later invalid-data hold must not disappear behind the initial count.
         facts = STATE.admission_health_snapshot()
         require(facts is not None, "org_admission_observation_unavailable")
-        OBSERVATIONS["orgs_loaded_after_validation"] = len(STATE.orgs_snapshot())
+        after = STATE.orgs_snapshot()
+        OBSERVATIONS["orgs_loaded_after_validation"] = len(after)
         OBSERVATIONS["orgs_held_after_validation"] = len(
             [key for key in facts["blocks"] if key.startswith("org_admission:")])
-        OBSERVATIONS["held_orgs_after_validation"] = [
-            {"org": key.removeprefix("org_admission:"),
-             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
-             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
-                                     if record["org"] == key.removeprefix("org_admission:")]}
-            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")]
+        OBSERVATIONS["held_orgs_after_validation"] = held_sample(facts["blocks"])
+        if STARTUP.boot:
+            STARTUP.boot.sample(after, OBSERVATIONS["held_orgs_after_validation"])
         prefix = "orgs/" + manifest["org"] + "/"
         if manifest.get("scenario_phase") == "unfinished":
-            status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
-                "brief": manifest["nonce"]})
-            require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
-            task_id = task["task_id"]
-            deadline = time.monotonic() + 40
-            while time.monotonic() < deadline:
-                marker_path = RUN / (task_id + ".json")
-                if marker_path.is_file():
-                    marker = json.loads(marker_path.read_text())
-                    persisted = orgs[manifest["org"]].db.get_task(task_id)
-                    session = persisted.current_session_id if persisted is not None else None
-                    if (session and persisted.status.value == "in_progress" and marker["native_scope"]
-                            and marker["session_sha256"] == hashlib.sha256(session.encode()).hexdigest()):
-                        os.kill(marker["stub_pid"], 0)
-                        OBSERVATIONS["unfinished_session"] = {"task_id": task_id, **marker,
-                            "status_before_crash": "in_progress", "started_in_copy": True}
-                        return
-                time.sleep(0.1)
-            raise QaRefusal("unfinished_session_not_observed")
+            selected = orgs[manifest["org"]]
+            publication = Publication(manifest, selected, STATE.queue)
+            with publication.watch(task_allowed):
+                status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
+                    "brief": manifest["nonce"]})
+                publication.witness = publication.completed_pair
+                deadline = time.monotonic() + 40
+                require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
+                observe_unfinished(manifest, publication, selected.db, task["task_id"], deadline)
+            return
         if manifest.get("scenario_phase") == "recovery":
             original = manifest["unfinished_session"]
             database = orgs[manifest["org"]].db
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 task = database.get_task(original["task_id"])
-                with database._lock:
-                    audits = database._conn.execute("SELECT count(*) FROM audit_log "
-                        "WHERE task_id=? AND action='daemon_restart_failure'", (original["task_id"],)).fetchone()[0]
+                audits = database.execute("SELECT count(*) FROM audit_log "
+                    "WHERE task_id=? AND action='daemon_restart_failure'", (original["task_id"],)).fetchone()[0]
                 session = task.current_session_id if task is not None else None
                 if (task is not None and task.status.value == "failed" and session and audits == 1
                         and hashlib.sha256(session.encode()).hexdigest() == original["session_sha256"]):
@@ -350,7 +422,14 @@ def observe(manifest: dict) -> None:
             matches = [item for item in CGROUP_DIAGNOSTICS if item.get("phase") == phase]
             if matches:
                 OBSERVATIONS[key] = matches[-1]
-        write_json(RUN / "observations.json", OBSERVATIONS)
+        if STARTUP.boot:
+            try:
+                OBSERVATIONS['integrity_private'] = dict(identity=manifest['binding'], **STARTUP.boot.freeze())
+            except Exception:
+                OBSERVATIONS['integrity_private'] = None
+        pending = RUN / "observations.pending"
+        write_json(pending, OBSERVATIONS)
+        pending.replace(RUN / "observations.json")
 
 
 def main() -> int:
@@ -387,8 +466,9 @@ def main() -> int:
     def capture_state(*args: object, **kwargs: object):
         global STATE
         STATE = build(*args, **kwargs)
-        pending = sum(bool(getattr(org, '_workflow_light_audit_pending', False))
-                      for org in STATE.orgs_snapshot().values())
+        orgs = STATE.orgs_snapshot()
+        pending = sum(bool(getattr(org, '_workflow_light_audit_pending', False)) for org in orgs.values())
+        STARTUP.boot.built(STATE, manifest, orgs)
         print(f'private_integrity_org_load_complete pending={pending}', flush=True)
         return STATE
 
@@ -434,7 +514,18 @@ def main() -> int:
     RuntimeHealthMonitor.serving = record_serving
     RuntimeHealthMonitor.sample = record_freeze
     threading.Thread(target=observe, args=(manifest,), daemon=True, name="private-qa-observer").start()
-    return daemon.main([])
+    STARTUP.boot = Boot(STARTUP)
+    with STARTUP.watch():
+        try:
+            return daemon.main([])
+        finally:
+            if manifest.get('scenario_phase') == 'recovery':
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    write_json(RUN / 'shutdown.json', dict(identity=manifest['binding'], **STARTUP.boot.final()))
+                except Exception:
+                    pass  # Absent evidence refuses qualification. Preserve the original exit.
 
 
 if __name__ == "__main__":

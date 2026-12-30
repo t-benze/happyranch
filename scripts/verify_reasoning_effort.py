@@ -306,7 +306,7 @@ def expected_builtin_argv(cli, stub, model, effort, resume, settings, paths, wor
         selected = model.partition('#')[0] + '#' + effort if cli == 'opencode' and effort else model
         expected += ['--model' if cli in ('claude', 'pi') else '-m', selected]
     if effort and cli != 'opencode':
-        expected += {'claude': ['--effort', effort], 'codex': ['-c', f'model_reasoning_effort="{effort}"'], 'pi': ['--thinking', effort]}[cli]
+        expected += {'claude': ['--effort', effort], 'codex': ['--effort', effort], 'pi': ['--thinking', effort]}[cli]
     if cli == 'claude':
         from runtime.orchestrator.workspace_adapters import allow_rules_for_agent
         expected += ['-p', '--permission-mode', settings.permission_mode, '--allowedTools', ' '.join(allow_rules_for_agent(paths, workspace.name, cli=True)), '--output-format', 'json']

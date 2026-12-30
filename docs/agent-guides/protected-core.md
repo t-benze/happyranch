@@ -297,6 +297,40 @@ LIVE owners or change production admission scope (THR-416 D2).
 Each boot has a bounded 210-second observation window for admission, deferred
 validation and smoke actions; the separate admission acceptance remains <=60s.
 
+The private recorder observes the original first schema read on each boot.
+`startup_reads` separates the schema-only request, pending layout, operational
+selection, actual light or complete read, receipt lookup charges, and any
+SQLite interruption. It records the direct cause, original SQL steps and
+limit, transaction at the locked catch, the actual deadline predicate and
+deferral attempt, installation and completed audit writes. SQL can interrupt
+before the clock is sampled. A missing reading stays unknown. The two held-org
+samples retain their own matching reader evidence. Parking the daily integrity
+pass leaves the light attachment and shutdown checks in force.
+
+For the unfinished task only, `unfinished_observation` follows the committed
+submission through actual queue insertion and removal, filters, readiness,
+preparation, claim, launch, enforcement and handle binding. The first refusal
+or missing transition remains visible even if the route returned an ID.
+The existing 40 seconds start at the response. At cutoff record task and
+session presence, marker validity, process identity and liveness, current
+unit generation, exact cgroup membership and each current limit independently,
+even without a marker. Null means unobserved. Late or incomplete proof never
+authorizes the crash. The private setup identity is used for recovery only.
+
+For an observed readiness refusal, `unfinished_observation.trace.ready_reason`
+can be `key_locked` or `store_unavailable`. It comes from the catch in the
+selected dispatch or worker call. The false return must already have completed
+before the response anchor or another existing clock sample strictly inside the
+40-second window. A missing, ambiguous, late or failed sample leaves null even
+if the refusal itself is visible. This diagnostic cannot authorize a crash,
+identify an earlier run's cause or justify a probe, unlock or retry.
+
+Keep the mode-0600 evidence file restricted. It retains required hold
+attribution and code sites, controller details, LIVE lifecycle attribution,
+signal and teardown receipts, and the QA-relative SQLite failure destination.
+Stdout omits those identifiers, paths and values. Neither output includes the
+unfinished task ID, PID, session digest, copied records, raw SQL or logs.
+
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
 unfinished-session scenario, measurement methods and these observations:
 
@@ -305,27 +339,55 @@ unfinished-session scenario, measurement methods and these observations:
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
 | Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. All configured orgs must load with none held on both boots, before and after deferred validation; preserve every hold on failure. |
 | Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
-| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Diagnostic capture starts after one second of stale heartbeat so watchdog sampling can observe borderline delays; it retains the eight stalest source-relative code stacks, with no locals or copied values. Diagnostic capture does not change acceptance. |
+| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Both boots must supply a valid measurement. A missing or invalid sample leaves the maximum unknown and fails the run. Diagnostic capture starts after one second of stale heartbeat so watchdog sampling can observe borderline delays; it retains the eight stalest source-relative code stacks, with no locals or copied values. Diagnostic capture does not change acceptance. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
 | Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |
-| Integrity lifecycle | `integrity_lifecycle.status=PASS`: both boots observe actual org-load return before each eligible light-audit attachment; the final boot observes monitor clear/close before `Application shutdown complete`. |
+| Integrity lifecycle | Require `integrity_lifecycle.status=PASS` with complete validation and all light obligations accounted for on both boots, independent final shutdown and a fresh successful companion on the same exact build. |
 
-The private observer emits `private_integrity_org_load_complete pending=N` only
-after the real state builder returns, counting eligible loaded orgs. Production
-emits one INFO `workflow_logical_audit_attached org=...` after registering each
-light-audit task, and `workflow_integrity_monitor_closed cleared=True` after
-clearing the reference and awaiting close. Attachment means scheduling succeeded;
-an incomplete bounded audit remains an independent report outcome. Before its
-unchanged teardown, the harness reads only these fixed log events and final
-shutdown completion. It requires two ordered boots, positive pending counts,
-exactly one attachment per expected org count with no duplicates, and one final
-clear/close before shutdown completion. Missing, premature, duplicate or reversed
-events fail the copy result. Only counts and order outcomes are exported;
-raw logs and org names remain private. The intentionally crashed first boot
-does not require a clean-close event. Observer regression cases run with
-`PYTHONPATH=$PWD python3 -m pytest scripts/test_runtime_copy_diagnostics.py -q --tb=short`;
-synthetic log cases prove the observer, while a real-copy run proves the daemon.
+The private observer emits the load marker only after the builder returns. Match
+configured roots to discovery, each attached object and database, serving
+membership and both held-org samples. Full reads require the original result
+through snapshot exit and load return. A deferred full read needs the original
+deadline interruption, both committed audits around successful read-only
+validation and finish, cleared reason and successful retirement including
+notification work by the second inventory. A later completion during smoke
+cannot satisfy this check. Missing observations, even with zero pending, fail.
+
+Every object with light reads owes one initial handoff on that boot. Require
+pending consumption, registration on the installed monitor and matching
+scheduled slug and root before yielding. Match the protected
+`workflow_logical_audit_attached` event to its own handoff and final log
+interval. Only a fully accounted full-only boot with no light reads, pending
+work, registrations or events may report `zero_proved`. The intentionally
+interrupted first boot has no graceful close. On the last boot independently
+require reference clear, awaited idle monitor close, protected
+`workflow_integrity_monitor_closed cleared=True`, settled queue, native,
+job and diagnostic work, closed attachments, empty membership, successful
+ASGI acknowledgement and protected Uvicorn completion. A bounded return
+with work still owned fails even if cleanup later succeeds. Reconcile the
+flushed stream after exit and reap, before disposal. Hidden, duplicate,
+misdirected or out-of-order delivery fails.
+
+Before capture the parent always runs a separate isolated companion in task
+scratch with a fresh invented eligible database. It uses the original logical
+helpers, checks durable checkpoint and positive row progress, retained data,
+protected output, settlement, reap and deletion. The result remains
+`incomplete` even when this bounded work qualifies.
+
+A dedicated Linux child subreaper owns only the companion process tree.
+It starts before the exercise and waits for the original child and any
+adopted helpers within the same 75 seconds. An adopted helper fails the
+exercise even if it later exits cleanly. Delete companion scratch only after
+the owner confirms no children remain and the parent reaps the owner.
+If settlement cannot be proved, leave the private directory in place and
+report `integrity_companion_cleanup_unresolved` without a path or reap credit.
+Every preflight failure stops capture. Recheck both producers independently at the end against the
+same attempt, verified commit and measured mounted bytes. Verify the clean
+guarded checkout independently before use and at handoff. Neither producer
+can supply missing evidence for the other. Keep identities, rosters, source
+digests, log spans and private streams out of both exports. Report only
+bounded counts, categories, order and outcome flags for this gate.
 
 Record failures and unavailable measurements honestly; lint/static results do
 not establish these outcomes. Keep evidence to sanitized timings and outcomes.
@@ -352,7 +414,11 @@ Deletion is the default, on both successful and failed runs; the existing
 `--delete` option remains accepted. A failed smoke, capture or LIVE comparison
 does not prevent deletion once it is safe. The harness removes only the root
 it created, after proving the owned scope inactive, cgroup absent and all
-private processes reaped (or that no launch was attempted). It makes directories
+private processes reaped (or that no launch was attempted). Only `launch.private.json`
+can prove the scope child was reaped and only `bwrap-launch.private.json` can
+prove bwrap was reaped. Inner observations cannot supply either proof. A missing
+proof fails integrity and retains the root with its exact reason.
+The harness makes directories
 owner-writable through no-follow directory descriptors, never changes linked
 targets or traverses another filesystem, refuses nested mounts (including bind
 mounts), and verifies the root is absent after removal.

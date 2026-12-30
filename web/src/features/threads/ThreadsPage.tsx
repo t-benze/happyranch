@@ -73,6 +73,8 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import './transcript.css';
+import { useTranscriptPosition } from './useTranscriptPosition';
 import { useViewerScrollRange } from './useViewerFullscreen';
 import { lifecycleNote } from './SharedArtifactLifecycle';
 import { useSharedArtifactLifecycles } from './useSharedArtifactLifecycle';
@@ -842,6 +844,10 @@ export function ThreadsPage(): JSX.Element {
   // keeps the legacy flow until it is sent or cleared.
   const largeUploads = useLargeUploadsEnabled(slug);
   const targetGeneration = useTargetGeneration();
+  // A late success from a different target must not move the replacement pane.
+  // This fence applies only to the transcript signal, never to send or upload.
+  const readerGeneration = useRef(0);
+  useLayoutEffect(() => () => { readerGeneration.current += 1; }, [slug, threadId, targetGeneration]);
   const uploadDraftKey = `${targetGeneration ?? ''}:${slug ?? ''}:${threadId ?? ''}`;
   const [queueDraftKey, setQueueDraftKey] = useState<string | null>(null);
   useEffect(() => {
@@ -894,6 +900,7 @@ export function ThreadsPage(): JSX.Element {
     const capturedThreadId = threadId;
     const generation = submissionGenRef.current;
     const isCurrent = () => submissionGenRef.current === generation;
+    const reader = readerGeneration.current;
     // F4: freeze the draft, Ready-row selection and controls from the first
     // async boundary (naming preflight), not only from the send request.
     if (!controller.freeze()) throw new Error('send_blocked');
@@ -940,7 +947,7 @@ export function ThreadsPage(): JSX.Element {
       },
     });
     if (outcome.outcome === 'committed') {
-      if (isCurrent()) setLocalSendCount(count => count + 1);
+      if (isCurrent() && reader === readerGeneration.current) setLocalSendCount(count => count + 1);
       return;
     }
     if (outcome.outcome === 'failed' && isCurrent()) {
@@ -965,6 +972,7 @@ export function ThreadsPage(): JSX.Element {
     const capturedThreadId = threadId;
     const generation = (submissionGenRef.current += 1);
     const isCurrent = () => submissionGenRef.current === generation;
+    const reader = readerGeneration.current;
     // Run-owned snapshot of the retained ref/name maps. Every read below uses
     // this copy only. Composer selection ids restart at `sel-1` on remount, so
     // reading the shared view maps after an await could otherwise substitute a
@@ -1047,7 +1055,7 @@ export function ThreadsPage(): JSX.Element {
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       if (isCurrent()) {
-        setLocalSendCount(count => count + 1);
+        if (reader === readerGeneration.current) setLocalSendCount(count => count + 1);
         attachmentRefsRef.current.clear();
         attachmentNamesRef.current.clear();
         setPendingAttachments([]);
@@ -1764,6 +1772,8 @@ function DetailColumn({
           <PinErrorBanner message={pinError} />
           <div className="max-h-96 min-h-32 flex-1 overflow-auto md:max-h-none md:min-h-0">
             <ThreadDetailTranscript
+              viewerCurrent={viewerCurrent}
+              targetGeneration={targetGeneration}
               localSendCount={localSendCount}
               messages={messages}
               loading={messagesLoading}
@@ -1781,7 +1791,7 @@ function DetailColumn({
               when narrow), content centred in the same 768px column as the
               transcript (PR2 container-query padding, max-w-3xl). */}
           <footer className="border-border-default @container shrink-0 border-t">
-            <div className="px-3.5 pt-3 pb-4 @xl:px-7">
+            <div className="thread-gutter pt-3 pb-4">
               <div className="mx-auto w-full max-w-3xl min-w-0">{composer}</div>
             </div>
           </footer>
@@ -2127,6 +2137,8 @@ function DetailColumn({
 /* ------------------------------------------------------------------ */
 
 interface TranscriptProps {
+  viewerCurrent: boolean;
+  targetGeneration: string | null;
   localSendCount: number;
   messages: ThreadMessage[];
   loading: boolean;
@@ -2144,12 +2156,9 @@ interface TranscriptProps {
   attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
 }
 
-function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
+function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCount, messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
-  const paneRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const followedEnd = useRef<number | null>(null);
   // Re-renders the day separators when the local date rolls over.
   const todayKey = useLocalDayKey();
 
@@ -2198,51 +2207,9 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
       ? t('threads.page.typing.replyingAria', { agent })
       : t('threads.page.typing.queuedAria', { agent });
 
-  // Remember the end before growth. The browser can already have moved
-  // partway into the new range. Moving back, even a little, pauses follow.
-  const reconcileEnd = useCallback(() => {
-    const pane = paneRef.current;
-    if (!pane) return;
-    const end = pane.scrollHeight - pane.clientHeight;
-    const top = Math.round(pane.scrollTop);
-    const previous = followedEnd.current;
-    if (top < end && (previous === null || top < previous)) {
-      followedEnd.current = null;
-      return;
-    }
-    if (top < end) pane.scrollTop = pane.scrollHeight;
-    followedEnd.current = end;
-  }, []);
-
-  const populated = messages.length > 0;
-  useLayoutEffect(() => {
-    const pane = paneRef.current;
-    const content = contentRef.current;
-    if (!pane || !content) return;
-
-    // A restored draft can change height after layout. Start at the first
-    // measured size, before paint, so an interim clamp isn't a reader scroll.
-    followedEnd.current = null;
-    let first = true;
-    const measure = () => {
-      if (first) {
-        first = false;
-        pane.scrollTop = pane.scrollHeight;
-      }
-      reconcileEnd();
-    };
-    if (typeof ResizeObserver === 'undefined') {
-      measure();
-      return;
-    }
-    // A taller pane or a shorter transcript can also reach the end silently.
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [slug, threadId, localSendCount, populated, reconcileEnd]);
-
-  useLayoutEffect(reconcileEnd, [messages.length, inFlightKey, reconcileEnd]);
+  const { viewport, content, spacer } = useTranscriptPosition({
+    slug, threadId, targetGeneration, viewerCurrent, localSendCount, count: messages.length, inFlightKey,
+  });
 
   // Error with retry for messages
   if (loading && messages.length === 0) {
@@ -2273,13 +2240,8 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
     // `relative` makes this scroller the containing block for the sr-only
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
-    <div
-      ref={paneRef}
-      data-thread-pane=""
-      className="@container relative h-full overflow-auto"
-      onScroll={reconcileEnd}
-    >
-      <div ref={contentRef} className="px-3.5 pt-1 pb-5 @xl:px-7 @xl:pt-2 @xl:pb-7">
+    <div ref={viewport} data-thread-pane="" className="thread-transcript @container relative h-full overflow-auto">
+      <div ref={content} className="thread-gutter pt-1 pb-5 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
           if (row.type === 'day') {
@@ -2433,6 +2395,7 @@ function ThreadDetailTranscript({ localSendCount, messages, loading, slug, threa
             </div>
           </div>
         ))}
+        <div ref={spacer} />
       </div>
       </div>
     </div>

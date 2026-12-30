@@ -214,14 +214,13 @@ def generic_callback_bytes(conn: sqlite3.Connection, result_id: int,
              and size[1] >= 0, 'hold_callback_bounds')
     if size[1] > 1414488:
         return None
-    cached = budget.generic_callbacks.get(result_id)
+    cached = budget.callback_cache.get(result_id)
     if cached is None:
-        budget.reserve(8 * size[1] + 512)
-        budget.keep(8 * size[1] + 512)
+        budget.reserve_callback(8 * size[1] + 512)
         summary = conn.execute('SELECT output_summary FROM task_results WHERE id=?', (result_id,)).fetchone()[0]
         raw = summary.encode('utf8')
         cached = (raw, hashlib.sha256(raw).hexdigest())
-        budget.generic_callbacks[result_id] = cached
+        budget.callback_cache[result_id] = cached
     _require(len(cached[0]) == size[1], 'hold_callback_conflict')
     return cached
 
@@ -241,7 +240,7 @@ def _generic_callback_digest(conn: sqlite3.Connection, result_id: int, budget: _
              and size[1] >= 0, 'hold_callback_bounds')
     if size[1] > 1414488:
         return None
-    cached = budget.generic_callbacks.get(result_id)
+    cached = budget.callback_cache.get(result_id)
     if cached is not None:
         _require(len(cached[0]) == size[1], 'hold_callback_conflict')
         return cached[1]

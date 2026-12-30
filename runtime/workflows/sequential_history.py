@@ -180,13 +180,35 @@ class _ReadBudget(_Budget):
     sql_steps: int = 0
     sql_limit: int = 2000000
     _sql_exhaustion: ClassVar[ReadExhaustion | None] = None
-    # Snapshot-local native @2 payloads: charged/acquired once, never shared
-    # between reads or writer transactions. Ownership/proofs are still checked
-    # at every reference. The reservation includes retained bytes and parsing.
+    # Ownership and proofs are checked at every reference. Writers retain
+    # callback copies for the snapshot; complete observations only need them
+    # during replay of their owning run.
     generic_callbacks: dict[int, tuple[bytes, str]] = field(default_factory=dict)
-
+    _run_callbacks: dict[int, tuple[bytes, str]] | None = field(default=None, init=False, repr=False)
     _snapshot: tuple[sqlite3.Connection, dict[str, tuple[tuple, ...]]] | None = field(
         default=None, init=False, repr=False, compare=False)
+
+    @property
+    def callback_cache(self) -> dict[int, tuple[bytes, str]]:
+        return self.generic_callbacks if self._run_callbacks is None else self._run_callbacks
+
+    def reserve_callback(self, size: int) -> None:
+        self.reserve(size)
+        if self._run_callbacks is None:
+            self.keep(size)
+
+    @contextmanager
+    def run_record(self) -> Iterator[None]:
+        """Complete observations can discard callback copies after replaying one run."""
+        with self.record():
+            if not self._settle_records or self._run_callbacks is not None:
+                yield
+                return
+            self._run_callbacks = {}
+            try:
+                yield
+            finally:
+                self._run_callbacks = None
 
     @contextmanager
     def full_snapshot(self, conn: sqlite3.Connection, native: dict[str, tuple[tuple, ...]]) -> Iterator[None]:
@@ -1263,7 +1285,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                     grouped.setdefault(row['run_id'], []).append(row)
             start_keys = set()
             for run in runs.values():
-                with budget.record():
+                with budget.run_record():
                     budget.step()
                     key = ((run['org_slug'], run['source_principal'], run['source_task_id'], run['start_operation_key'])
                         if run.get('engine_version', 1) == 2 else
@@ -1304,7 +1326,19 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         # compare complete combined references and every retained data family.
         with _sql_budget(conn, legacy):
             if layout.ownership:
-                validate_sequential_ownership_guards(conn, budget=budget)
+                # The guard charges data to C, but only L owns these SQL ticks.
+                # Preserve the native exception until _sql_budget attaches L's cause.
+                def startup_deadline(error: BaseException) -> bool:
+                    active = _sql_budgets.get()
+                    cause = legacy._sql_exhaustion
+                    return (isinstance(error, sqlite3.OperationalError)
+                            and getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
+                            and bool(active) and active[-1][0] is conn and active[-1][1] is legacy
+                            and isinstance(cause, ReadExhaustion) and cause.allowance is legacy
+                            and cause.code == 'interrupted' and cause.dimension == 'deadline')
+
+                validate_sequential_ownership_guards(
+                    conn, budget=budget, startup_deadline=startup_deadline if startup else None)
             retained = _legacy_history(conn, expected_org_slug, budget, data,
                                        retained_budget=retained_budget)
         if reserve_cancellation:

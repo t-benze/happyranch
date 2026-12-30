@@ -104,7 +104,7 @@ def exercise(root: Path) -> None:
         spec = executor.build_launch_spec(**inputs)
         prefix = [first, "exec"] + (["resume", parent] if resume else [])
         sandbox = ["-c", 'sandbox_mode="workspace-write"'] if resume else ["--sandbox", "workspace-write"]
-        expected = prefix + ["-m", "gpt-5", "-c", 'model_reasoning_effort="high"'] + sandbox + [
+        expected = prefix + ["-m", "gpt-5", "--effort", "high"] + sandbox + [
             "-c", "sandbox_workspace_write.network_access=true", "--skip-git-repo-check", "--json", "-",
         ]
         check.assertTrue(spec.argv == tuple(expected), "ordinary argv")

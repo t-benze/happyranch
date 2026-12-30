@@ -164,8 +164,9 @@ shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
 before executor construction. For explicit Pi providers it checks authored
 save/refetch, invalid selections and compatibility with OpenCode model prefixes.
-A deterministic executable Pi stub captures argv and stdin from new and resumed
-launches on the adapter and inline compatibility paths. It is outside required
+Deterministic Pi and Codex executables capture argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. Codex checks cover
+literal effort, omitted effort and refusal before launch. This is outside required
 lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
@@ -600,8 +601,12 @@ The startup-validation cases use synthetic SQLite databases and the real org
 loader without listeners/providers. They distinguish deadline progress interrupts
 from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
 starts and queue admission while pending, and observe full validation, invalid-data
-holds and exhausted-budget audit rows. The separate 60-second background read
-uses its own read-only connection; ordinary reader budgets remain unchanged.
+holds and exhausted-budget audit rows. D1 and D2 isolate the loader's first
+locked decision. Each lets the five-second deadline expire during a real tasks
+scan (type and size predicate or candidate cursor) and checks interrupt identity,
+rollback, fresh structural comparison and pending status without a certificate.
+The separate 60-second background read uses its own read-only connection.
+Ordinary reader budgets remain unchanged.
 
 ## Focused attachment readers (THR-413 P1)
 
@@ -1843,13 +1848,20 @@ uv run --frozen pytest scripts/test_thread_no_callback.py -v --tb=short
 ```
 
 These standalone checks reuse the prompt-size script's synthetic-org fixture
-and real SQLite, with provider execution stubbed and Popen forbidden. They
+and real SQLite, with provider execution stubbed. Process launches are
+restricted to the fixture guardian and a fixed offline Python pipe writer. They
 observe unchanged session and watermark state after a pending rc=0 first pass,
 a fresh full-context nudge through the existing prompt bound, oversize nudge
 settlement, session clearing after `no_callback_after_reprompt`, unchanged
 breaker counting, and session/watermark advancement after genuine reply/decline
 callbacks on either pass. Pi cases check terminal usage beyond the first 2000
 stdout characters and tail preservation when terminal usage cannot be parsed.
+Codex cases check the invocation and timeline audit for failed follow-ups,
+including warning precedence, stderr records, masking, truncation, malformed
+events and the separate audit tails. The pipe writer exercises physical
+LF/CRLF boundaries and embedded lookalikes through direct, passthrough and
+contained launch seams. Signed exits exercise both responder status and
+the current retry-required category against stored reply failures.
 This adds no required CI check, E2E trigger or provider-compliance claim.
 
 ## Focused manager prompt parse failure coverage (#602)
@@ -4215,13 +4227,31 @@ captured after one second of stale heartbeat, with the eight stalest retained.
 This earlier diagnostic threshold does not relax acceptance and covers the
 watchdog's sampling window near the two-second limit, without selecting the
 retired Python suite. The full private harness refuses
-success for a loop gap over two seconds, admission over sixty seconds on either
-boot, or any unloaded/held org before or after deferred validation. The same
+success for a missing or invalid gap on either boot, a maximum over two seconds,
+admission over sixty seconds on either boot, or any unloaded/held org before or
+after deferred validation. Gap failures alone still allow safe teardown. The same
 focused command covers real synthetic-file capture and teardown through the
 harness CLI: deletion on failed runs and by default, read-only directories,
 symlink safety, `/tmp` target refusal, explicit diagnosis retention, missing
-process-reap proofs, malformed private receipts and nested-mount refusal. Only
-native launch/observations are isolated; no live runtime is read or started.
+process-reap proofs even with positive inner observations, malformed private
+receipts and nested-mount refusal. The
+socket-free paired fixtures use real startup, protected logging, registration,
+shutdown and ASGI acknowledgement with controlled native effects. They include
+full-only, mixed and deferred validation, missing or misdirected work,
+suppressed delivery, unsettled bounded returns and loss of either producer.
+A fresh private companion runs real bounded logical helpers against separate
+invented storage. Check the incomplete outcome, checkpoint and row advance,
+retained data, reap and deletion. The preflight cases hold a real logical
+helper on a private input pipe during child death, outer timeout and a failed
+inner wait. They check that the directory survives while the helper is pending
+and that a terminal wait precedes removal. On lost wait evidence both writers
+must report unresolved cleanup without a path, and the fixture independently
+reaps the helper before removing retained scratch. No preflight failure may
+reach capture. Both writers must fail a missing gate even when log order is
+correct. Refusal cases check the original selected catch,
+both response orders and the strict cutoff. Use a durable job for the full
+file, with private task scratch and a clean environment before imports.
+These diagnostics grant no live-copy or release credit.
 Safe teardown deletes the owned QA root on every run, pass or fail. Intentional
 retention requires `--retain-for-diagnosis` with a written manager hold and an
 active disposal task; it reports FAIL/incomplete. See
@@ -7378,8 +7408,10 @@ containment. It also observes exactly one INFO `workflow_logical_audit_attached`
 after the task is registered. This means successful report-only scheduling,
 not completed audit coverage. The lifespan shutdown keeper above observes
 `workflow_integrity_monitor_closed cleared=True` after the monitor's close
-returns, before database close. The existing copy harness separately measures
-these events around actual org loading and final daemon shutdown; see
+returns, before database close. The copy harness separately binds
+these events to per-object validation, actual scheduling and settled final
+shutdown. Every attempt also requires independent positive logical work on
+the same build, including when both authentic boots prove zero owed. See
 [protected-core evidence](../agent-guides/protected-core.md).
 Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
 and startup-isolation post_load/main_restore. Audit predicates/checkpoint format

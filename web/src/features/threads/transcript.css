@@ -1,0 +1,9 @@
+/* The reading position belongs to useTranscriptPosition during reflow.
+   Do not let browser anchoring apply a second, independent correction. */
+.thread-transcript { overflow-anchor: none; }
+
+/* Interpolate between the narrow and wide gutters on both sides of the
+   32rem container breakpoint. A growing column must never shrink the reply. */
+.thread-gutter {
+  padding-inline: clamp(3.5 * var(--spacing), 12.5cqi - 12.75 * var(--spacing), 7 * var(--spacing));
+}

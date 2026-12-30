@@ -3537,8 +3537,24 @@ The AppShell keeps the sidebar within the window height. Its organization
 switcher and Settings/account footer do not shrink; the primary navigation
 uses the remaining space and scrolls internally when needed. Navigation items
 keep their order and destinations; their size and weight follow the Sidebar
-contract in `web/DESIGN_SYSTEM.md` (`text-nav`, 13.5px). The rail
-remains 244px wide on desktop and collapses to 56px below the `md` breakpoint.
+contract in `web/DESIGN_SYSTEM.md` (`text-nav`, 13.5px).
+
+From 768px, a pinned button between the switcher and Home toggles the
+244px sidebar and the 56px icon rail (THR-464). Only an explicit choice writes
+`happyranch.sidebar` in local storage. Only `collapsed` starts folded. An
+absent, invalid or unreadable value starts expanded. Failed writes leave the
+current choice usable in the mounted shell. A narrower window always shows
+the compact rail without the button or its space. If the button had focus,
+the enabled switcher takes it. Widening restores the latest desktop choice.
+
+The 180ms slide follows explicit desktop input only. Click, Enter or Space
+during motion reverses from the current position. Reduced motion and window
+resizing settle immediately. Labels fade while the icons stay put. Hover or
+focus reveals icon labels. When the switcher and toggle compete for the same
+space, the latest hover or keyboard focus determines which hint is visible.
+Hover leaves keyboard focus and its ring in place. Clicking the button while
+the org list is open dismisses the list and toggles once. Navigation still
+uses the same routes, feature flags and org access rules.
 
 The navigation container uses `min-h-0` to permit flex shrinking and `relative`
 to contain the collapsed rail's absolutely positioned accessible labels.
@@ -4528,7 +4544,7 @@ zh-CN. See the
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
-With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.
+With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex passes `--effort` once followed by the literal value on both `exec` and `exec resume`.
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
@@ -6118,15 +6134,35 @@ Public-unexposed mentions_json, authentic debt/outage and genuine task/dream/cal
 proof require actual evidence and cannot be inferred from static/mock checks.
 
 Thread detail stacks its conversation/composer and properties below the medium
-breakpoint. The transcript opens at the latest message, even when a restored
-draft grows to several lines. It follows new messages and reply activity until
-the reader scrolls up. Following resumes when the reader reaches the bottom
-or successfully sends a message in that conversation. A taller pane or a
-disappearing typing indicator can bring the bottom into view too. Only the
-transcript scrolls automatically. Properties and participant controls remain
-reachable in the detail scroll area. At desktop widths the properties retain
-their fixed rail. Resize and locale changes preserve the mounted composer,
-draft, attachments and selection without submitting a message.
+breakpoint. Properties and participant controls remain reachable in the detail
+scroll area. At desktop widths the properties retain their fixed rail. Resizing,
+changing locale and toggling the sidebar preserve the mounted composer, draft,
+attachments and selection without submitting a message. The transcript and
+composer share continuous side padding between 14px and 28px. Leaving detail
+still follows the existing inbox scroll and per-thread draft rules.
+
+Only the inner transcript follows messages and reply activity. It opens at
+the latest message even as a restored draft grows. Scrolling up pauses
+following. Reaching the end of the actual conversation or successfully
+sending in this conversation resumes it. A taller pane or a disappearing
+typing indicator can also bring the end into view.
+
+As the width changes, a fitting conversation or a reader following the end
+stays at the end. A reader at the top of a scrollable transcript stays there.
+Otherwise the first visible turn keeps its offset, even if only a few pixels
+remain. If the turn shrinks out of view, its last line stays visible and the
+original offset returns when space allows. Temporary space below the last
+row lets the reader keep that position. Reaching the edge of this space
+does not resume following.
+
+An open attachment preview suspends automatic positioning and preserves
+the reader's intent. Closing the preview restores focus to its opener, but
+the pane may still have a temporary viewer range. Once the preview is closed
+and the pane's `data-viewer-range` marker is gone, `useTranscriptPosition`
+remeasures the conversation, excluding temporary space. A reader following
+the end catches up with new messages. A paused reader keeps their place
+unless they reach the real end. Scrolling during release takes precedence.
+
 The composer (THR-376) sits in the same 768px centred column as the transcript
 under a top border; it keeps the auto-growing textarea, attach, @mention, Stop
 (abort every in-flight reply, shown with visible "Stop" text) and send controls,

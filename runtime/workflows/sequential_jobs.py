@@ -9,6 +9,7 @@ import hashlib
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -33,21 +34,74 @@ def _pins(run: dict, visit: dict, sid: str) -> dict:
         input_selection_digest=visit['input_selection_digest'])
 
 
+# A None result ID represents invalid JSON, matching every result for that
+# action. A None audit ID represents multiple candidates for the same key.
+_Receipts = dict[str, dict[int | None, int | None]]
+
+
+def _receipt_ids(conn: sqlite3.Connection, task_id: str, agent: str, budget: _ReadBudget) -> _Receipts:
+    """Locate candidates once for this visit. Only the ordered reader can refuse a match."""
+    _require(conn.in_transaction, 'job_wait_receipt_bounds')
+    budget.reserve(512)
+    receipts: _Receipts = {WAIT: {}, CLOSED: {}, RESUMED: {}}
+    # Disqualify the action-only index. The cheap lower bound skips progress
+    # and job traffic before the IN test (all three actions start with WAIT).
+    # Only numeric IDs can match a wait PK, including true and 1.0 but not "1".
+    query = """
+        SELECT id, action, CASE WHEN json_valid(payload) THEN json_extract(payload,'$.wait_result_id') END
+        FROM audit_log AS audit
+        WHERE task_id=? AND +action>=? AND +action IN (?,?,?)
+          AND CASE WHEN json_valid(payload) THEN
+            typeof(json_extract(payload,'$.wait_result_id')) IN ('integer','real')
+            AND EXISTS (SELECT 1 FROM task_results AS result
+                        WHERE result.id=json_extract(audit.payload,'$.wait_result_id')
+                          AND result.id>0 AND result.task_id=audit.task_id AND result.agent=?
+                          AND result.waiting_on_job_ids IS NOT NULL)
+          ELSE 1 END
+    """
+    with closing(conn.execute(query, (task_id, WAIT, WAIT, CLOSED, RESUMED, agent))) as rows:
+        for identity, action, result_id in rows:
+            matches = receipts[action]
+            if result_id in matches:
+                budget.step()
+                matches[result_id] = None
+            else:
+                budget.reserve(256)
+                matches[result_id] = identity
+    return receipts
+
+
 def _receipt(conn: sqlite3.Connection, task_id: str, action: str, result_id: int,
-             budget: _ReadBudget | None = None) -> tuple[int, dict] | None:
+             budget: _ReadBudget | None = None, *,
+             receipts: _Receipts | None = None) -> tuple[int, dict] | None:
     budget = budget or _ReadBudget()
     budget.step()
-    rows = conn.execute('SELECT id,agent,typeof(payload),length(CAST(payload AS BLOB)) FROM audit_log '
+    query = ('SELECT id,agent,typeof(payload),length(CAST(payload AS BLOB)) FROM audit_log '
         'WHERE task_id=? AND action=? AND CASE WHEN json_valid(payload) THEN '
-        'json_extract(payload,\'$.wait_result_id\')=? ELSE 1 END ORDER BY id LIMIT 2',
-        (task_id, action, result_id)).fetchall()
-    _require(len(rows) <= 1, 'job_wait_receipt_conflict')
+        'json_extract(payload,\'$.wait_result_id\')=? ELSE 1 END')
+    args = (task_id, action, result_id)
+    if receipts is not None:
+        matches = receipts[action]
+        if None in matches:
+            _require(result_id not in matches, 'job_wait_receipt_conflict')
+            identity = matches[None]
+        elif result_id in matches:
+            identity = matches[result_id]
+        else:
+            return None
+        _require(identity is not None, 'job_wait_receipt_conflict')
+        query += ' AND id=?'
+        args += (identity,)
+    with closing(conn.execute(query + ' ORDER BY id LIMIT 2', args)) as cursor:
+        rows = cursor.fetchall()
+    _require(len(rows) == 1 or (receipts is None and not rows), 'job_wait_receipt_conflict')
     if not rows:
         return None
     identity, agent, kind, size = rows[0]
     _require(kind == 'text' and type(size) is int and 0 < size <= 16384, 'job_wait_receipt_bounds')
     budget.reserve(24 * size + 512)
-    raw = conn.execute('SELECT payload FROM audit_log WHERE id=?', (identity,)).fetchone()[0]
+    with closing(conn.execute('SELECT payload FROM audit_log WHERE id=?', (identity,))) as cursor:
+        raw = cursor.fetchone()[0]
     value = json.loads(raw)
     _require(type(value) is dict and value.get('wait_result_id') == result_id
         and value.get('task_id') == task_id and value.get('principal') == agent
@@ -83,10 +137,11 @@ def _row(conn: sqlite3.Connection, visit: dict, sid: str, *, wait_only: bool = F
 
 
 def accepted_wait(conn: sqlite3.Connection, run: dict, visit: dict, row: dict,
-                  budget: _ReadBudget | None = None) -> tuple[int, dict] | None:
+                  budget: _ReadBudget | None = None, *,
+                  receipts: _Receipts | None = None) -> tuple[int, dict] | None:
     if row['waiting_on_job_ids'] is None:
         return None
-    receipt = _receipt(conn, visit['task_id'], WAIT, row['id'], budget)
+    receipt = _receipt(conn, visit['task_id'], WAIT, row['id'], budget, receipts=receipts)
     _require(receipt is not None, 'job_wait_acceptance_missing')
     value = receipt[1]
     ids = job_ids(json.loads(row['waiting_on_job_ids']))
@@ -106,13 +161,15 @@ def discover_result(conn: sqlite3.Connection, run: dict, visit: dict,
     from runtime.workflows.sequential_dispatch import _native_result
     budget = budget or _ReadBudget()
     cursor, sid, final, count = 0, None, None, None
+    receipts = None
     with _sql_budget(conn, budget):
         while True:
             # History owns ordinary callback proofs separately; only actual
             # waits enter strict native validation for that caller.
-            ids = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? AND id>? '
-                + ('AND waiting_on_job_ids IS NOT NULL ' if wait_only else '')
-                + 'ORDER BY id LIMIT 32', (visit['task_id'], visit['principal'], cursor)).fetchall()
+            with closing(conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? AND id>? '
+                    + ('AND waiting_on_job_ids IS NOT NULL ' if wait_only else '')
+                    + 'ORDER BY id LIMIT 32', (visit['task_id'], visit['principal'], cursor))) as rows:
+                ids = rows.fetchall()
             if not ids:
                 break
             for (identity,) in ids:
@@ -120,15 +177,17 @@ def discover_result(conn: sqlite3.Connection, run: dict, visit: dict,
                 row = _native_result(conn, identity)
                 budget.reserve(8 * len(row['output_summary'].encode('utf8')) + 32768)
                 _require(final is None and (sid is None or sid == row['session_id']), 'job_wait_lineage_conflict')
-                wait = accepted_wait(conn, run, visit, row, budget)
+                if receipts is None and wait_only and budget._snapshot is not None and budget._snapshot[0] is conn:
+                    receipts = _receipt_ids(conn, visit['task_id'], visit['principal'], budget)
+                wait = accepted_wait(conn, run, visit, row, budget, receipts=receipts)
                 if wait is None:
                     _require(row['session_id'] == visit['session_id'], 'job_wait_lineage_conflict')
                     final = row
                 else:
                     _require(count is None or count == wait[1]['origin_count'], 'job_wait_lineage_conflict')
                     count = wait[1]['origin_count']
-                    closed = _receipt(conn, visit['task_id'], CLOSED, identity, budget)
-                    resumed = _receipt(conn, visit['task_id'], RESUMED, identity, budget)
+                    closed = _receipt(conn, visit['task_id'], CLOSED, identity, budget, receipts=receipts)
+                    resumed = _receipt(conn, visit['task_id'], RESUMED, identity, budget, receipts=receipts)
                     if resumed is not None:
                         _require(closed is not None and resumed[1].get('closed_id') == closed[0]
                             and resumed[1].get('closed_digest') == _digest(closed[1])

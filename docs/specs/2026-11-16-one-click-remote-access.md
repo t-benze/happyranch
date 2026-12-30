@@ -91,6 +91,15 @@ adds a staged read-only check and a private root-only intent under the existing
 activation lock. Installed and inert is eligible for this check. Active,
 retained, partial or uncertain custody refuses. Only a freshly verified
 same-operation abandonment before effects can release the claim.
+Private staging replaces that intent and its witness under both locks
+before creating any configuration. From this point abandonment is unavailable.
+The same live, freshly authorized operation must prove both source directories,
+the pinned owner-only token and the exact inventory through publication and
+readback. The fixed connector and sidecar exclude 8765. Only the shipped
+deny-default policy and a protected service copy accompany them. A fresh
+reader can confirm the complete witnessed stage for that operation. Preserve
+partial or uncertain state and keep both new owners excluded. This private
+step cannot activate Home or authorize a connection.
 Both writers must still own the same activation directory and operation
 at each effect. Writers hold the directory and stable parent exclusively,
 then check the literal directory after reading the epoch and before each

@@ -306,13 +306,17 @@ whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
 32M SQL, separate A/B/C and five-second startup complete readers remain unchanged.
 
-For the initial daemon attachment only, a `SQLITE_INTERRUPT` attributed to the
-sequential reader's own deadline progress handler loads the org with
-`coding_startup_validation_pending` instead of holding it. SQL/work/byte
-exhaustion, unattributed interrupts and invalid data keep their existing refusal.
+Only the first workflow read during initial daemon attachment can defer after
+rollback, and only for a `SQLITE_INTERRUPT` from the sequential reader's own
+deadline progress handler. The ownership predicates and bounded candidate
+scans preserve the original error when the active legacy SQL meter on that
+connection reports a deadline interrupt. Neither the data meter nor record
+settlement establishes that attribution. SQL/work/byte exhaustion, unattributed
+interrupts and invalid data keep their existing refusal.
 The loader separately compares the entire existing sequential structure before
-attaching ordinary task/thread services. This structural check is explicitly
-incomplete: it supplies no full-reader result or validation reuse certificate.
+attaching ordinary task/thread services. Only a successful comparison and
+attachment lookup allow `coding_startup_validation_pending`. This check supplies
+no full-reader result or validation reuse certificate.
 Full-source startup installation, cutover advancement and preset registration
 are deferred; no schema is installed from incomplete evidence. Existing selected
 ordinary ownership, Pause, native-owner, authority and naming checks still run;
@@ -2106,15 +2110,19 @@ masks follow canonical column names in the selected projection. The same generic
 from old Coding callbacks/runs/owners and retains a separate local proof inventory.
 Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
-actual task/agent, including any existing INTEGER-result/SID attribution. Sources
-of another task or agent cost one traversal step and are skipped before any byte
-reservation, so unrelated starts do not multiply each audit's byte charge. Native
+actual task/agent, including any existing INTEGER-result/SID attribution.
+Each source costs a traversal step. A different task or agent, or a different
+result or session ID on a pinned report, rules out reconstruction before byte
+reservation. Unpinned reports still compare all sources for that task and agent. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
 original discriminator and its first refusal. During default complete and startup observations,
 transient parse/comparison bytes, acquired rows and traversal settle after each record or run;
-complete table rows, retained native sources/audit objects, compiled definitions/settings, callback caches
-and queued audit keys remain charged. Every record still fits the original
+complete table rows, retained native sources/audit objects, compiled definitions/settings
+and queued audit keys remain charged. Each run shares its charged callback bytes
+and digests across references and releases them on exit. Each reference still
+checks native ownership and proofs. Writers keep the snapshot cache and its
+cumulative charges. Every record still fits the original
 remaining allowance; exhaustion is sticky and keeps its typed cause through
 settlement. The retained ledger folds only its settled totals into C. Retained
 rows, SQL and the original five-second deadline remain cumulative; per-value
