@@ -13,7 +13,6 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
@@ -657,74 +656,49 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
             return detail
 
     def stderr_prose(text: str) -> Iterator[str]:
-        # Look for an object key or array value, even after a log prefix.
-        # Brackets in human annotations need not introduce JSON.
-        literal = r"(?:true|false|null|NaN|Infinity)"
-        value_start = r'(?:["{\[]|-?[0-9]|' + literal + r'\b)'
-        record = re.compile(
-            r'\{(?=[ \t]*(?:["}]|$))|'
-            rf'\[(?=[ \t]*(?:\]|$|{value_start}))'
-        )
-        value_end = re.compile(r'\s*(?:[,}\]]|$)')
-        element = re.compile(literal + value_end.pattern)
-        member = re.compile(r'"[^"]*"\s*:\s*')
-        annotation = re.compile(r'\[+[^\[\]{}",\n]+\]+')
-        decoder = json.JSONDecoder()
+        literals = ("true", "false", "null", "NaN", "Infinity")
+        literal = rf"(?:{'|'.join(literals)})"
+        element = re.compile(literal + r'\s*(?:[,}\]]|$)')
+        number = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+        prose = re.compile(rf"(?:(?:{number}|{literal})\s+)?([^\W\d_]+)")
+        marker = re.compile(r'["\[]|\{(?=\s*(?:["}]|$))')
+        quoted = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"(?P<colon>\s*:\s*)?')
+        annotation = re.compile(r'(\[+)([^\[\]{}",]+)(\]+)')
 
-        def has_member(line: str) -> bool:
-            # A label or clipping can precede any key. A quoted path can
-            # look identical, so check where the value ends instead.
-            for key in member.finditer(line):
-                start = key.end()
-                if value_end.match(line, start):
-                    return True  # Missing or clipped value.
-                try:
-                    _, stop = decoder.raw_decode(line, start)
-                except json.JSONDecodeError:
-                    # Keep unfinished payloads out, but allow human notes.
-                    if line[start] in '"{[' and not annotation.match(line, start):
+        def explanation(line: str, start: int) -> bool:
+            # A number can introduce an explanation. A scalar or a clipped
+            # literal alone is not evidence of prose.
+            word = prose.match(line, start)
+            return word is not None and not any(value.startswith(word[1]) for value in literals)
+
+        def has_payload(line: str) -> bool:
+            # Consume each quoted span or annotation once. A safe target
+            # doesn't rule out a separate field later on the same line.
+            pos = 0
+            while token := marker.search(line, pos):
+                pos = token.start()
+                if token[0] == '"':
+                    target = quoted.match(line, pos)
+                    if not target:
                         return True
-                except (ValueError, RecursionError):
+                    pos = target.end()
+                    if not target["colon"] or explanation(line, pos):
+                        continue
+                # Only a closed, word-bearing note can explain a bracket,
+                # including immediately after a quoted target and colon.
+                note = annotation.match(line, pos)
+                if not note or len(note[1]) != len(note[3]) or not explanation(note[2].strip(), 0):
                     return True
-                else:
-                    if value_end.match(line, stop):
-                        return True
+                pos = note.end()
             return False
 
-        def boundaries() -> Iterator[int]:
-            # A JSON continuation can't start with an unquoted word except
-            # a literal. Keep those lines with their record, even if broken.
-            for physical in re.finditer(r"[^\n]+", text):
-                line = single_line(physical.group())
-                if line and line[0].isalpha() and not element.match(line):
-                    yield physical.start()
-            yield len(text)
-
-        for begin, end in pairwise(boundaries()):
-            # Decode only up to the next prose line. A malformed payload
-            # can't disable later records or cause repeated suffix scans.
-            block = text[begin:end]
-            physical = block.partition("\n")[0]
-            line = single_line(physical)
-            if not _meaningful_stderr(line) or '"turn.failed"' in line:
+        for physical in re.finditer(r"[^\n]+", text):
+            line = single_line(physical.group())
+            # JSON continuation lines can start with a word only for literals.
+            if not line or not line[0].isalpha() or element.match(line):
                 continue
-            for payload in record.finditer(physical):
-                start = payload.start()
-                try:
-                    decoder.raw_decode(block, start)
-                except json.JSONDecodeError:
-                    # A closed annotation in prose can start with a number
-                    # or another bracket. Still check for a later payload.
-                    prefix = physical[:start].rstrip()
-                    note = annotation.match(physical, start)
-                    if prefix and prefix[-1].isalnum() and note and any(c.isalpha() for c in note.group()):
-                        continue
-                except (ValueError, RecursionError):
-                    pass  # Oversized number or excessive nesting. Exclude the line.
-                break
-            else:
-                if not has_member(line):
-                    yield line
+            if _meaningful_stderr(line) and '"turn.failed"' not in line and not has_payload(line):
+                yield line
 
     fallback = warning = ""
     for line in stderr_prose(mask_text(stderr)):

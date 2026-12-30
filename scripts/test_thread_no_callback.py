@@ -1643,6 +1643,7 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
     "status-code", "nested-section", "path-errno", "numeric-explanation",
     "prefixed-record", "fragment", "detached",
     "labeled-field", "clipped-field", "direct-path", "direct-path-errno",
+    "escaped-key", "right-clipped", "detached-cut", "clipped-literal", "quoted-path-status",
 ])
 async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
     state, _ = conversation
@@ -1704,7 +1705,10 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
         output = ""
         stderr += '\n[\n  null, "unrelated"\n]'
         cause = warning
-    elif case in ("prefixed-record", "fragment", "detached", "labeled-field", "clipped-field"):
+    elif case in (
+        "prefixed-record", "fragment", "detached", "labeled-field", "clipped-field",
+        "escaped-key", "right-clipped", "detached-cut", "clipped-literal",
+    ):
         output = ""
         stderr += "\n" + {
             "prefixed-record": 'Error: response [503 unavailable]: [\n  true, "unrelated"\n]',
@@ -1712,12 +1716,16 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
             "detached": 'Error: "message": "unrelated",',
             "labeled-field": 'Error: response "message": "unrelated",',
             "clipped-field": 'Error: response …"message":"unrelated"}',
+            "escaped-key": r'Error: "label\":text": "unrelated",',
+            "right-clipped": 'Error: "message": "unrelated"…',
+            "detached-cut": 'Error: response …"message":"unrelated"…',
+            "clipped-literal": 'Error: "enabled": tru',
         }[case]
         cause = warning
     elif case in (
         "fatal", "braces", "quoted-path", "section",
         "status-code", "nested-section", "path-errno", "numeric-explanation",
-        "direct-path", "direct-path-errno",
+        "direct-path", "direct-path-errno", "quoted-path-status",
     ):
         output = ""
         cause = {
@@ -1726,6 +1734,7 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
             "quoted-path": 'Error: failed to read "config.toml": permission denied',
             "direct-path": 'Error: "config.toml": permission denied',
             "direct-path-errno": 'Error: "config.toml": [Errno 13] Permission denied',
+            "quoted-path-status": 'Error: "config.toml": [503 Service Unavailable]',
             "section": "Error: missing [profiles.lab] in config.toml",
             "status-code": "Error: request failed [503 Service Unavailable]",
             "nested-section": "Error: missing [[skills.config]] in config.toml",
