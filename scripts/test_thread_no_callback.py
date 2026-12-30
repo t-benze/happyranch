@@ -1614,6 +1614,65 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
     check_readers(db, ["reply"], [expected])
 
 
+@pytest.mark.parametrize("case", ["warning", "before-tail", "long", "invalid", "stderr", "empty"])
+async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
+    state, _ = conversation
+    db = state.db
+    pending(state)
+    token = db.mint_thread_invocation(thread_id=THREAD, agent_name=WORKER, triggering_seq=3,
+                                      purpose=ThreadInvocationPurpose.TASK_FOLLOWUP).invocation_token
+    warning = "Warning: deprecated configuration"
+    stderr = warning
+    cause = "Synthetic capacity error"
+    output = json.dumps({"type": "turn.failed", "error": {"message": cause}})
+    if case == "before-tail":
+        message = "Synthetic\r\ncapacity\tprivate-value\u2028\x00error"
+        cause = "Synthetic capacity [REDACTED] error"
+        output = "\n".join([
+            "not json", output,
+            json.dumps({"type": "turn.failed", "error": {"message": message, "extra": "hidden"},
+                        "item": "unrelated"}).replace("private-", r"private\u002d"),
+            json.dumps({"type": "item.completed", "text": "other" * 600}),
+        ])
+        stderr += "\n" + "noise" * 600 + "\nError: unrelated"
+    elif case == "long":
+        # The second synthetic secret straddles the unmasked display boundary.
+        prefix = "Synthetic capacity ".ljust(1978, "x")
+        message = prefix + "private-value private-value" + "y" * 900
+        output = json.dumps({"type": "turn.failed", "error": {"message": message}})
+        cause = prefix + "[REDACTED] [REDACTED]y"
+    elif case in ("invalid", "stderr"):
+        output = "\n".join([
+            output[:-1], "embedded " + output, "prefix\u2028" + output, output + " trailing",
+            json.dumps({"type": "item.completed", "item": json.loads(output)}),
+            json.dumps({"type": "turn.failed.extra", "error": {"message": "lookalike"}}),
+            '{"type":"other","type":"turn.failed","error":{"message":"ambiguous"}}',
+            '{"type":"turn.failed","error":{"message":"bad json"},"value":NaN}',
+            '{"type":"turn.failed","error":{"message":"  "}}',
+            r'{"type":"turn.failed","error":{"message":"\ud800"}}',
+            '{"type":"turn.failed","error":{"message":42}}',
+            '{"type":"turn.failed","error":"wrong shape"}', '[]',
+        ])
+        stderr = ('Error: {"type":"item.completed","text":"unrelated"}\n'
+                  'Error: unavailable private-value') if case == "stderr" else ""
+        cause = "Error: unavailable [REDACTED]" if stderr else ""
+    elif case == "empty":
+        output = ""
+        stderr += "\nError: missing model"
+        cause = "Error: missing model"
+
+    _, observations, _, _ = await invoke(state, token, "contained", [(output, stderr, 1, None)])
+    (result, _), = observations
+    assert (result.returncode, result.failure_category, result.rate_limited) == (1, "provider_nonzero", False)
+    inv = db.get_invocation_any_status(token)
+    assert inv.status == ThreadInvocationStatus.FAILED
+    audit, = [row["payload"] for row in db.get_audit_logs(THREAD) if row["action"] == "thread_invocation_failed"]
+    assert audit["stdout_tail"] == output.replace("private-value", "[REDACTED]")[-2000:]
+    assert audit["stderr_tail"] == stderr.replace("private-value", "[REDACTED]")[-2000:]
+    expected = "no_callback: rc=1" + (f" — {cause}" if cause else "")
+    assert audit["reason"] == inv.decline_reason == expected
+
+
 @pytest.mark.parametrize("callback", [False, True])
 @pytest.mark.parametrize("failure,category", [
     ("nonzero", "provider_nonzero"), ("timeout", "provider_nonzero"),

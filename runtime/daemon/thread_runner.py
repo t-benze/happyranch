@@ -140,6 +140,11 @@ def _executor_error_detail(result, rc) -> str:
     (e.g. an ``API Error: 529 Overloaded`` raised inside the claude CLI), which
     was previously only recoverable by digging into the claude session JSONL.
     """
+    codex_error = getattr(result, "codex_thread_error", None)
+    if codex_error is not None:
+        # Do not reintroduce the stdout envelope or let diagnostic line
+        # reservation displace the selected cause, even when detail is empty.
+        return codex_error[:_REASON_DETAIL_CAP]
     human_error = str(getattr(result, "human_error", "") or "")
     stderr_tail = str(getattr(result, "stderr_tail", "") or "")
     stderr = human_error or (

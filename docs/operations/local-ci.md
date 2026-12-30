@@ -164,8 +164,9 @@ shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
 before executor construction. For explicit Pi providers it checks authored
 save/refetch, invalid selections and compatibility with OpenCode model prefixes.
-A deterministic executable Pi stub captures argv and stdin from new and resumed
-launches on the adapter and inline compatibility paths. It is outside required
+Deterministic Pi and Codex executables capture argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. Codex checks cover
+literal effort, omitted effort and refusal before launch. This is outside required
 lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
@@ -1850,6 +1851,9 @@ settlement, session clearing after `no_callback_after_reprompt`, unchanged
 breaker counting, and session/watermark advancement after genuine reply/decline
 callbacks on either pass. Pi cases check terminal usage beyond the first 2000
 stdout characters and tail preservation when terminal usage cannot be parsed.
+Codex cases check the stored failure reason for synthetic failed follow-ups,
+including warning precedence, masking, truncation, malformed events and the
+separate audit tails.
 This adds no required CI check, E2E trigger or provider-compliance claim.
 
 ## Focused manager prompt parse failure coverage (#602)

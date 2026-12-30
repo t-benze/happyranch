@@ -3286,11 +3286,20 @@ completeness proof stay uncapped; “full prompt” below means the full-context
 build path, subject to this presentation bound.
 
 Failed thread turns persist additive, capped ``stdout_tail`` and ``stderr_tail``
-audit diagnostics. The displayed reason may prefer a structured Claude terminal
+audit diagnostics. When built-in Codex exits nonzero without a callback, the
+failure timeline keeps the exit code and shows the last usable `turn.failed`
+message ahead of stderr warnings. Only a complete stdout JSONL object with
+that exact type and a nonblank string at `error.message` qualifies. The
+executor reads the full stream, masks the decoded value and folds whitespace
+and controls. The runner limits that line to 2,000 characters. Without a usable
+message it shows a meaningful stderr line or just the exit context. This
+display choice leaves callback handling, retry and failure classification unchanged.
+
+For Claude, the displayed reason may prefer a structured terminal
 failure only when stderr consists solely of known workspace-trust warning lines;
 task failure notes also name the proven Claude API-error/session-limit result
 shape while retaining its bounded reset notice on existing task/thread/dream
-surfaces. This is not a comprehensive redaction guarantee. Meaningful stderr, including trust-warning
+surfaces. This is not a comprehensive redaction guarantee. Meaningful Claude stderr, including trust-warning
 lookalikes, remains the human cause; the structured reason/reset notice is
 supplementary when stderr is absent or exclusively exact known-benign lines.
 The raw tails still drive exact

@@ -109,9 +109,12 @@ class ExecutorResult:
     # Task accounting only. Set by the owner of the launch, never by the CLI.
     task_executor: str | None = field(default=None, init=False, repr=False, compare=False)
     _codex_origin: _CodexOrigin | None = field(default=None, init=False, repr=False, compare=False)
+    # Thread display only. Empty means inspected, with no safe detail to show.
+    codex_thread_error: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error', 'terminal_error_notice'):
+        for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error',
+                     'terminal_error_notice', 'codex_thread_error'):
             value = getattr(self, name)
             if isinstance(value, str):
                 setattr(self, name, mask_text(value))
@@ -616,6 +619,52 @@ def _parse_codex_session_id(stdout: str) -> str | None:
         tid = obj.get("thread_id")
         return tid if isinstance(tid, str) and tid else None
     return None
+
+
+def _codex_thread_error(stdout: str, stderr: str) -> str:
+    """Prefer the last complete turn.failed message. Never display arbitrary stdout."""
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return fields
+
+    def invalid_constant(_: str) -> None:
+        raise ValueError("invalid JSON constant")
+
+    def single_line(text: str) -> str:
+        return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text).strip()
+
+    # Only LF delimits JSONL. Unicode line separators can occur inside strings.
+    for line in reversed(stdout.split("\n")):
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.failed":
+            continue
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str) or re.search(r"[\ud800-\udfff]", message):
+            continue
+        # Mask the decoded value before folding controls or limiting display.
+        detail = single_line(mask_text(message))
+        if detail:
+            return detail
+
+    # A warning can precede the actual error. Keep one human line, leaving
+    # machine output and incidental context in the separate diagnostic tails.
+    fallback = ""
+    for line in _meaningful_stderr(mask_text(stderr)).splitlines():
+        line = single_line(line)
+        if "{" in line or '"turn.failed"' in line:
+            continue
+        if line.lower().startswith("error:"):
+            return line
+        fallback = fallback or line
+    return fallback
 
 
 def _parse_claude_session_limit_notice(stdout: str, stderr: str) -> str | None:
@@ -1414,6 +1463,10 @@ def _run_command(
                 thread_owner.direct_terminal()
         full_stdout = stdout or ""
         full_stderr = stderr or ""
+        codex_thread_error = (
+            _codex_thread_error(full_stdout, full_stderr)
+            if provider == "codex" and proc.returncode != 0 else None
+        )
         stdout_tail = mask_text(full_stdout)[-_TAIL_BYTES:]
         stderr_tail = mask_text(full_stderr)[-_TAIL_BYTES:]
         # Normalize the rate-limit signal centrally so every provider sets the
@@ -1460,6 +1513,7 @@ def _run_command(
                 human_error=_selected_human_error(full_stderr) or None,
                 human_error_inspected=True,
                 terminal_error_notice=terminal_error_notice,
+                codex_thread_error=codex_thread_error,
                 failure_category="provider_nonzero",
                 provider_launched=True,
             )

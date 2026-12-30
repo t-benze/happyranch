@@ -70,7 +70,7 @@ the native CLI; never fall back to the default.
 | Executor | Existing selection transport |
 | --- | --- |
 | Claude | `--model MODEL --effort EFFORT` |
-| Codex | `-m MODEL -c model_reasoning_effort="EFFORT"` |
+| Codex | `-m MODEL --effort EFFORT` on fresh and resumed launches |
 | OpenCode | `-m provider/model#EFFORT` |
 | Pi | `--model MODEL --thinking EFFORT` |
 
