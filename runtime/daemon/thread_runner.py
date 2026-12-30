@@ -28,6 +28,7 @@ from runtime.config import (
     THREAD_REPLY_BREAKER_FAILURE_THRESHOLD,
 )
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.reply_delivery import reply_failure_category
 from runtime.models import (
     ThreadInvocationPurpose,
     ThreadInvocationStatus,
@@ -145,6 +146,11 @@ def _executor_error_detail(result, rc) -> str:
         # Do not reintroduce the stdout envelope or let diagnostic line
         # reservation displace the selected cause, even when detail is empty.
         return codex_error[:_REASON_DETAIL_CAP]
+    return _generic_error_detail(result, rc)
+
+
+def _generic_error_detail(result, rc) -> str:
+    """Original diagnostic used by legacy failure-category readers."""
     human_error = str(getattr(result, "human_error", "") or "")
     stderr_tail = str(getattr(result, "stderr_tail", "") or "")
     stderr = human_error or (
@@ -1877,6 +1883,14 @@ async def _run_invocation_owned(
             result: ExecutorResult | None, *, status: ThreadInvocationStatus,
             reason: str, category: str | None = None,
         ) -> None:
+            # Positive rc already fixes the category. For signals the two
+            # reply projections also scan prose. Classify the original input
+            # and keep the new display detail solely in the timeline audit.
+            rc = getattr(result, "returncode", None)
+            if (getattr(result, "codex_thread_error", None) is not None
+                    and rc is not None and rc < 0 and reason.startswith("no_callback:")):
+                original = f"no_callback: rc={rc} — {_generic_error_detail(result, rc)}"
+                reason = f"{reply_failure_category('failed', original)}: rc={rc}"
             if resume_capable and stored_sid and reason.startswith("no_callback_after_reprompt:"):
                 # The fresh nudge also failed its callback contract. Clear the
                 # stored pointer through the same abort/owner-guarded writer;

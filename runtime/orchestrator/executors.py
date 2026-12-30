@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import logging
 import os
 import platform
@@ -635,9 +636,9 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
     def single_line(text: str) -> str:
         return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text).strip()
 
-    # Only LF delimits JSONL. Unicode line separators can occur inside strings.
+    # Only LF delimits JSONL. A final CR belongs to CRLF, never a new record.
     for line in reversed(stdout.split("\n")):
-        if not line.lstrip().startswith("{"):
+        if not line.lstrip(" \t").startswith("{") or "\r" in line.removesuffix("\r"):
             continue
         try:
             event = json.loads(line, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
@@ -654,17 +655,28 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
         if detail:
             return detail
 
-    # A warning can precede the actual error. Keep one human line, leaving
-    # machine output and incidental context in the separate diagnostic tails.
-    fallback = ""
-    for line in _meaningful_stderr(mask_text(stderr)).splitlines():
+    # A pretty-printed object or array spans lines. Accept prose, never
+    # quoted fields, array elements, delimiters or prefixed JSON payloads.
+    # Fold controls within a line so a Unicode separator inside a string
+    # cannot turn its contents into a separate human diagnostic.
+    fallback = warning = ""
+    for line in mask_text(stderr).split("\n"):
         line = single_line(line)
-        if "{" in line or '"turn.failed"' in line:
+        if not line or not line[0].isalpha() or not _meaningful_stderr(line):
             continue
-        if line.lower().startswith("error:"):
+        if re.fullmatch(r"(?:true|false|null|NaN|Infinity)\s*,?", line):
+            continue
+        # Keep human annotations such as "{line 4}" and redaction markers.
+        prose = re.sub(r"\{[A-Za-z][\w .-]*\}", "", line.replace("[REDACTED]", ""))
+        if re.search(r'[\[\]{}]|"\s*:', prose) or '"turn.failed"' in line:
+            continue
+        if re.match(r"(error|fatal)\s*:", line, re.IGNORECASE):
             return line
-        fallback = fallback or line
-    return fallback
+        if re.match(r"warn(ing)?\b", line, re.IGNORECASE):
+            warning = warning or line
+        else:
+            fallback = fallback or line
+    return fallback or warning
 
 
 def _parse_claude_session_limit_notice(stdout: str, stderr: str) -> str | None:
@@ -1380,7 +1392,9 @@ def _run_command(
                         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
-                        text=True,
+                        # Task dispatch requires text pipes. Thread and
+                        # standalone Codex reads need physical JSONL framing.
+                        text=provider != "codex" or task_dispatch is not None,
                     )
                 finally:
                     if marker is not None:
@@ -1422,7 +1436,15 @@ def _run_command(
                 )
         _record_communicate_deadline(on_deadline, sid, proc.pid, communicate_timeout)
         try:
-            stdout, stderr = proc.communicate(input=input_text, timeout=communicate_timeout)
+            binary = provider == "codex" and not getattr(proc, "text_mode", True)
+            if binary:
+                encoding = locale.getpreferredencoding(False)
+                stdin = input_text.encode(encoding) if input_text is not None else None
+                stdout, stderr = proc.communicate(input=stdin, timeout=communicate_timeout)
+                stdout = stdout.decode(encoding)
+                stderr = stderr.decode(encoding)
+            else:
+                stdout, stderr = proc.communicate(input=input_text, timeout=communicate_timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             # Drain pipes so we don't leak FDs on the retry-free path.
@@ -1463,8 +1485,12 @@ def _run_command(
                 thread_owner.direct_terminal()
         full_stdout = stdout or ""
         full_stderr = stderr or ""
+        if binary:
+            # Match Popen's universal newlines for every existing stream consumer.
+            full_stdout = full_stdout.replace("\r\n", "\n").replace("\r", "\n")
+            full_stderr = full_stderr.replace("\r\n", "\n").replace("\r", "\n")
         codex_thread_error = (
-            _codex_thread_error(full_stdout, full_stderr)
+            _codex_thread_error(stdout or "", full_stderr)
             if provider == "codex" and proc.returncode != 0 else None
         )
         stdout_tail = mask_text(full_stdout)[-_TAIL_BYTES:]
@@ -1611,6 +1637,7 @@ def build_command_launch_spec(
     org_slug: str | None = None,
     session_id: str | None = None,
     claude_platform: str | None = None,
+    text: bool = True,
 ) -> "LaunchSpec":
     """Assemble the supervisor ``LaunchSpec`` for a ``_run_command``-style
     executor (THR-207 task-producer wiring).
@@ -1640,7 +1667,7 @@ def build_command_launch_spec(
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=text,
     )
 
 
@@ -1995,11 +2022,13 @@ class CodexExecutor:
         ``timeout_seconds`` is accepted for seam uniformity (the session
         timeout is applied at communicate-time in contained mode).
         """
+        from runtime.orchestrator.thread_move import current_thread_preparation
+
         prompt = _session_preamble(org_slug, workspace) + prompt
         cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, model_provider=model_provider, resume_session_id=resume_session_id)
         return build_command_launch_spec(
             cmd=cmd, workspace=workspace, input_text=prompt, org_slug=org_slug,
-            session_id=session_id,
+            session_id=session_id, text=current_thread_preparation() is None,
         )
 
 
