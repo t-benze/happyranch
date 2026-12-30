@@ -1640,6 +1640,8 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
     "warning", "before-tail", "long", "invalid", "stderr", "empty",
     "pretty", "array", "fatal", "braces",
     "mixed-array", "warning-array", "quoted-path", "section",
+    "status-code", "nested-section", "path-errno", "numeric-explanation",
+    "prefixed-record", "fragment", "detached",
 ])
 async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
     state, _ = conversation
@@ -1701,13 +1703,28 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
         output = ""
         stderr += '\n[\n  null, "unrelated"\n]'
         cause = warning
-    elif case in ("fatal", "braces", "quoted-path", "section"):
+    elif case in ("prefixed-record", "fragment", "detached"):
+        output = ""
+        stderr += "\n" + {
+            "prefixed-record": 'Error: response [503 unavailable]: [\n  true, "unrelated"\n]',
+            "fragment": 'Error: response {"message": "unrelated"',
+            "detached": 'Error: "message": "unrelated",',
+        }[case]
+        cause = warning
+    elif case in (
+        "fatal", "braces", "quoted-path", "section",
+        "status-code", "nested-section", "path-errno", "numeric-explanation",
+    ):
         output = ""
         cause = {
             "fatal": "fatal: invalid model",
             "braces": "Error: failed to parse config {line 4}",
             "quoted-path": 'Error: failed to read "config.toml": permission denied',
             "section": "Error: missing [profiles.lab] in config.toml",
+            "status-code": "Error: request failed [503 Service Unavailable]",
+            "nested-section": "Error: missing [[skills.config]] in config.toml",
+            "path-errno": 'Error: failed to read "config.toml": [Errno 13] Permission denied',
+            "numeric-explanation": 'Error: invalid value for "max_output_tokens": 0 is below the minimum',
         }[case]
         stderr += "\n" + cause
 

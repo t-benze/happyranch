@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
@@ -664,31 +665,46 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
             r'\{(?=[ \t]*(?:["}]|$))|'
             rf'\[(?=[ \t]*(?:\]|$|{value_start}))'
         )
-        # A detached member needs a JSON value after the colon. A quoted
-        # filename followed by a human explanation is still prose.
+        # A detached key starts at a field or log-prefix boundary. A quote
+        # and colon in the middle of a sentence don't make it a member.
         element = re.compile(literal + r'\s*(?:[,}\]]|$)')
-        member = re.compile(r'"\s*:\s*' + value_start)
-        decoder: json.JSONDecoder | None = json.JSONDecoder()
-        record_end = 0
-        for physical in re.finditer(r"[^\n]+", text):
-            if physical.start() < record_end:
+        member = re.compile(r'(?:^|[:,{])\s*"(?:[^"\\]|\\.)*"\s*:')
+        annotation = re.compile(r'\[+[^\[\]{}",\n]+\]+')
+        decoder = json.JSONDecoder()
+
+        def boundaries() -> Iterator[int]:
+            # A JSON continuation can't start with an unquoted word except
+            # a literal. Keep those lines with their record, even if broken.
+            for physical in re.finditer(r"[^\n]+", text):
+                line = single_line(physical.group())
+                if line and line[0].isalpha() and not element.match(line):
+                    yield physical.start()
+            yield len(text)
+
+        for begin, end in pairwise(boundaries()):
+            # Decode only up to the next prose line. A malformed payload
+            # can't disable later records or cause repeated suffix scans.
+            block = text[begin:end]
+            physical = block.partition("\n")[0]
+            line = single_line(physical)
+            if not _meaningful_stderr(line) or member.search(line) or '"turn.failed"' in line:
                 continue
-            payload = record.search(text, physical.start(), physical.end())
-            if payload:
-                if decoder is not None:
-                    try:
-                        _, record_end = decoder.raw_decode(text, payload.start())
-                    except (ValueError, RecursionError):
-                        # Don't repeatedly parse a broken stream. Keep rejecting
-                        # record starts and orphaned fields/elements below.
-                        decoder = None
-                continue
-            line = single_line(physical.group())
-            if not line or not line[0].isalpha() or not _meaningful_stderr(line):
-                continue
-            if element.match(line) or member.search(line) or '"turn.failed"' in line:
-                continue
-            yield line
+            for payload in record.finditer(physical):
+                start = payload.start()
+                try:
+                    decoder.raw_decode(block, start)
+                except json.JSONDecodeError:
+                    # A closed annotation in prose can start with a number
+                    # or another bracket. Still check for a later payload.
+                    prefix = physical[:start].rstrip()
+                    note = annotation.match(physical, start)
+                    if prefix and prefix[-1].isalnum() and note and any(c.isalpha() for c in note.group()):
+                        continue
+                except (ValueError, RecursionError):
+                    pass  # Oversized number or excessive nesting. Exclude the line.
+                break
+            else:
+                yield line
 
     fallback = warning = ""
     for line in stderr_prose(mask_text(stderr)):
