@@ -8,6 +8,8 @@ interface TranscriptState {
   localSendCount: number;
   count: number;
   inFlightKey: string;
+  rowCount: number;
+  observeDraftMeasurements: (footer: Element, measured: () => void) => () => void;
 }
 
 type Anchor = 'top' | { row: Element; offset: number };
@@ -70,11 +72,10 @@ export function useTranscriptPosition(state: TranscriptState) {
     let sent = false;
     let held = false;
     let frame: number | undefined;
-    let draftFrame: number | undefined;
     let expected = 0;
     let previousEnd = 0;
     let previousWidth = 0;
-    let previousExtent = 0;
+    let previousRowsHeight = 0;
     let anchor: Anchor | null = null;
 
     function cancelRelease() {
@@ -82,13 +83,7 @@ export function useTranscriptPosition(state: TranscriptState) {
       frame = undefined;
     }
 
-    function cancelDraftFrame() {
-      if (draftFrame !== undefined) cancelAnimationFrame(draftFrame);
-      draftFrame = undefined;
-    }
-
     function afterInput() {
-      cancelDraftFrame();
       if (!current() || (!held && frame === undefined)) return;
       if (signals.viewerCurrent || pane?.hasAttribute('data-viewer-range')) return;
       cancelRelease();
@@ -104,11 +99,10 @@ export function useTranscriptPosition(state: TranscriptState) {
       });
     }
 
-    const reconcile = () => {
+    const reconcile = (source?: Event | ResizeObserverEntry[] | MutationRecord[] | 'draft') => {
       if (!current()) return;
       if (signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) {
         cancelRelease();
-        cancelDraftFrame();
         held = true;
         return;
       }
@@ -122,7 +116,9 @@ export function useTranscriptPosition(state: TranscriptState) {
       const extent = inner.getBoundingClientRect().height - extra;
       const end = Math.max(0, Math.round(extent) - height);
       const clamped = top < expected && top === pane.scrollHeight - height;
-      const draftClamp = draftFrame !== undefined && top < expected;
+      // Only the auto-grow measurement itself can explain a transient
+      // clamp. The next pane movement counts even in the same frame.
+      const draftClamp = source === 'draft' && top < expected;
       const moved = !entry && top !== expected && !clamped && !draftClamp;
 
       const deferred = held || frame !== undefined;
@@ -151,10 +147,14 @@ export function useTranscriptPosition(state: TranscriptState) {
         const offset = rect.height + anchor.offset <= 0 ? Math.min(0, 20 - rect.height) : anchor.offset;
         target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
       }
-      // Widening can shorten the text below the saved row without moving
-      // its target. If the content kept its height, a taller pane can
-      // still reach the end even when its width changed at the same time.
-      const reflow = box.width !== previousWidth && extent < previousExtent;
+      // Measure the message column through its last turn. A wider pane
+      // can leave this column capped, and trailing activity can disappear
+      // independently. A wrap below the saved row still needs compensation.
+      const column = list.getBoundingClientRect();
+      const last = list.children[signals.rowCount - 1];
+      if (!last) return;
+      const rowsHeight = last.getBoundingClientRect().bottom - column.top;
+      const reflow = column.width !== previousWidth && rowsHeight < previousRowsHeight;
       if (!moved && anchor && !extra && !reflow &&
           end < previousEnd && top === end && target === expected) {
         anchor = null;
@@ -162,8 +162,8 @@ export function useTranscriptPosition(state: TranscriptState) {
       }
 
       if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
-      previousWidth = box.width;
-      previousExtent = extent;
+      previousWidth = column.width;
+      previousRowsHeight = rowsHeight;
       previousEnd = end;
       // Capture can clear the marker before the default scroll. Remember
       // each observation in order, but defer writes until input settles.
@@ -184,20 +184,13 @@ export function useTranscriptPosition(state: TranscriptState) {
       sent = false;
     };
 
-    // Auto-grow measures the textarea at height:auto on every edit. This
-    // can briefly expand the pane and clamp its top even when the final
-    // size is unchanged. Account for any prior scroll before the edit,
-    // then preserve the row or end through layout unless the reader moves.
+    // Account for pending movement before a native edit. Both native
+    // and controlled edits report measurement before the next scroll.
     function beforeAutoGrow(event: Event) {
-      if (!(event.target instanceof HTMLTextAreaElement) || !current()) return;
-      reconcile();
-      if (held || frame !== undefined || draftFrame !== undefined) return;
-      draftFrame = requestAnimationFrame(() => {
-        reconcile();
-        draftFrame = undefined;
-      });
+      if (event.target instanceof HTMLTextAreaElement) reconcile();
     }
 
+    const stopDraft = footer && state.observeDraftMeasurements(footer, () => reconcile('draft'));
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reconcile);
     resize?.observe(pane);
     resize?.observe(inner);
@@ -220,7 +213,7 @@ export function useTranscriptPosition(state: TranscriptState) {
       disconnect() {
         live = false;
         cancelRelease();
-        cancelDraftFrame();
+        stopDraft?.();
         footer?.removeEventListener('input', beforeAutoGrow);
         resize?.disconnect();
         range.disconnect();

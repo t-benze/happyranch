@@ -945,11 +945,15 @@ export function ThreadsPage(): JSX.Element {
           namingComparison: payload.naming?.comparison,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       },
+      onCommitted: (receipt) => {
+        // The controller consumes this continuation once, including after
+        // Check message status or Send again. Never follow a departed send.
+        if (!isCurrent() || reader !== readerGeneration.current || controller.isDetached ||
+            controller.targetStale() || receipt.threadId !== capturedThreadId) return;
+        setLocalSendCount(count => count + 1);
+      },
     });
-    if (outcome.outcome === 'committed') {
-      if (isCurrent() && reader === readerGeneration.current) setLocalSendCount(count => count + 1);
-      return;
-    }
+    if (outcome.outcome === 'committed') return;
     if (outcome.outcome === 'failed' && isCurrent()) {
       setComposerError({ detail: namingAddressError(outcome.error) ?? classifyThreadError(outcome.error) });
     }
@@ -2156,6 +2160,20 @@ interface TranscriptProps {
   attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
 }
 
+// MentionTextarea measures at height:auto on every value change. A picker
+// selection has no native input event and the final height can be unchanged.
+// Only report completed measurements, never unrelated style changes.
+function observeDraftMeasurements(footer: Element, measured: () => void) {
+  const observer = new MutationObserver(records => {
+    if (records.some(({ target, oldValue }) =>
+      target instanceof HTMLTextAreaElement && footer.contains(target) &&
+      /(?:^|;)\s*height:\s*auto\s*(?:;|$)/.test(oldValue ?? '') && target.style.height !== 'auto'
+    )) measured();
+  });
+  observer.observe(footer, { subtree: true, attributeFilter: ['style'], attributeOldValue: true });
+  return () => observer.disconnect();
+}
+
 function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCount, messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
@@ -2207,8 +2225,10 @@ function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCoun
       ? t('threads.page.typing.replyingAria', { agent })
       : t('threads.page.typing.queuedAria', { agent });
 
+  const rows = buildTranscriptRows(messages);
   const { viewport, content, spacer } = useTranscriptPosition({
     slug, threadId, targetGeneration, viewerCurrent, localSendCount, count: messages.length, inFlightKey,
+    rowCount: rows.length, observeDraftMeasurements,
   });
 
   // Error with retry for messages
@@ -2228,7 +2248,6 @@ function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCoun
     );
   }
 
-  const rows = buildTranscriptRows(messages);
   const formatTime = (iso: string) => messageTime(locale, iso);
   const formatTitle = (iso: string) => localeTimestamp(locale, iso);
 
