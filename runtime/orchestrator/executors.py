@@ -665,12 +665,31 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
             r'\{(?=[ \t]*(?:["}]|$))|'
             rf'\[(?=[ \t]*(?:\]|$|{value_start}))'
         )
-        # A detached key starts at a field or log-prefix boundary. A quote
-        # and colon in the middle of a sentence don't make it a member.
-        element = re.compile(literal + r'\s*(?:[,}\]]|$)')
-        member = re.compile(r'(?:^|[:,{])\s*"(?:[^"\\]|\\.)*"\s*:')
+        value_end = re.compile(r'\s*(?:[,}\]]|$)')
+        element = re.compile(literal + value_end.pattern)
+        member = re.compile(r'"[^"]*"\s*:\s*')
         annotation = re.compile(r'\[+[^\[\]{}",\n]+\]+')
         decoder = json.JSONDecoder()
+
+        def has_member(line: str) -> bool:
+            # A label or clipping can precede any key. A quoted path can
+            # look identical, so check where the value ends instead.
+            for key in member.finditer(line):
+                start = key.end()
+                if value_end.match(line, start):
+                    return True  # Missing or clipped value.
+                try:
+                    _, stop = decoder.raw_decode(line, start)
+                except json.JSONDecodeError:
+                    # Keep unfinished payloads out, but allow human notes.
+                    if line[start] in '"{[' and not annotation.match(line, start):
+                        return True
+                except (ValueError, RecursionError):
+                    return True
+                else:
+                    if value_end.match(line, stop):
+                        return True
+            return False
 
         def boundaries() -> Iterator[int]:
             # A JSON continuation can't start with an unquoted word except
@@ -687,7 +706,7 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
             block = text[begin:end]
             physical = block.partition("\n")[0]
             line = single_line(physical)
-            if not _meaningful_stderr(line) or member.search(line) or '"turn.failed"' in line:
+            if not _meaningful_stderr(line) or '"turn.failed"' in line:
                 continue
             for payload in record.finditer(physical):
                 start = payload.start()
@@ -704,7 +723,8 @@ def _codex_thread_error(stdout: str, stderr: str) -> str:
                     pass  # Oversized number or excessive nesting. Exclude the line.
                 break
             else:
-                yield line
+                if not has_member(line):
+                    yield line
 
     fallback = warning = ""
     for line in stderr_prose(mask_text(stderr)):

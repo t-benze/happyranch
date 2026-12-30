@@ -1642,6 +1642,7 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
     "mixed-array", "warning-array", "quoted-path", "section",
     "status-code", "nested-section", "path-errno", "numeric-explanation",
     "prefixed-record", "fragment", "detached",
+    "labeled-field", "clipped-field", "direct-path", "direct-path-errno",
 ])
 async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
     state, _ = conversation
@@ -1703,23 +1704,28 @@ async def test_codex_failure_reason(conversation: Conversation, case: str) -> No
         output = ""
         stderr += '\n[\n  null, "unrelated"\n]'
         cause = warning
-    elif case in ("prefixed-record", "fragment", "detached"):
+    elif case in ("prefixed-record", "fragment", "detached", "labeled-field", "clipped-field"):
         output = ""
         stderr += "\n" + {
             "prefixed-record": 'Error: response [503 unavailable]: [\n  true, "unrelated"\n]',
             "fragment": 'Error: response {"message": "unrelated"',
             "detached": 'Error: "message": "unrelated",',
+            "labeled-field": 'Error: response "message": "unrelated",',
+            "clipped-field": 'Error: response …"message":"unrelated"}',
         }[case]
         cause = warning
     elif case in (
         "fatal", "braces", "quoted-path", "section",
         "status-code", "nested-section", "path-errno", "numeric-explanation",
+        "direct-path", "direct-path-errno",
     ):
         output = ""
         cause = {
             "fatal": "fatal: invalid model",
             "braces": "Error: failed to parse config {line 4}",
             "quoted-path": 'Error: failed to read "config.toml": permission denied',
+            "direct-path": 'Error: "config.toml": permission denied',
+            "direct-path-errno": 'Error: "config.toml": [Errno 13] Permission denied',
             "section": "Error: missing [profiles.lab] in config.toml",
             "status-code": "Error: request failed [503 Service Unavailable]",
             "nested-section": "Error: missing [[skills.config]] in config.toml",
