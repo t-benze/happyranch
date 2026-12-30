@@ -4443,8 +4443,11 @@ chain's wake. An earlier leg cannot substitute for it. The original
 clear winner and a tagged plain delegation keep their own paths.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.
-Follow a passive carrier through its real inner legs and a manager through
-its applied decision. Keep each native status, verdict, excerpt and
+Follow a passive carrier through its real inner legs. Read its advances
+through `idx_audit_log_task_id` to the final miss, even with no advances.
+Keep the independent result-stage conflict checks across all tasks.
+For a manager, verify the applied decision or the current turn's
+failure without a report. Keep each native status, verdict, excerpt and
 failure context in the original handoff. A live job park, pending decision
 or report awaiting settlement cannot complete a member. The original take
 may wait for the identified producers to retire before admission.
@@ -4452,7 +4455,8 @@ may wait for the identified producers to retire before admission.
 Discovery can request fresh consideration only for a successful worker
 join after a matching pure capacity refusal following the final report.
 Require exact debit readback, positive release and no competing custody.
-Native failure, manager and carrier outcomes remain original-only.
+Native failure, cancellation, failed admission, late attribute feedback,
+manager and carrier outcomes remain original-only.
 After a refusal, a consumed child receipt on startup must also pass
 the paid join checks before it can wake a retained fanout. Before the
 first charge, the original receipt keeps its native handoff.

@@ -4459,6 +4459,10 @@ The orchestrator creates all children atomically and parks the parent in
 Once all children have terminal outcomes, the parent wakes once for the join.
 The orchestrator records `width`, `children_ids` and `context_markdown` in
 the `fanout_join` audit row for the owner’s prompt and clears `active_fanout`.
+The ordered prompt includes a failed child manager even when its current
+session ended without a report. A passive pipeline contributes its own
+failure context for an inner cancellation, a refused next leg or a
+rolled-back insertion. Its inner legs stay out of the sibling list.
 
 ## Inline Delegation Chains
 

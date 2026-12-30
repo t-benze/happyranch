@@ -71,8 +71,12 @@ failure, or a clean return. Only release permits paid discovery in this
 lifetime. An unclosed preparation stays unknown even when Pause defeats
 the original conditional failure.
 
-`originalOnly` covers terminal outcomes eligible for the original claim
-only. Even a released debit cannot make them discoverable. For successful
+`SingleDelivery` includes manager failure, a cancelled leg, failed
+carrier admission, direct and passive feedback and other original-only
+outcomes. `PublicationReceipt` bounds each to one price and at most one
+debit, with no paid publication. A partial membership or carrier range
+can invalidate a previously complete proof before either writer.
+Even a released debit cannot make these outcomes discoverable. For successful
 worker joins, `BeginPublish` separates the proof in flight from `Publish`,
 which either inserts or matches a generic pending item. A single
 `Withdraw` can lose the attempt before that effect. The pending item,
@@ -104,8 +108,15 @@ models a competing writer, including one after
 an insert rolls back and before the conditional clear. Only a matching
 then leg advances. A verdict mismatch or rollback still needs the clear.
 Fanout waits for the other member in either landing order. A failure,
-manager or carrier outcome can authorize the original wake. Allocation
-outside its interval or an invalid effective selection prevents selection.
+manager or carrier outcome can authorize the original wake. A denied
+manager decision and failure without a report both wait for the sibling.
+`ClearTerminal` models the winning clear after cancellation, failed
+admission or late refusal. `JoinOwner` requires that clear before wake,
+no successor, and the appropriate feedback for a direct manager or a
+passive carrier. A missing end, ambiguous member, allocation outside its
+interval or an invalid effective selection prevents selection. The
+native cases establish report ordering, prompt contents and physical
+task-index bounds through the last miss.
 Once the original wake is authorized, `Retirement` advances the last
 producer from live through close and release to retired, or leaves it
 unsafe. A consumer can take before, between or after these transitions.

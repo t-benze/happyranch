@@ -1898,7 +1898,11 @@ Apply the same exception to the recovered child of a legacy parent and
 recheck legacy ownership before its wake. Both chain advance and conditional
 clear recheck the reviewer policy and receipt in their writer. A lost
 advance has no effect. A rolled-back insertion still needs a matching
-clear before a wake. Fanout keeps both members through the last sibling
+clear before a wake. Cancellation must name the current pending leg.
+For late attribute feedback, verify the exact trigger, winning clear
+and ordered membership again at each admission or refusal writer.
+Neither cancellation nor feedback supplies a paid retry.
+Fanout keeps both members through the last sibling
 until the manager claim records and clears the join. Release the roster
 before publication. Enter the final receipt check on the bound loop so
 the caller never waits for the loop under either lock. Recheck the committed

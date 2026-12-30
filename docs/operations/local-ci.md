@@ -975,6 +975,27 @@ same early take through the last producer's retirement, including both
 sibling orders and the last available executor slot. Check the legacy
 binding range through terminal misses and exhaustion on both views.
 
+Use the same keeper for manager escalation, refused supersede and
+first- or second-turn failure without POST in both closing orders.
+Compare the prompt against the actual history, including default 80
+and the earlier delegation's 63. Cancel a pending first or advanced
+leg directly and inside a carrier. Separate attachment validation
+failure from a denied insert and rollback. Archive a future attribute
+before the first or later advance in both shapes. Check the older
+identical delegate at step four and reject an unresolved twin.
+Challenge the stored evidence at selection, preparation, claim and both
+refusal writers. Require the original claim before POST, applied result
+and idle reopen, or the precise refusal without paid rediscovery.
+On a charged escalation, verify that the manager POST precedes the
+debit and that startup records the matching refusal stage and receipt
+before the recovered child's handoff is denied.
+
+For zero and sparse carrier advances, compare the actual task-index
+seek, task boundary and terminal miss against the same-task stream.
+Check interrupted final probes, cursor closure and restored outer
+metering on both layouts and frozen runtimes. Preserve the separate
+cross-task result-stage conflict cases.
+
 In `ordinary_contention`, observe the actual paid put and pending match
 separately from release acknowledgement. Race the supported writers
 and tracked removal. Check both task and attachment custody on missing

@@ -116,6 +116,8 @@ Progress == <>(due = 3)
 \* establish membership, absence of mail, custody or authority to retry.
 Owns == account.current /\ account.purpose = account.shape /\ account.evidence = "complete"
 Available == Owns /\ ~account.held
+SingleDelivery == {"originalOnly","managerFailure","cancelledLeg","carrierAdmission",
+                   "directFeedback","carrierFeedback"}
 Repeatable == account.shape \in {"then","fanout"}
 Serviceable == Repeatable /\ Available /\ account.custody = "released" /\ ~account.sticky
                /\ account.count > 0
@@ -124,6 +126,8 @@ Change == /\ Available /\ account.phase \notin {"failed","done"}
              \/ \E p \in {"mail","control","then","fanout"} \ {account.shape} :
                     account' = [account EXCEPT !.purpose = p]
              \/ account' = [account EXCEPT !.evidence = "partial"]
+             \/ /\ account.shape \in {"directFeedback","carrierFeedback","carrierAdmission"}
+                /\ account' = [account EXCEPT !.evidence = "incompleteRange"]
 Fault == /\ account.phase = "take" /\ Available
          /\ \E preparedFault \in BOOLEAN :
               account' = [account EXCEPT !.phase = "debit", !.sticky = preparedFault,
@@ -187,7 +191,7 @@ Fail == /\ account.phase = "fail" /\ ~account.held /\ (Owns \/ ~FinalFence)
 RefusalNext(fenced) == Fault \/ Change \/ Admit \/ Claim \/ Debit \/ Duplicate \/ Retire
                        \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ BeginPublish \/ Withdraw \/ Publish \/ Ack
                        \/ Retake(fenced) \/ Fail
-AccountInit == \E shape \in {"then","fanout","originalOnly"} : Initial(shape)
+AccountInit == \E shape \in {"then","fanout"} \cup SingleDelivery : Initial(shape)
 AccountFair == /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Claim) /\ WF_account(Fail)
                /\ WF_account(Resume) /\ WF_account(Retire) /\ WF_account(LoseDebit)
                /\ WF_account(BeginPublish) /\ WF_account(Publish) /\ WF_account(Ack)
@@ -222,6 +226,9 @@ PublicationReceipt ==
     /\ ((account.phase = "pending") = (account.effect \in {"put","match"}))
     /\ (account.effect # "none" => account.pending = account.generation+1)
     /\ (~Repeatable => account.attempt = 1 /\ account.pending = 0 /\ account.acknowledged = 0)
+    /\ (account.shape \in SingleDelivery =>
+          account.count =< 1 /\ account.priced =< 1 /\ account.effect = "none"
+          /\ account.phase \notin {"publishing","pending"})
 Unavailable == ~Owns \/ account.custody = "retained"
                \/ (~Repeatable /\ account.phase = "paid")
                \/ (account.custody = "unknown" /\ account.phase = "paid")

@@ -149,3 +149,32 @@ at the first counterexample.
 | OrdinaryReturn refusal | 0 | 22,320 | 15,924 | 31 | OnlyOwner, BoundedDebit, PaidDelivery, PublicationReceipt, Stops, ServiceProgress and SpentProgress hold |
 | OrdinaryReturn negative-debit | 12 | 453 | 412 | 5 | A displaced owner fails the task, violating OnlyOwner |
 | OrdinaryReturn negative-spent | 12 | 14,503 | 10,879 | 23 | A spent take returns to pricing, violating BoundedDebit |
+
+## Terminal writers and incomplete membership
+
+TLC 2.19 (5a47802) used the pinned jar, OpenJDK 21.0.13.1, one worker,
+fingerprint 0, seed 1, a 512 MiB heap and fresh metadirs. The six
+positive checks exhausted their queues. Eight negative checks found the
+expected invariant violations and one found a liveness counterexample.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 38,124 | 15,392 | 19 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold with cancellation, feedback and failed admission |
+| WorkflowContinuation negative-join | 12 | 18,815 | 7,664 | 5 | A displaced paid chain publishes, violating JoinOwner |
+| WorkflowContinuation current | 0 | 26,864,931 | 2,737,192 | 38 | Source invariants hold |
+| WorkflowContinuation negative-sum | 12 | 6 | 3 | 2 | NoCountRefusal fails |
+| WorkflowContinuation negative-return | 12 | 1,964 | 616 | 6 | SourceFinalOnly fails |
+| OrdinaryReturn refusal | 0 | 24,354 | 17,382 | 31 | Ownership, debit, publication and progress checks hold including the single-delivery cases |
+| OrdinaryReturn negative-debit | 12 | 1,274 | 1,186 | 5 | A displaced owner fails the task, violating OnlyOwner |
+| OrdinaryReturn negative-spent | 12 | 16,537 | 12,337 | 23 | A fourth price after three debits violates BoundedDebit |
+| OrdinaryReturn periodic | 0 | 176,913 | 36,810 | 27 | Periodic delivery progresses |
+| OrdinaryReturn boot | 0 | 90 | 63 | 13 | One boot progresses |
+| OrdinaryReturn negative-wake | 13 | 24 | 21 | 6¹ | Lost publication ends in stuttering |
+| OrdinaryReturn negative-fence | 12 | 3,901 | 1,367 | 7 | NoStaleClaim fails |
+| OrdinaryReturn lookup | 0 | 110 | 18 | 5 | Coverage, NoFalseClaim and LookupProgress hold |
+| OrdinaryReturn negative-promotion | 12 | 35 | 11 | 4 | Coverage fails |
+| OrdinaryReturn negative-lookup | 12 | 70 | 17 | 5 | NoFalseClaim fails |
+
+¹ Progress depth before stuttering. The models abstract the database
+history and query plan. The native cases check the writer order,
+authenticated membership and the cost of the terminal miss separately.

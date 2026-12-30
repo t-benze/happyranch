@@ -1198,6 +1198,38 @@ manager child's decision, passive carrier outcome and any cancelled or
 superseded members. The claim records one `fanout_join` and clears that
 membership in the same transaction. These outcomes alone grant no retry.
 
+For a failed child manager, match the bound session to its own start
+and same-agent end. A completed non-root escalation or refused supersede
+needs its exact report, applied decision and corresponding failure note.
+After the parent's first debit, startup can close the failed manager's
+escalation attempt. Discovery distinguishes the later `owner_lost`
+stage and `cancelled` receipt from the attributed POST by matching the
+attempt, binding, result and audit order. The parent remains ineligible
+for paid repair. The receipt grants no delivery or admission.
+An executor failure without POST needs the current failure and an interval
+free of a result, completion report, applied decision or recovery for that
+turn. A prior delegation can supply the confidence shown in the fanout
+prompt. It cannot release the parent. With no result the display uses 80.
+
+For a pending chain leg, match cancellation to the newest allocation and
+its control record. An inner cancellation fails the carrier and keeps
+the leaf's cancelled status in its reason. A successful trigger can
+instead lose its next leg to validation or an insert rollback. Both
+leave the same admission failure after a winning clear. Check the exact
+trigger and absence of a successor. A lost clear cannot wake the parent.
+
+A late refusal of an archived attribute appends feedback at the original
+step number. The direct manager keeps the authorizing decision and gains
+one later, empty-session result with the same reason and zero confidence.
+Feedback replaces the note naming the first delegate. Exhaust the metered
+parent range, excluding proved source carriers and children with verified
+earlier starts. Require a unique first member and the complete ordered
+advance history through the trigger. A delayed start cannot rule out a
+rival. Ambiguity or exhaustion blocks the handoff. For a passive carrier,
+the clear records step-zero feedback and terminal failure together,
+without a carrier result. Match the exact proposed field and archived
+definition in either case.
+
 For a previously charged successful join, Resume can acknowledge an actual
 put or a matching pending generic item. The unheld root writer compares
 purpose, manager revision, authority, payment, release and generation
@@ -1232,7 +1264,8 @@ For each fanout member and advanced leg, check admission and each ordered
 attachment link after the originating step or prior report and before
 `fanout_spawned` or `chain_auto_advance`. A launch boundary or session
 start must follow that announcement. The initial delegate has no such
-announcement, so its first launch bounds the allocation records.
+announcement, so its first launch bounds the allocation records. For
+a pending first leg cancelled before launch, use the cancellation instead.
 
 The child can complete through a consumed Codex recovery. Match its
 original worker and recovery starts, ends, agent, exact accepted result,

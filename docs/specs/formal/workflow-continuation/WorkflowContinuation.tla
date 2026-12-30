@@ -101,16 +101,20 @@ Spec == Init /\ handoff = "idle" /\ [][Next /\ UNCHANGED handoff]_<<vars,handoff
 \* One consumed receipt. The two paid cases start after a complete join,
 \* one pre-reservation debit and positive proof of retirement on boot.
 PaidKinds == {"paidThen","paidFanout"}
-OriginalKinds == {"then","final","mismatch","rollback","fanout","failed","manager","carrier"}
-Fanouts == {"fanout","manager","carrier"}
+FeedbackKinds == {"directFeedback","carrierFeedback"}
+StoppedChains == {"cancelled","innerCancelled","admissionFailed"} \cup FeedbackKinds
+Fanouts == {"fanout","manager","carrier","managerDenied","managerNoReport",
+            "innerCancelled","admissionFailed","carrierFeedback"}
+OriginalKinds == {"then","final","mismatch","rollback","failed"} \cup Fanouts \cup StoppedChains
 JoinInit == handoff \in {
     [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
      binding |-> a, original |-> FALSE, advanced |-> 0, claims |-> 0, stale |-> FALSE,
      sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired" ELSE "live",
      validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
-     ticks |-> {}, paid |-> k \in PaidKinds,
+     ticks |-> {}, paid |-> k \in PaidKinds, cleared |-> FALSE, feedback |-> "none",
      pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0] :
-    k \in OriginalKinds \cup PaidKinds, a \in {"valid","outsideAllocation","wrongSelection"},
+    k \in OriginalKinds \cup PaidKinds,
+    a \in {"valid","outsideAllocation","wrongSelection","ambiguousMember","missingEnd"},
     b \in BOOLEAN, s \in BOOLEAN}
 BootRetry == /\ handoff.busy /\ handoff.phase = "select"
              /\ handoff' = [handoff EXCEPT !.busy = FALSE]
@@ -126,7 +130,7 @@ Select == /\ ~handoff.busy /\ handoff.phase = "select" /\ handoff.current
           /\ handoff.drained /\ JoinReady
           /\ handoff' = [handoff EXCEPT !.phase = "effect", !.selected = @+1]
 \* A heartbeat after selection or commit changes timestamps only.
-Tick == /\ handoff.phase \in {"effect","clear","legPut","wake"}
+Tick == /\ handoff.phase \in {"effect","trigger","clear","legPut","wake"}
         /\ handoff.phase \notin handoff.ticks
         /\ handoff' = [handoff EXCEPT !.ticks = @ \cup {handoff.phase}]
 Displace == /\ handoff.current /\ handoff.phase # "done"
@@ -137,9 +141,19 @@ Effect(fence) ==
          !.stale = ~handoff.current,
          !.advanced = IF handoff.kind = "then" THEN @+1 ELSE @,
          !.phase = CASE handoff.kind = "then" -> "legPut"
-                     [] handoff.kind \in Fanouts -> "siblings"
+                     [] handoff.kind \in StoppedChains -> "trigger"
+                     [] handoff.kind \in (Fanouts \ StoppedChains) -> "siblings"
                      [] handoff.kind \in PaidKinds -> "wake"
                      [] OTHER -> "clear"]
+\* A cancelled member or failed admission has no successor. The winning
+\* clear also writes any late feedback, before the outer barrier can open.
+ClearTerminal(fence) ==
+    /\ handoff.phase = "trigger" /\ (handoff.current \/ ~fence)
+    /\ handoff' = [handoff EXCEPT !.cleared = TRUE, !.stale = ~handoff.current,
+         !.feedback = CASE handoff.kind = "directFeedback" -> "sameStepAndResult"
+                        [] handoff.kind = "carrierFeedback" -> "stepZero"
+                        [] OTHER -> "none",
+         !.phase = IF handoff.kind \in Fanouts THEN "siblings" ELSE "clear"]
 PutLeg(fence) == /\ handoff.phase = "legPut" /\ (handoff.current \/ ~fence)
                  /\ handoff' = [handoff EXCEPT !.phase = "nextLeg", !.stale = ~handoff.current]
 LandLeg == /\ handoff.phase = "nextLeg"
@@ -176,7 +190,7 @@ JoinClaim(fence) == /\ handoff.taken /\ (handoff.current \/ ~fence)
                     /\ handoff' = [handoff EXCEPT !.phase = "done", !.claims = @+1,
                                     !.taken = FALSE, !.stale = ~handoff.current]
 Serve(fence) == BootRetry \/ Validate \/ Wire \/ JoinDrain \/ Select \/ Effect(fence)
-                \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ ReadyToWake(fence)
+                \/ PutLeg(fence) \/ LandLeg \/ LandSibling \/ ClearTerminal(fence) \/ ReadyToWake(fence)
                 \/ Retirement \/ JoinPut(TRUE,fence) \/ JoinPut(FALSE,fence) \/ JoinTake
                 \/ (handoff.phase # "done" /\ JoinClaim(fence))
 JoinSpec ==
@@ -190,8 +204,12 @@ UncheckedJoin ==
 JoinOwner ==
     /\ ~handoff.stale /\ handoff.advanced \in 0..1 /\ handoff.claims \in 0..1
     /\ (handoff.advanced = 1 => handoff.kind = "then")
+    /\ (handoff.cleared => handoff.kind \in StoppedChains /\ handoff.advanced = 0)
+    /\ ((handoff.feedback = "sameStepAndResult") = (handoff.cleared /\ handoff.kind = "directFeedback"))
+    /\ ((handoff.feedback = "stepZero") = (handoff.cleared /\ handoff.kind = "carrierFeedback"))
     /\ (handoff.phase \in {"wake","published","done"} =>
         /\ (handoff.kind = "then" => handoff.advanced = 1)
+        /\ (handoff.kind \in StoppedChains => handoff.cleared)
         /\ (handoff.kind \in Fanouts => handoff.sibling))
     /\ (handoff.claims = 1 => handoff.producer = "retired")
     /\ (handoff.original => handoff.kind \in OriginalKinds /\ JoinReady)
