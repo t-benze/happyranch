@@ -73,6 +73,7 @@ export function useTranscriptPosition(state: TranscriptState) {
     let draftFrame: number | undefined;
     let expected = 0;
     let previousEnd = 0;
+    let previousWidth = 0;
     let anchor: Anchor | null = null;
 
     function cancelRelease() {
@@ -123,31 +124,18 @@ export function useTranscriptPosition(state: TranscriptState) {
       const draftClamp = draftFrame !== undefined && top < expected;
       const moved = !entry && top !== expected && !clamped && !draftClamp;
 
-      // Capture can clear the marker before the default scroll. Remember
-      // real equality now, before a possible arrival, but defer movement
-      // until the pane has had an opportunity to receive that input.
-      if (held || frame !== undefined) {
-        if (!extra && top === end && (clamped || end < previousEnd)) {
-          anchor = null;
-          previousEnd = end;
-          expected = top;
-        }
-        if (held) afterInput();
-        held = false;
-        return;
-      }
-
-      if (entry || (sent && !moved)) {
+      const deferred = held || frame !== undefined;
+      if (entry || (sent && !deferred && !moved)) {
         anchor = null;
       } else if (moved) {
-        // Growth can carry a follower partway beyond the previous end.
-        // Even a small move back from that end pauses following.
+        // A follower can move partway through new content. Compare with
+        // the last position observed, so even a short reversal pauses.
         // A downward wheel can stop at the rounded difference of the
         // fractional boxes, one pixel before the separately rounded end.
         // This borderless pane must have stable reach and no compensation.
         const reachedEdge = top > expected && end === previousEnd && !extra &&
           top === end - 1 && top === Math.round(extent - box.height);
-        if (top === end || reachedEdge || (anchor === null && top >= previousEnd)) anchor = null;
+        if (top === end || reachedEdge || (anchor === null && top > expected)) anchor = null;
         else anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
       } else if (anchor && anchor !== 'top' && anchor.row.parentElement !== list) {
         anchor = top === 0 ? 'top' : firstVisible(list.children, origin);
@@ -163,19 +151,32 @@ export function useTranscriptPosition(state: TranscriptState) {
         target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
       }
       // A taller pane or a shorter transcript can silently reach the end.
-      // Reflow can instead need temporary reach beyond it.
-      if (!moved && anchor && !extra && end < previousEnd && top === end && target === expected) {
+      // On width reflow even an unchanged target may need extra reach
+      // when only the text below the saved row wraps onto fewer lines.
+      if (!moved && anchor && !extra && box.width === previousWidth &&
+          end < previousEnd && top === end && target === expected) {
         anchor = null;
         target = end;
       }
 
-      const reach = target > end ? Math.ceil(target + height - extent) : 0;
       if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
+      previousWidth = box.width;
+      previousEnd = end;
+      // Capture can clear the marker before the default scroll. Remember
+      // each observation in order, but defer writes until input settles.
+      if (deferred) {
+        expected = top;
+        if (moved) sent = false;
+        if (held) afterInput();
+        held = false;
+        return;
+      }
+
+      const reach = target > end ? Math.ceil(target + height - extent) : 0;
       const size = reach ? `${reach}px` : '';
       if (tail.style.height !== size) tail.style.height = size;
       if (Math.round(pane.scrollTop) !== target) pane.scrollTop = target;
       expected = Math.round(pane.scrollTop);
-      previousEnd = end;
       entry = false;
       sent = false;
     };
