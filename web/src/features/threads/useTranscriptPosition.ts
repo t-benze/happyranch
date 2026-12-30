@@ -74,6 +74,7 @@ export function useTranscriptPosition(state: TranscriptState) {
     let expected = 0;
     let previousEnd = 0;
     let previousWidth = 0;
+    let previousExtent = 0;
     let anchor: Anchor | null = null;
 
     function cancelRelease() {
@@ -150,10 +151,11 @@ export function useTranscriptPosition(state: TranscriptState) {
         const offset = rect.height + anchor.offset <= 0 ? Math.min(0, 20 - rect.height) : anchor.offset;
         target = Math.max(0, Math.round(pane.scrollTop + rect.top - origin - offset));
       }
-      // A taller pane or a shorter transcript can silently reach the end.
-      // On width reflow even an unchanged target may need extra reach
-      // when only the text below the saved row wraps onto fewer lines.
-      if (!moved && anchor && !extra && box.width === previousWidth &&
+      // Widening can shorten the text below the saved row without moving
+      // its target. If the content kept its height, a taller pane can
+      // still reach the end even when its width changed at the same time.
+      const reflow = box.width !== previousWidth && extent < previousExtent;
+      if (!moved && anchor && !extra && !reflow &&
           end < previousEnd && top === end && target === expected) {
         anchor = null;
         target = end;
@@ -161,6 +163,7 @@ export function useTranscriptPosition(state: TranscriptState) {
 
       if (!current() || signals.viewerCurrent || pane.hasAttribute('data-viewer-range')) return;
       previousWidth = box.width;
+      previousExtent = extent;
       previousEnd = end;
       // Capture can clear the marker before the default scroll. Remember
       // each observation in order, but defer writes until input settles.
