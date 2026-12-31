@@ -298,6 +298,22 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     endCase();
     return;
   }
+  async function setOffline(tab, offline) {
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    }, tab.sessionId);
+    await ready(tab, `navigator.onLine===${!offline}`, offline ? 'browser offline' : 'browser reconnected');
+  }
+  async function checkPaused(tab, locale, mark, when) {
+    // Let the observer render without waiting for a request that cannot start yet.
+    await evaluate(tab, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+    check(when + ' offline before page one', [await evaluate(tab, 'navigator.onLine'), cursors(mark)], [false, []]);
+    check(when + ' no obsolete rows, links, Edit or Delete', [await order(tab), await evaluate(tab,
+      `document.querySelectorAll('main ul[aria-label] li, main a[href$="/edit"], main li button').length`)], [[], 0]);
+    check(when + ' loading without New or unlisted recovery', await evaluate(tab,
+      `[${text('wfa.listLoading', locale)}, !!(${button('wfa.new', locale)}), !!document.getElementById('wf-unlisted-retires')]`), [true, false, false]);
+  }
+
   if (selected === 'List-refresh') {
     beginCase(selected, 'new chains replace delayed tails, refusal and retry');
     const from = ledger.length;
@@ -355,6 +371,15 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await loaded(p);
       cursorOrder(retryFrom);
     }
+    const mark = ledger.length;
+    pages = [page([changed], b.identity), page([added])];
+    await setOffline(p, true);
+    await refreshList(p);
+    await checkPaused(p, 'en', mark, 'manual Refresh');
+    await setOffline(p, false);
+    await loaded(p);
+    check('one fresh chain on reconnect', [cursors(mark), await order(p)], [[null, b.identity], [changed.definition_id, added.definition_id]]);
+    check('no automatic history on reconnect', ledger.slice(mark).filter(r => /\/(runs|tasks|jobs|settings|operations)(\/|$)/.test(r.path)), []);
     check('zero writes', writes(from), []);
     await closePage(p);
     endCase();
@@ -606,8 +631,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
   const editorLocks = p => evaluate(p, `navigator.locks.query().then(({held})=>held
     .filter(l=>l.name.startsWith('workflow-editor:')).map(l=>[l.name,l.mode]).sort())`);
 
-  async function closeNotice(reason, preview, locale, width) {
-    beginCase(`${selected}-${reason}-${preview ? 'preview' : 'complete'}-${locale}-${width}`, 'Close replaces even an unfinished first list');
+  async function closeNotice(reason, preview, locale, width, paused = false) {
+    beginCase(`${selected}-${paused ? 'paused-' : ''}${reason}-${preview ? 'preview' : 'complete'}-${locale}-${width}`, 'Close replaces even an unfinished first list');
     reset();
     const start = ledger.length;
     pages[1].hold = preview;
@@ -632,16 +657,27 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await ready(tab, text('wfa.retire.unavailable', locale), '404 on A2');
     }
     const mark = ledger.length;
+    if (paused) await setOffline(tab, true);
     await closeDialog(tab, 'wfa.retire.close', locale);
-    await pending(() => held.length === 1, 'new tail held before releasing old response', 1000);
+    if (paused) {
+      await checkPaused(tab, locale, mark, 'Close');
+      if (obsolete) {
+        obsolete();
+        await checkPaused(tab, locale, mark, 'after obsolete tail');
+      }
+      check('no false retirement before reconnect', (await journal(tab))?.confirmedRetirements ?? [], []);
+      check('dismissal releases locks offline', await editorLocks(tab), []);
+      await setOffline(tab, false);
+    }
+    await pending(() => held.length === 1, 'new tail held after replacement starts', 1000);
     if (held.length) await shown(tab, heads[0]);
-    check('Close immediately requests page one and its continuation', cursors(mark), [null, b.identity]);
+    check((paused ? 'Reconnect' : 'Close') + ' immediately requests page one and its continuation', cursors(mark), [null, b.identity]);
     check('only current preview, no early New', [await order(tab), await noGrant(tab, locale)], [heads.map(w => w.definition_id), true]);
     const restarted = held.length === 1;
     check('current tail held separately', restarted, true);
     release();
     if (restarted) await loaded(tab, locale);
-    obsolete?.();
+    if (!paused) obsolete?.();
     await loaded(tab, locale);
     await sleep(200);
     cursorOrder(mark);
@@ -663,8 +699,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
 
   // Hold A's original PUT across page-two failure. The journal can be
   // inspected before the sender knows whether the request succeeded.
-  async function retirementOrder(ordering, locale, width) {
-    beginCase(`${selected}-${ordering}-${locale}-${width}`, 'verified refusal and original receipt ordering');
+  async function retirementOrder(ordering, locale, width, paused = false) {
+    beginCase(`${selected}-${paused ? 'paused-' : ''}${ordering}-${locale}-${width}`, 'verified refusal and original receipt ordering');
     reset();
     const start = ledger.length;
     const recovery = selected === 'List-recovery';
@@ -745,7 +781,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       const scenario = ordering.replace(/^first-(control-)?/, '');
       const unavailable = scenario === 'unavailable';
       const lost = ['changed', 'revoked', 'denied', 'visit', 'org'].includes(scenario);
-      const opening = lost || ['gap', 'return', 'pin', 'action', 'alias', 'revision'].includes(scenario);
+      const opening = (lost && !paused) || ['gap', 'return', 'pin', 'action', 'alias', 'revision'].includes(scenario);
       const readError = unavailable || scenario === 'pin' || scenario === 'action';
       const close = button('wfa.retire.close', locale, '[role=dialog]');
       const cancel = button('wfa.cancel', locale, '[role=dialog]');
@@ -794,16 +830,35 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       } else pages[0] = page([current, coding], b.identity);
       pages[0].hold = true;
       const reply = replies.get(a.identity);
-      reply.send(receipt(reply.command, a));
-      await pending(() => held.length === 1, 'first receipt restarts page one');
-      await ready(tab, `${notices}.length === 1 && !${links}.length`, 'one A notice during refresh gap');
-      check('no borrowed grant', await noGrant(tab, locale), true);
       const sameDialog = `window.dialogB?.isConnected && window.dialogB.contains(${readError ? close : noSend ? confirmButton : sending})`;
       const verifyB = async when => {
         check('same B dialog ' + when, await evaluate(tab, sameDialog), true);
         check('B locks ' + when, await locks(), readError ? [] : expectedLocks);
         check('same B claim ' + when, (await journal(tab)).entries[b.identity].pending ?? null, newer ?? null);
       };
+      if (paused) {
+        // Queue real settlement without modifying the journal or sending offline.
+        await evaluate(tab, `void navigator.locks.request(${key},()=>new Promise(resolve=>{window.releaseJournal=resolve})); true`);
+        await ready(tab, '!!window.releaseJournal', 'journal lock occupied');
+      }
+      const mark = ledger.length;
+      reply.send(receipt(reply.command, a));
+      if (paused) {
+        await ready(tab, `navigator.locks.query().then(({pending})=>pending.some(l=>l.name===${key}))`, 'A receipt queued for settlement');
+        await setOffline(tab, true);
+        await evaluate(tab, 'window.releaseJournal(); true');
+        await ready(tab, `${notices}.length === 1`, 'one A notice before reconnect');
+        await checkPaused(tab, locale, mark, 'first receipt');
+        await verifyB('while paused');
+        check('B cannot confirm while paused', await evaluate(tab, `(${confirmButton})?.disabled`), true);
+        const settled = await journal(tab);
+        check('only A settled with B draft and alias intact', [settled.confirmedRetirements, settled.entries[a.identity] ?? null,
+          canonical(settled.entries[b.identity]), settled.aliases], [[a.definition_id], null, canonical({ draft }), aliases]);
+        await setOffline(tab, false);
+      }
+      await pending(() => held.length === 1, 'first receipt restarts page one');
+      await ready(tab, `${notices}.length === 1 && !${links}.length`, 'one A notice during refresh gap');
+      check('no borrowed grant', await noGrant(tab, locale), true);
       if (!beforeB) {
         if (opening) {
           check('opening retains both locks in gap', await locks(), expectedLocks);
@@ -842,8 +897,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
         }
         const focus = button('workflows.refresh', locale);
         await evaluate(tab, `(${focus}).focus()`);
-        check('lost target releases locks before late detail', await locks(), []);
-        await finishRead();
+        check('lost target releases locks', await locks(), []);
+        if (opening) await finishRead();
         await sleep(250);
         check('no inherited dialog or stolen focus', await evaluate(tab,
           `!document.querySelector('[role=dialog]') && document.activeElement===(${focus})`), true);
@@ -1098,7 +1153,11 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     await retirementOrder('row', 'en', 1440);
     for (const reason of ['gone', 'changed', 'retired']) {
       await closeNotice(reason, false, 'en', 1440);
-      for (const locale of locales) await closeNotice(reason, true, locale, locale === 'en' ? 1440 : 390);
+      for (const locale of locales) {
+        const width = locale === 'en' ? 1440 : 390;
+        await closeNotice(reason, true, locale, width);
+        for (const preview of [true, false]) await closeNotice(reason, preview, locale, width, true);
+      }
     }
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('panel', locale, width);
     for (const locale of locales) {
@@ -1179,6 +1238,9 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     await retirementOrder('before-B', 'en', 1440);
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('during-B', locale, width);
     await retirementOrder('first-before-B', 'en', 1440);
+    await retirementOrder('first-escape', 'en', 1440, true);
+    await retirementOrder('first-cancel', 'zh-CN', 390, true);
+    for (const scenario of ['changed', 'revoked', 'denied']) await retirementOrder('first-' + scenario, 'en', 1440, true);
     for (const scenario of ['control-return', 'control-unavailable', 'control-cancel', 'control-escape', 'pin', 'action',
       'alias', 'revision', 'changed', 'revoked', 'denied', 'visit', 'org']) {
       await retirementOrder('first-' + scenario, 'en', 1440);

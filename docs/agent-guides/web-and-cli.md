@@ -7848,8 +7848,11 @@ message stays below the rows while more pages are coming. Only successful
 exhaustion can show an empty list or establish that a pending Delete has no
 row. A failed read hides the rows and keeps original-key recovery available
 for pending Deletes. Refresh and Retry start at page one. A repeated cursor
-fails the read. Late pages from a replaced read or a different organization
-cannot append rows or bring back a confirmed removal.
+fails the read. Replacing a read immediately hides its rows and actions,
+even if the browser is offline and the new first page cannot start yet.
+The list stays in its loading state until the read resumes. Only pages
+from the current read can show rows or restore actions. Late pages from a
+replaced read or a different organization cannot bring back a confirmed removal.
 The list tracks a pending Delete as soon as this tab stores the claim,
 even if the sending row disappears before the reply. After Refresh, a
 returned row keeps Edit hidden and offers the original status check.
@@ -8321,7 +8324,8 @@ no API change.
   rows, cancels outstanding list reads and invalidates the organization's
   authoring queries. A late page can't bring the row back. When Check
   status and the original PUT both verify the same operation, only the
-  first receipt restarts the list. During that refresh, another workflow's
+  first receipt restarts the list. During that refresh, including any
+  offline wait before the first request, another workflow's
   Delete keeps its pending detail check, confirmation or sending dialog,
   identity and create-alias locks, and any original claim. A failed check
   releases its locks and keeps the notice available for dismissal. Only

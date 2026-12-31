@@ -7771,6 +7771,12 @@ It delivers the other detail during the gap and after the row returns,
 checks failed reads through Close, and follows Cancel and Escape through
 focus restoration and the next Tab. Changed targets, lost actions, denial,
 departure and local draft or alias changes must allow no stale send.
+`List-refresh`, `List-delete` and `List-recovery` also take the test tab
+offline in Chrome before Refresh, before Close or while the first receipt
+waits for the journal lock. Check the paused list before reconnecting.
+Neither the previous success nor a held continuation may expose rows
+or actions. A second confirmation keeps its draft and both locks but
+stays disabled until the same eligible target returns.
 `List-conflict` checks the request log
 on tab return, including with a held continuation, and on reconnect.
 The existing D04 read-only checks remain separate.

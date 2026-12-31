@@ -43,8 +43,10 @@ export function WorkflowList(): JSX.Element {
   const flash = notice?.key === key ? notice.flash : state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
   // A withdrawn preset from an older server or cached read is never offered (no row, link or edit).
-  const loading = q.isPending || q.isFetching;
-  const visible = loading ? partial : q.isSuccess ? q.data : [];
+  // A paused replacement hasn't started page one, so both the preview and
+  // any cached success still belong to the previous read.
+  const loading = q.isPending || q.fetchStatus !== 'idle';
+  const visible = q.isFetching ? partial : !loading && q.isSuccess ? q.data : [];
   const rows = withoutRetired(slug, visible).filter(w => !isWithdrawnPreset(w) && !pending.retiredDefinitions.has(w.definition_id));
   // Unresolved Deletes whose workflow isn't listed (a committed Delete hides it): recovery by the
   // persisted claim alone. While the list is loading, nothing is known yet; when it fails, all of them.
