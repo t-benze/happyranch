@@ -7,9 +7,10 @@ import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import { useSequentialSettingsFence } from '@/hooks/workflows';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
+import { ApiError } from '@/lib/api';
 import type { RetireClaim } from '@/lib/workflowDrafts';
 import { OriginalOperation } from '@/shared/workflows/SequentialSetup';
-import { errorCode, isSetupUnavailable, ListRetireNotice, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
+import { errorCode, isSetupUnavailable, ListRetireNotice, useCreateAdmission, usePendingSaves, useRetire, wasRetired, withoutRetired, type PendingCreate, type PendingSaves, type RetireFlow, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -77,20 +78,60 @@ export function WorkflowList(): JSX.Element {
       <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
       <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
     </div>}
-    {rows.length > 0 && <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)}
-        shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />)}</ul>}
+    <WorkflowRows key={`rows-${key}`} slug={slug} rows={rows} pending={pending} loading={loading} error={q.error} />
     {loading && <p role="status" aria-busy="true" className="text-text-muted p-6 text-center">{t('wfa.listLoading')}</p>}
   </div></ListRetireNotice.Provider>;
 }
 
-function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slug: string; pending: boolean; retiring: boolean; shownClaim?: RetireClaim }): JSX.Element {
+/** A refresh can temporarily remove every row. Keep only the active dialog's owner,
+ * never a stale row or a grant. A different target or a revoked action starts fresh. */
+function WorkflowRows({ slug, rows, pending, loading, error }: {
+  slug: string; rows: readonly AuthorSummary[]; pending: PendingSaves; loading: boolean; error: unknown;
+}): JSX.Element | null {
   const { t } = useTranslation();
+  const [active, setActive] = useState<AuthorSummary | null>(null);
+  const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+  const retained = active && !denied && !wasRetired(slug, active.definition_id)
+    && !rows.some(w => w.identity === active.identity || w.definition_id === active.definition_id) ? active : null;
+  if (!rows.length && !retained) return null;
+  const items = retained ? [...rows, retained] : rows;
+  return <ul hidden={!rows.length} aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">
+    {items.map(w => <RowRetire key={JSON.stringify([w.identity, w.definition_id, w.version, w.definition_digest, w.origin, w.actions.includes('retire')])}
+      w={w} slug={slug} listed={w !== retained} loading={loading} pending={pending} setActive={setActive} />)}
+  </ul>;
+}
+
+function RowRetire({ w, slug, listed, loading, pending, setActive }: {
+  w: AuthorSummary; slug: string; listed: boolean; loading: boolean; pending: PendingSaves;
+  setActive: React.Dispatch<React.SetStateAction<AuthorSummary | null>>;
+}): JSX.Element {
   const name = useWorkflowName()(w);
+  const retire = useRetire(slug, w, name);
+  const { kind } = retire.phase;
+  // A terminal failure hands an unresolved send back to the journal. An open
+  // Check or refusal still belongs to the user until they dismiss it.
+  const keep = kind === 'uncertain' || kind === 'refused'
+    || ((listed || loading) && (kind === 'confirm' || kind === 'sending'));
+  useLayoutEffect(() => {
+    if (!keep) return;
+    setActive(w);
+    return () => setActive(current => current === w ? null : current);
+  }, [keep, w, setActive]);
+  return <>
+    {listed && <Row w={w} slug={slug} name={name} retire={retire} pending={pending.identities.has(w.identity)}
+      retiring={pending.retires.has(w.identity)} shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />}
+    {w.actions.includes('retire') && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} />}
+  </>;
+}
+
+function Row({ w, slug, name, retire, pending, retiring, shownClaim }: {
+  w: AuthorSummary; slug: string; name: string; retire: RetireFlow; pending: boolean; retiring: boolean; shownClaim?: RetireClaim;
+}): JSX.Element {
+  const { t } = useTranslation();
   const presetNode = usePresetNodeName();
   const names = w.origin === 'release' ? w.node_names.map(presetNode) : w.node_names;
   const shown = names.slice(0, 4);
   const retirable = w.actions.includes('retire');
-  const retire = useRetire(slug, w, name);
   const unconfirmed = retirable && (retiring || retire.unresolved);
   // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
   const editable = w.actions.includes('edit') && !unconfirmed;
@@ -117,7 +158,6 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
       {editable && <Button asChild variant="ghost" size="icon" className="relative z-10"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>}
       {retirable && <span className="relative z-10 flex"><RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon claim={shownClaim} /></span>}
     </div>}
-    {retirable && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} />}
   </li>;
 }
 

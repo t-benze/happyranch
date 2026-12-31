@@ -8264,9 +8264,12 @@ no API change.
   detail views in the same tab reread the journal even if the user has
   already left the dialog. A verified refusal in that document also ends
   a Check status binding to that exact request, even after the dialog
-  closes. An open Check keeps the refusal and its actions visible until
-  dismissed, even when a failed list page removed the sending row and
-  journal release removes the pending action. A late lookup cannot reopen
+  closes. If a later page fails while Delete is still sending, the list
+  removes the row and its dialog and offers one Check from the journal.
+  Opening Check there or on a row after Retry sends no lookup. If another
+  page fails, the open Check survives the loss of its row. A refusal shown
+  by the sender or by Check keeps its actions until dismissal, even after
+  the journal releases the claim and the row disappears. A late lookup cannot reopen
   the check or turn it into a confirmation. If no other claim blocks the
   workflow, Edit returns without a reload and a fresh Delete action is
   required to open a new confirmation. `base_version_stale` offers
@@ -8312,8 +8315,12 @@ no API change.
   rows, cancels outstanding list reads and invalidates the organization's
   authoring queries. A late page can't bring the row back. When Check
   status and the original PUT both verify the same operation, only the
-  first receipt restarts the list. The second leaves a newer Delete
-  dialog and its claim alone. The originating list shows
+  first receipt restarts the list. During that refresh, a Delete already
+  open for another workflow keeps the same confirmation or sending dialog,
+  identity and create-alias locks, and any original claim. Only current
+  rows appear. A changed target or lost retire action cannot inherit the
+  confirmation. Leaving the view still releases its locks. A duplicate
+  receipt leaves the newer dialog and claim alone. The originating list shows
   “Deleted ‘name’ from this organization…” once per operation
   (“Removed …” for Coding), even if a page error already removed the row.
   A late reply after leaving that list neither redirects the user nor shows

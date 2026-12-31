@@ -603,8 +603,12 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     beginCase(`${selected}-${ordering}-${locale}-${width}`, 'verified refusal and original receipt ordering');
     reset();
     const start = ledger.length;
-    const duplicate = selected === 'List-recovery';
-    const refused = duplicate ? b : a;
+    const recovery = selected === 'List-recovery';
+    const first = ordering.startsWith('first-');
+    const duplicate = recovery && !first;
+    const retryCheck = ordering.startsWith('retry-');
+    const cancel = ordering === 'first-confirm-B';
+    const refused = recovery ? b : a;
     const draft = { revision: hex32('local'), base: refused.version, highWater: '0000000000000002', document: documentFor('Keep this draft') };
     const aliases = { [hex32('create')]: refused.identity };
     const record = { format: 1, org, principal: 'founder', aliases, entries: { [refused.identity]: { draft } } };
@@ -615,10 +619,16 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     check('preview', await order(tab), [a, b, coding].map(w => w.definition_id));
     const replies = new Map();
     onWrite = (command, send, drop, stale) => replies.set(command.identity, { command, send, stale });
+    const confirmButton = button('wfa.retire.confirm', locale, '[role=dialog]');
+    const sending = button('wfa.retire.sending', locale, '[role=dialog]');
+    const locks = () => evaluate(tab, `navigator.locks.query().then(({held})=>held
+      .filter(l=>l.name.startsWith('workflow-editor:')).map(l=>[l.name,l.mode]).sort())`);
+    const expectedLocks = [refused.identity, hex32('create')].sort().map(id => [`workflow-editor:1:founder:${org}:${id}`, 'exclusive']);
     const sendDelete = async row => {
-      await remove(tab, row, button('wfa.retire.confirm', locale, '[role=dialog]'));
+      await remove(tab, row, confirmButton);
       await pending(() => replies.has(row.identity), 'original PUT outstanding');
       const claim = (await journal(tab)).entries[row.identity].pending;
+      await ready(tab, `!(${edit(row)}) && ${text('wfa.retire.pendingTag', locale)}`, 'pending blocks Edit');
       check('fresh target read', ledger.slice(start).filter(r => r.path.endsWith('/' + row.definition_id)).length, 1);
       check('verified target and command', [claim.definition, claim.command.base_version, claim.command.definition_digest, claim.digest],
         [row.definition_id, row.version, row.definition_digest, sha(canonical(replies.get(row.identity).command))]);
@@ -627,22 +637,94 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     const original = await sendDelete(a);
     const fallback = 'section[aria-labelledby=wf-unlisted-retires] button';
     const status = button('wfa.retire.check', locale, '[role=dialog]');
-    if (ordering !== 'row') {
+    const notice = tr(locale, 'wfa.retire.flash', { name: a.name });
+    const notices = `[...document.querySelectorAll('main [role=status]')].filter(el=>el.checkVisibility() && el.innerText.trim()===${quote(notice)})`;
+    const failTail = async () => {
       release();
       await ready(tab, text('wfa.listError', locale), 'tail failed');
+      check('failure clears rows and grant', [await order(tab), await noGrant(tab, locale)], [[], true]);
+    };
+    const sender = ordering === 'row' || ordering === 'sender-stale-first';
+    if (!sender) {
+      await failTail();
       await ready(tab, visible(`document.querySelector('${fallback}')`), 'journal Check status');
       check('evicted with one journal action', await evaluate(tab,
         `[${links}.length, !!document.querySelector('[role=dialog]'), document.querySelectorAll('${fallback}').length]`), [0, false, 1]);
-      await clickSrc(tab, `document.querySelector('${fallback}')`);
+      check('eviction releases sender locks', await locks(), []);
+    }
+    if (retryCheck || first) {
+      if (first) pages = [page([b, coding], b.identity), page([e])];
+      await clickSrc(tab, button('wfa.retry', locale));
+      if (first) await loaded(tab, locale);
+      else {
+        await pending(() => held.length === 1, 'second tail held');
+        await shown(tab, a);
+        check('only pending row action and no Edit', await evaluate(tab,
+          `[!!(${erase(a)}), !!(${edit(a)}), !!document.querySelector('${fallback}'), ${text('wfa.retire.pendingTag', locale)}]`), [true, false, false, true]);
+      }
+      check('retry keeps exact A claim', (await journal(tab)).entries[a.identity].pending, original);
+    }
+    if (retryCheck || ordering === 'panel' || duplicate) {
+      await clickSrc(tab, retryCheck ? erase(a) : `document.querySelector('${fallback}')`);
       await ready(tab, visible(status), 'open Check for A');
+      check('Check takes no locks or lookup', [await locks(), ledger.slice(start).filter(r => r.path.endsWith('/operations')).length], [[], 0]);
+      if (ordering === 'retry-tail-first') {
+        await failTail();
+        check('Check still open after row loss', await evaluate(tab, visible(status)), true);
+      }
+    }
+    if (first) {
+      check('retry finished before first receipt', [cursors(start), await order(tab), await evaluate(tab, `${notices}.length`)],
+        [[null, b.identity, null, b.identity], [b, coding, e].map(w => w.definition_id), 0]);
+      const beforeB = ordering === 'first-before-B';
+      let newer;
+      if (!beforeB) {
+        if (cancel) {
+          await clickSrc(tab, erase(b));
+          await ready(tab, visible(confirmButton), 'B confirmation');
+          check('unsaved draft warning', await evaluate(tab, text('wfa.retire.unsaved', locale)), true);
+        } else {
+          newer = await sendDelete(b);
+          await ready(tab, visible(sending), 'B sending');
+        }
+        await evaluate(tab, "window.dialogB=document.querySelector('[role=dialog]'); true");
+        check('B identity and alias locked', await locks(), expectedLocks);
+      }
+      pages[0].hold = true;
+      const reply = replies.get(a.identity);
+      reply.send(receipt(reply.command, a));
+      await pending(() => held.length === 1, 'first receipt restarts page one');
+      await ready(tab, `${notices}.length === 1 && !${links}.length`, 'one A notice during refresh gap');
+      check('no borrowed grant', await noGrant(tab, locale), true);
+      const sameDialog = `window.dialogB?.isConnected && window.dialogB.contains(${cancel ? confirmButton : sending})`;
+      const verifyB = async when => {
+        check('same B dialog ' + when, await evaluate(tab, sameDialog), true);
+        check('B locks ' + when, await locks(), expectedLocks);
+        check('same B claim ' + when, (await journal(tab)).entries[b.identity].pending ?? null, newer ?? null);
+      };
+      if (!beforeB) await verifyB('during refresh');
+      pages[0].hold = false;
+      release();
+      await loaded(tab, locale);
+      check('A alone removed after refresh', [await order(tab), (await journal(tab)).entries[a.identity] ?? null, await evaluate(tab, `${notices}.length`)],
+        [[b, coding, e].map(w => w.definition_id), null, 1]);
+      if (beforeB) await sendDelete(b);
+      else {
+        await verifyB('after refresh');
+        if (!cancel) check('still no Edit for B', await evaluate(tab, `!(${edit(b)})`), true);
+      }
+      if (cancel) {
+        const action = button('wfa.cancel', locale, '[role=dialog]');
+        const present = await evaluate(tab, visible(action));
+        if (present) await clickSrc(tab, action);
+        check('Cancel dismisses B', present && await waitTrue(tab, "!document.querySelector('[role=dialog]')", 'Cancel'), true);
+      }
     }
     if (duplicate) {
       const reply = replies.get(a.identity);
       operation = receipt(reply.command, a);
       pages = [page([b, coding], b.identity), page([e])];
       await checkStatus(tab, status);
-      const notice = tr(locale, 'wfa.retire.flash', { name: a.name });
-      const notices = `[...document.querySelectorAll('main [role=status]')].filter(el=>el.checkVisibility() && el.innerText.trim()===${quote(notice)})`;
       await ready(tab, `${notices}.length === 1`, 'one original confirmation');
       await loaded(tab, locale);
       check('one complete refresh', [cursors(start), await order(tab)],
@@ -650,7 +732,6 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       check('A released', (await journal(tab)).entries[a.identity]?.pending ?? null, null);
       const during = ordering === 'during-B';
       const newer = during && await sendDelete(b);
-      const sending = button('wfa.retire.sending', locale, '[role=dialog]');
       if (during) await ready(tab, visible(sending), 'B sending');
       await evaluate(tab, `window.noticeA=${notices}[0]; window.dialogB=document.querySelector('[role=dialog]'); true`);
       // Delay any unexpected list restart so even a temporary unmount is observable.
@@ -673,35 +754,48 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     }
 
     const claim = (await journal(tab)).entries[refused.identity].pending;
-    check('bound draft', claim.discards, draft.revision);
-    replies.get(refused.identity).stale();
-    await ready(tab, `!JSON.parse(localStorage.getItem(${key})).journal.entries[${quote(refused.identity)}]?.pending`, 'verified release');
+    if (!cancel) {
+      check('bound draft', claim.discards, draft.revision);
+      replies.get(refused.identity).stale();
+      await ready(tab, `!JSON.parse(localStorage.getItem(${key})).journal.entries[${quote(refused.identity)}]?.pending`, 'verified release');
+      if (ordering.endsWith('stale-first')) {
+        await ready(tab, text('wfa.retire.stale', locale), 'refusal shown before eviction');
+        await failTail();
+      }
+    }
     // A transient DOM match before the journal reread is not visible feedback.
     await sleep(500);
     const settled = await journal(tab);
     check('draft and alias preserved', [canonical(settled.entries[refused.identity]), settled.aliases], [canonical({ draft }), aliases]);
-    check('only verified retirements', settled.confirmedRetirements ?? [], duplicate ? [a.definition_id] : []);
+    check('only verified retirements', settled.confirmedRetirements ?? [], recovery ? [a.definition_id] : []);
     const message = tr(locale, 'wfa.retire.flash', { name: refused.name });
     check('no stale pending action or false success', await evaluate(tab,
       `!${text('wfa.retire.pendingTag', locale)} && !(${status}) && !document.querySelector('${fallback}') && !document.body.innerText.includes(${quote(message)})`), true);
-    const back = `document.querySelector('[role=dialog] a[href="${root}"]')`;
-    const usable = await evaluate(tab, `(() => {
-      const alert=document.querySelector('[role=dialog] [role=alert]'), el=${back};
-      if (!alert?.checkVisibility() || !alert.innerText.includes(${quote(tr(locale, 'wfa.retire.stale'))})
-        || !alert.innerText.includes('base_version_stale') || el?.innerText.trim()!==${quote(tr(locale, 'wfa.backToList'))}) return false;
-      const r=el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-    })()`);
-    check('persistent localized refusal and usable Back', usable, true);
-    if (usable) await clickSrc(tab, back);
-    check('Back dismissed refusal on the list', usable && await waitTrue(tab,
-      `location.pathname===${quote(root)} && !document.querySelector('[role=dialog]')`, 'Back'), true);
+    if (!cancel) {
+      check('locks until refusal dismissal', await locks(), sender || recovery ? expectedLocks : []);
+      const back = `document.querySelector('[role=dialog] a[href="${root}"]')`;
+      const usable = await evaluate(tab, `(() => {
+        const alert=document.querySelector('[role=dialog] [role=alert]'), el=${back};
+        if (!alert?.checkVisibility() || !alert.innerText.includes(${quote(tr(locale, 'wfa.retire.stale'))})
+          || !alert.innerText.includes('base_version_stale') || el?.innerText.trim()!==${quote(tr(locale, 'wfa.backToList'))}) return false;
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+      })()`);
+      check('persistent localized refusal and usable Back', usable, true);
+      if (usable) await clickSrc(tab, back);
+      check('Back dismissed refusal on the list', usable && await waitTrue(tab,
+        `location.pathname===${quote(root)} && !document.querySelector('[role=dialog]')`, 'Back'), true);
+    }
+    check('locks released on dismissal', await locks(), []);
+    check('exact detail reads', ledger.slice(start).filter(r => r.path.includes('/' + list + '/')).map(r => [r.method, r.path.split('/').at(-1)]),
+      (recovery ? [a, b] : [a]).map(w => ['GET', w.definition_id]));
     check('one PUT per identity', writes(start).map(r => [r.method, r.body.identity, r.body.operation_key]),
-      (duplicate ? [a, b] : [a]).map(w => ['PUT', w.identity, w === a ? original.key : claim.key]));
+      (recovery && !cancel ? [a, b] : [a]).map(w => ['PUT', w.identity, w === a ? original.key : claim.key]));
     check('only requested original GET', ledger.slice(start).filter(r => r.path.endsWith('/operations'))
       .map(r => [r.method, new URLSearchParams(r.search).get('operation_key')]), duplicate ? [['GET', original.key]] : []);
     check('no history or settings reads', ledger.slice(start).filter(r => /\/(runs|tasks|jobs|settings)(\/|$)/.test(r.path)).length, 0);
-    check('list reads remain settled', cursors(start), duplicate ? [null, b.identity, null, b.identity] : [null, b.identity]);
+    const pair = [null, b.identity];
+    check('list reads remain settled', cursors(start), first ? [...pair, ...pair, ...pair] : duplicate || retryCheck ? [...pair, ...pair] : pair);
     release();
     await closePage(tab);
     endCase();
@@ -821,6 +915,12 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     }
     await retirementOrder('row', 'en', 1440);
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('panel', locale, width);
+    for (const locale of locales) {
+      const width = locale === 'en' ? 1440 : 390;
+      await retirementOrder('retry-tail-first', locale, width);
+      await retirementOrder('retry-stale-first', locale, width === 390 ? 1440 : 390);
+      await retirementOrder('sender-stale-first', locale, width);
+    }
     return;
   }
   if (selected === 'List-recovery') {
@@ -892,6 +992,11 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     }
     await retirementOrder('before-B', 'en', 1440);
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('during-B', locale, width);
+    await retirementOrder('first-before-B', 'en', 1440);
+    for (const locale of locales) {
+      await retirementOrder('first-confirm-B', locale, locale === 'en' ? 1440 : 390);
+      await retirementOrder('first-sending-B', locale, locale === 'en' ? 390 : 1440);
+    }
     return;
   }
   if (selected === 'List-original') {

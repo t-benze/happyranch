@@ -7757,11 +7757,14 @@ independently held continuation, `List-refresh` for failures and restarts,
 `List-layout` for bilingual states and `List-actions` for row controls.
 Controlled write cases are `List-create`, `List-save`, `List-delete`,
 `List-recovery`, `List-conflict`, `List-original` and `List-floor`.
-`List-delete` checks a stale refusal before and after a failed page
-removes the row, including Back to Workflows from an open Check status.
+`List-delete` checks a stale refusal on the sender and on Check status
+opened from the journal or a row after Retry. It exercises both orders
+of a second page failure and the refusal, then clicks Back to Workflows.
 `List-recovery` covers same-tab Refresh, replacement during a Delete,
-reopening after a lost reply and a duplicate receipt before or during
-a second Delete. `List-conflict` checks the request log
+reopening after a lost reply and duplicate receipts. It also holds the
+first receipt's refresh during another Delete, checks the same dialog
+and both Web Locks, then exercises Cancel or a stale refusal and Back.
+`List-conflict` checks the request log
 on tab return, including with a held continuation, and on reconnect.
 The existing D04 read-only checks remain separate.
 
