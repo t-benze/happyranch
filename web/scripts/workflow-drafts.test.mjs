@@ -88,9 +88,13 @@ for (const create of [true, false]) for (const newer of [true, false]) for (cons
     assert.ok(before);
 
     // The late channel proves the original save, without settling the newer one.
+    const store = localStorage.setItem;
+    let lateWrites = 0;
+    localStorage.setItem = (k, v) => { lateWrites++; store(k, v); };
     (getFirst ? put : get).resolve(r);
     assert.deepEqual(await (getFirst ? saving : checking), { receipt: r, dirty: true });
     assert.deepEqual(binding.claim, successor); // before any custody call could re-adopt it
+    assert.equal(lateWrites, 0);
     assert.equal(localStorage.getItem(journalKey(org)), before);
     const current = (await tab.read()).entries[identity];
     assert.deepEqual(current.pending, successor);
@@ -299,3 +303,146 @@ test('After 32 later settlements evict its proof, a frozen original lookup retur
   await observer.setup(b, async () => receiptOf(b), true, pendingB);
   assert.equal((await observer.read()).entries[codingCommand.definition.identity], undefined);
 });
+
+// Keep the PUT open across an editor change. Inspect the binding before
+// calling custody again, since it could silently re-adopt a lost claim.
+async function detachedSave(t) {
+  const j = fixture(), tab = new WorkflowDrafts(org);
+  const { key, draft } = await j.open(doc('R'), mark);
+  const sender = j.bind(key);
+  t.after(() => sender.detach());
+  const sent = Promise.withResolvers(), put = Promise.withResolvers();
+  const requests = [];
+  const saving = j.save(key, draft.revision, body => {
+    requests.push('PUT');
+    sent.resolve(body);
+    return put.promise;
+  });
+  const body = await sent.promise;
+  const original = JSON.parse(draftBytes()).journal.entries[key].pending;
+  assert.deepEqual(sender.claim, original);
+  assert.equal(original.key, body.operation_key);
+  assert.equal(original.revision, draft.revision);
+  assert.equal(original.digest, hash(body));
+  sender.detach();
+  const editor = tab.bind(key);
+  t.after(() => editor.detach());
+  editor.attach();
+  assert.equal(editor.claim, undefined);
+  assert.deepEqual(await tab.custody(key), { pending: true, pendingKey: original.key, bound: original.key });
+  assert.deepEqual(editor.claim, original);
+  const latest = await tab.edit(key, draft.revision, doc('later'), mark);
+  assert.notEqual(latest.revision, draft.revision);
+  assert.deepEqual(latest.document, doc('later'));
+  return { tab, key, latest, editor, original, saving, put, requests, r: receipt(body) };
+}
+
+const draftBytes = (slug = org) => localStorage.getItem(journalKey(slug));
+async function persistedDrafts(slug = org) {
+  const { journal, digest } = JSON.parse(draftBytes(slug));
+  assert.equal(digest, hash(canonicalOf(journal)));
+  assert.deepEqual(await new WorkflowDrafts(slug).read(), journal);
+  return journal;
+}
+
+const saveRefusal = { status: 422, code: 'invalid_request' };
+for (const getFirst of [true, false]) {
+  test('S4b refusal and lookup miss ' + JSON.stringify({ getFirst }), async t => {
+    const { tab, key, latest, editor, original, saving, put, requests } = await detachedSave(t);
+    const get = Promise.withResolvers(), started = Promise.withResolvers();
+    const checking = tab.recover(key, op => { requests.push(op); started.resolve(); return get.promise; });
+    await started.promise;
+    const before = draftBytes();
+    const writes = [], store = localStorage.setItem;
+    localStorage.setItem = (k, v) => { writes.push([k, editor.claim]); store(k, v); };
+    const miss = async () => {
+      get.reject({ status: 404 });
+      await assert.rejects(checking, { status: 404 });
+    };
+    if (getFirst) {
+      await miss();
+      assert.deepEqual(editor.claim, original);
+      assert.equal(draftBytes(), before);
+      assert.deepEqual(writes, []);
+    }
+    put.reject(saveRefusal);
+    await assert.rejects(saving, saveRefusal);
+    assert.equal(editor.claim, undefined);
+    const after = draftBytes();
+    if (!getFirst) await miss();
+    assert.equal(editor.claim, undefined);
+    assert.equal(draftBytes(), after);
+    const stored = await persistedDrafts();
+    assert.deepEqual(stored.entries, { [key]: { draft: latest } });
+    assert.deepEqual(stored.aliases, {});
+    assert.deepEqual(writes, [[journalKey(org), original]]);
+    assert.deepEqual(requests, ['PUT', original.key]);
+  });
+}
+
+for (const success of [true, false]) for (const mode of ['owner', 'source', 'org', 'quota', 'readback']) {
+  test('S4b detached Save ' + JSON.stringify({ success, mode }), async t => {
+    const { tab, key, latest, editor, original, saving, put, requests, r } = await detachedSave(t);
+    const slug = mode === 'org' ? 'other' : org;
+    let replacement;
+    if (mode === 'owner' || mode === 'source' || mode === 'org') {
+      // A create body has no org field. Even the entire claim can coincide
+      // across orgs. In the same org, vary one field under the same key/digest.
+      const journal = await tab.read();
+      journal.org = slug;
+      if (slug === org) {
+        editor.detach();
+        journal.entries[key].pending[mode] = 'e'.repeat(original[mode].length);
+        assert.notEqual(journal.entries[key].pending[mode], original[mode]);
+      }
+      localStorage.setItem(journalKey(slug), JSON.stringify({ journal, digest: hash(canonicalOf(journal)) }));
+      const peer = new WorkflowDrafts(slug);
+      replacement = peer.bind(key);
+      t.after(() => replacement.detach());
+      await peer.custody(key);
+      assert.deepEqual(replacement.claim, journal.entries[key].pending);
+    }
+    const before = draftBytes(slug);
+    const held = JSON.parse(before).journal.entries[key].pending;
+    const writes = [], store = localStorage.setItem;
+    localStorage.setItem = (k, v) => {
+      writes.push(k);
+      if (mode === 'quota' || mode === 'owner') throw new Error('quota');
+      store(k, v);
+    };
+    if (mode === 'readback') {
+      const read = localStorage.getItem;
+      let stale = true;
+      localStorage.getItem = k => {
+        if (writes.length && stale) { stale = false; return before; }
+        return read(k);
+      };
+    }
+    if (success) put.resolve(structuredClone(r));
+    else put.reject(saveRefusal);
+    if (replacement) {
+      if (success) assert.deepEqual(await saving, { receipt: r, dirty: true });
+      else await assert.rejects(saving, saveRefusal);
+      assert.deepEqual(replacement.claim, held);
+      if (mode === 'org') assert.equal(editor.claim, undefined);
+    } else {
+      await assert.rejects(saving, mode === 'quota' ? /quota/ : /workflow_storage_unverified/);
+      assert.deepEqual(editor.claim, original);
+    }
+    assert.deepEqual(writes, replacement && slug === org ? [] : [journalKey(org)]);
+    if (mode === 'readback') assert.notEqual(draftBytes(), before);
+    else assert.equal(draftBytes(slug), before);
+    const stored = await persistedDrafts(slug);
+    if (mode === 'readback' || mode === 'org') {
+      // A failed readback can leave the write in place. Never roll it back.
+      const actual = mode === 'org' ? await persistedDrafts() : stored;
+      assert.deepEqual(actual.aliases, success ? { [key]: identity } : {});
+      assert.deepEqual(actual.entries, { [success ? identity : key]: { draft: { ...latest, base: success ? 1 : 0 } } });
+    }
+    if (mode !== 'readback') {
+      assert.deepEqual(stored.entries[key], { draft: latest, pending: held });
+      await assert.rejects(new WorkflowDrafts(slug).save(key, latest.revision, assert.fail), /locked/);
+    }
+    assert.deepEqual(requests, ['PUT']);
+  });
+}
