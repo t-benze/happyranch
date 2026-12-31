@@ -53,8 +53,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     onWrite = operation = null;
     for (const row of [a, b, e]) f.setCurrent(settings(row), org, row.identity);
   }
-  async function pending(when, label) {
-    const deadline = Date.now() + 3000;
+  async function pending(when, label, timeout = 3000) {
+    const deadline = Date.now() + timeout;
     while (!when() && Date.now() < deadline) await sleep(20);
     check(label, !!when(), true);
   }
@@ -75,7 +75,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       else finish();
     } else if (path.startsWith(list + '/')) {
       const value = details.get(decodeURIComponent(path.slice(list.length + 1)));
-      if (value) json(res, 200, value);
+      if (typeof value === 'function') value(body => json(res, 200, body), () => fail(res, 503, 'synthetic_failure'));
+      else if (value) json(res, 200, value);
       else fail(res, 404, 'workflow_not_found');
     } else if (path === api + 'operations' && operation) json(res, 200, operation);
     else if (req.method === 'PUT' && onWrite) {
@@ -88,7 +89,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
           // headers makes Chrome replay the PUT at the transport layer.
           res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1024' });
           res.write('{', () => res.destroy());
-        }, () => fail(res, 409, 'base_version_stale'));
+        }, (code = 'base_version_stale') => fail(res, 409, code));
       });
     } else fail(res, 404, 'operation_not_found');
     return true;
@@ -530,8 +531,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     return;
   }
   const dialog = id => button(id, 'en', '[role=dialog]');
-  const closeDialog = async (p, id = 'wfa.retire.close') => {
-    await clickSrc(p, dialog(id));
+  const closeDialog = async (p, id = 'wfa.retire.close', locale = 'en') => {
+    await clickSrc(p, button(id, locale, '[role=dialog]'));
     await ready(p, "!document.querySelector('[role=dialog]')", 'closed');
   };
   const confirm = dialog('wfa.retire.confirm');
@@ -597,6 +598,69 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     })()`, 'status action hit-testable');
     await clickSrc(q, status);
   };
+  const press = async (p, key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+      type, key, code: key, windowsVirtualKeyCode, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}),
+    }, p.sessionId);
+  };
+  const editorLocks = p => evaluate(p, `navigator.locks.query().then(({held})=>held
+    .filter(l=>l.name.startsWith('workflow-editor:')).map(l=>[l.name,l.mode]).sort())`);
+
+  async function closeNotice(reason, preview, locale, width) {
+    beginCase(`${selected}-${reason}-${preview ? 'preview' : 'complete'}-${locale}-${width}`, 'Close replaces even an unfinished first list');
+    reset();
+    const start = ledger.length;
+    pages[1].hold = preview;
+    const tab = await open(root, locale, width);
+    await shown(tab, a);
+    if (preview) await pending(() => held.length === 1, 'cold continuation held');
+    else await loaded(tab, locale);
+    check('original A2 preview or complete chain', await order(tab), (preview ? [a, b, coding] : [a, b, coding, e]).map(w => w.definition_id));
+    const obsolete = held.shift();
+    const replacement = custom(org, 'a', 'Changed A', 3);
+    const heads = reason === 'changed' ? [replacement, b, coding] : [b, coding];
+    const retired = reason === 'retired';
+    pages = [page(heads, b.identity), { ...page([], d.identity), hold: true }, page([e])];
+    if (retired) {
+      onWrite = (command, send, drop, refuse) => refuse('retired');
+      await remove(tab, a, button('wfa.retire.confirm', locale, '[role=dialog]'));
+      await ready(tab, text('wfa.retire.retired', locale), 'typed 409 retired');
+      check('refused claim released', (await journal(tab)).entries[a.identity]?.pending ?? null, null);
+    } else {
+      details.delete(a.definition_id);
+      await clickSrc(tab, erase(a));
+      await ready(tab, text('wfa.retire.unavailable', locale), '404 on A2');
+    }
+    const mark = ledger.length;
+    await closeDialog(tab, 'wfa.retire.close', locale);
+    await pending(() => held.length === 1, 'new tail held before releasing old response', 1000);
+    if (held.length) await shown(tab, heads[0]);
+    check('Close immediately requests page one and its continuation', cursors(mark), [null, b.identity]);
+    check('only current preview, no early New', [await order(tab), await noGrant(tab, locale)], [heads.map(w => w.definition_id), true]);
+    const restarted = held.length === 1;
+    check('current tail held separately', restarted, true);
+    release();
+    if (restarted) await loaded(tab, locale);
+    obsolete?.();
+    await loaded(tab, locale);
+    await sleep(200);
+    cursorOrder(mark);
+    check('fresh IDs after late old tail', await order(tab), [...heads, e].map(w => w.definition_id));
+    check('no stale controls, current actions usable', await evaluate(tab, `[!!(${edit(a)}), !!(${erase(a)}),
+      !!(${edit(heads[0])}), (${erase(heads[0])})?.disabled, !!(${edit(coding)}), (${erase(coding)})?.disabled]`),
+      [false, false, true, false, false, false]);
+    const success = tr(locale, 'wfa.retire.flash', { name: a.name });
+    check('no success, pending or open dialog', await evaluate(tab,
+      `!document.body.innerText.includes(${quote(success)}) && !${text('wfa.retire.pendingTag', locale)} && !document.querySelector('[role=dialog]')`), true);
+    check('one uncached detail, no Check or history', ledger.slice(start).filter(r => r.method === 'GET' && r.path.includes('/sequential/') && !r.path.endsWith('/' + list))
+      .map(r => r.path.split('/').at(-1)), [a.definition_id]);
+    check('at most one A2 send', writes(start).map(r => [r.method, r.body.identity, r.body.base_version, r.body.definition_digest]),
+      retired ? [['PUT', a.identity, a.version, a.definition_digest]] : []);
+    check('no lock remains', await editorLocks(tab), []);
+    await closePage(tab);
+    endCase();
+  }
+
   // Hold A's original PUT across page-two failure. The journal can be
   // inspected before the sender knows whether the request succeeded.
   async function retirementOrder(ordering, locale, width) {
@@ -607,7 +671,9 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     const first = ordering.startsWith('first-');
     const duplicate = recovery && !first;
     const retryCheck = ordering.startsWith('retry-');
-    const cancel = ordering === 'first-confirm-B';
+    const noSend = first && !['first-before-B', 'first-sending-B'].includes(ordering);
+    const pair = [null, b.identity];
+    const expectedReads = first ? [...pair, ...pair, ...pair] : duplicate || retryCheck ? [...pair, ...pair] : [...pair];
     const refused = recovery ? b : a;
     const draft = { revision: hex32('local'), base: refused.version, highWater: '0000000000000002', document: documentFor('Keep this draft') };
     const aliases = { [hex32('create')]: refused.identity };
@@ -621,8 +687,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     onWrite = (command, send, drop, stale) => replies.set(command.identity, { command, send, stale });
     const confirmButton = button('wfa.retire.confirm', locale, '[role=dialog]');
     const sending = button('wfa.retire.sending', locale, '[role=dialog]');
-    const locks = () => evaluate(tab, `navigator.locks.query().then(({held})=>held
-      .filter(l=>l.name.startsWith('workflow-editor:')).map(l=>[l.name,l.mode]).sort())`);
+    const locks = () => editorLocks(tab);
     const expectedLocks = [refused.identity, hex32('create')].sort().map(id => [`workflow-editor:1:founder:${org}:${id}`, 'exclusive']);
     const sendDelete = async row => {
       await remove(tab, row, confirmButton);
@@ -676,48 +741,160 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     if (first) {
       check('retry finished before first receipt', [cursors(start), await order(tab), await evaluate(tab, `${notices}.length`)],
         [[null, b.identity, null, b.identity], [b, coding, e].map(w => w.definition_id), 0]);
-      const beforeB = ordering === 'first-before-B';
-      let newer;
-      if (!beforeB) {
-        if (cancel) {
-          await clickSrc(tab, erase(b));
-          await ready(tab, visible(confirmButton), 'B confirmation');
-          check('unsaved draft warning', await evaluate(tab, text('wfa.retire.unsaved', locale)), true);
-        } else {
+      const beforeB = ordering === 'first-before-B' || ordering.startsWith('first-control-');
+      const scenario = ordering.replace(/^first-(control-)?/, '');
+      const unavailable = scenario === 'unavailable';
+      const lost = ['changed', 'revoked', 'denied', 'visit', 'org'].includes(scenario);
+      const opening = lost || ['gap', 'return', 'pin', 'action', 'alias', 'revision'].includes(scenario);
+      const readError = unavailable || scenario === 'pin' || scenario === 'action';
+      const close = button('wfa.retire.close', locale, '[role=dialog]');
+      const cancel = button('wfa.cancel', locale, '[role=dialog]');
+      const rememberDialog = async () => {
+        check('B result opens a dialog', await waitTrue(tab, "!!document.querySelector('[role=dialog]')", 'B dialog', 500), true);
+        await evaluate(tab, "window.dialogB=document.querySelector('[role=dialog]'); true");
+      };
+      let newer, deliver;
+      const beginB = async () => {
+        if (!noSend) {
           newer = await sendDelete(b);
           await ready(tab, visible(sending), 'B sending');
+        } else {
+          if (opening) details.set(b.definition_id, send => { deliver = send; });
+          if (unavailable) details.set(b.definition_id, (send, fail) => fail());
+          if (scenario === 'confirm-B') await clickSrc(tab, erase(b));
+          else {
+            await evaluate(tab, `(${edit(b)}).focus()`);
+            await press(tab, 'Tab', 9);
+            await ready(tab, `document.activeElement===(${erase(b)})`, 'Tab reaches B Delete');
+            await press(tab, 'Enter', 13);
+          }
+          if (opening) {
+            await pending(() => !!deliver, 'B direct detail held');
+            check('B busy awaiting detail', await evaluate(tab, `(${erase(b)}).disabled`), true);
+          } else {
+            await ready(tab, unavailable ? text('wfa.retire.unavailable', locale) : visible(confirmButton), 'B result');
+            if (!unavailable) check('unsaved draft warning', await evaluate(tab, text('wfa.retire.unsaved', locale)), true);
+          }
         }
-        await evaluate(tab, "window.dialogB=document.querySelector('[role=dialog]'); true");
-        check('B identity and alias locked', await locks(), expectedLocks);
-      }
+        if (!opening) await rememberDialog();
+        check('B identity and alias lock state', await locks(), unavailable ? [] : expectedLocks);
+      };
+      const finishRead = async () => {
+        const result = scenario === 'pin' ? { ...b, definition_digest: sha('other') }
+          : scenario === 'action' ? { ...b, actions: ['view'] } : b;
+        deliver(detail(result));
+        await ready(tab, `performance.getEntriesByType('resource').some(r=>r.name.endsWith('/${b.definition_id}'))`, 'B detail delivered');
+      };
+      if (!beforeB) await beginB();
+      const current = scenario === 'changed' ? custom(org, 'b', 'Replacement', 2)
+        : scenario === 'revoked' ? { ...b, actions: ['view'] } : b;
+      if (scenario === 'denied') {
+        pages = [{ status: 403 }];
+        expectedReads.pop();
+      } else pages[0] = page([current, coding], b.identity);
       pages[0].hold = true;
       const reply = replies.get(a.identity);
       reply.send(receipt(reply.command, a));
       await pending(() => held.length === 1, 'first receipt restarts page one');
       await ready(tab, `${notices}.length === 1 && !${links}.length`, 'one A notice during refresh gap');
       check('no borrowed grant', await noGrant(tab, locale), true);
-      const sameDialog = `window.dialogB?.isConnected && window.dialogB.contains(${cancel ? confirmButton : sending})`;
+      const sameDialog = `window.dialogB?.isConnected && window.dialogB.contains(${readError ? close : noSend ? confirmButton : sending})`;
       const verifyB = async when => {
         check('same B dialog ' + when, await evaluate(tab, sameDialog), true);
-        check('B locks ' + when, await locks(), expectedLocks);
+        check('B locks ' + when, await locks(), readError ? [] : expectedLocks);
         check('same B claim ' + when, (await journal(tab)).entries[b.identity].pending ?? null, newer ?? null);
       };
-      if (!beforeB) await verifyB('during refresh');
+      if (!beforeB) {
+        if (opening) {
+          check('opening retains both locks in gap', await locks(), expectedLocks);
+          check('no early dialog', await evaluate(tab, "!document.querySelector('[role=dialog]')"), true);
+          if (scenario === 'gap') {
+            await finishRead();
+            await rememberDialog();
+            await verifyB('on detail in gap');
+          }
+        } else await verifyB('during refresh');
+        if (scenario === 'gap' || (!opening && noSend && !readError)) {
+          check('no stale confirmation action', await evaluate(tab, `(${confirmButton})?.disabled`), true);
+        }
+      }
       pages[0].hold = false;
       release();
-      await loaded(tab, locale);
-      check('A alone removed after refresh', [await order(tab), (await journal(tab)).entries[a.identity] ?? null, await evaluate(tab, `${notices}.length`)],
-        [[b, coding, e].map(w => w.definition_id), null, 1]);
-      if (beforeB) await sendDelete(b);
-      else {
-        await verifyB('after refresh');
-        if (!cancel) check('still no Edit for B', await evaluate(tab, `!(${edit(b)})`), true);
+      if (scenario === 'denied') {
+        await ready(tab, text('wfa.listError', locale), 'list denied');
+        check('no rows or grant', [await order(tab), await noGrant(tab, locale)], [[], true]);
+      } else {
+        await loaded(tab, locale);
+        check('A alone removed after refresh', [await order(tab), (await journal(tab)).entries[a.identity] ?? null, await evaluate(tab, `${notices}.length`)],
+          [[current, coding, e].map(w => w.definition_id), null, 1]);
       }
-      if (cancel) {
-        const action = button('wfa.cancel', locale, '[role=dialog]');
-        const present = await evaluate(tab, visible(action));
-        if (present) await clickSrc(tab, action);
-        check('Cancel dismisses B', present && await waitTrue(tab, "!document.querySelector('[role=dialog]')", 'Cancel'), true);
+      if (beforeB) await beginB();
+      if (lost) {
+        if (scenario === 'visit') {
+          await evaluate(tab, "history.pushState({key:'next'}, '', location.href); window.dispatchEvent(new PopStateEvent('popstate'))");
+          await ready(tab, `!(${erase(b)}).disabled`, 'new visit owns B');
+        } else if (scenario === 'org') {
+          const other = custom('workflow-other', '1', 'Other org');
+          pages = [page([other])];
+          await nav(tab, '/orgs/workflow-other/workflows');
+          await shown(tab, other);
+          expectedReads.push(null);
+        }
+        const focus = button('workflows.refresh', locale);
+        await evaluate(tab, `(${focus}).focus()`);
+        check('lost target releases locks before late detail', await locks(), []);
+        await finishRead();
+        await sleep(250);
+        check('no inherited dialog or stolen focus', await evaluate(tab,
+          `!document.querySelector('[role=dialog]') && document.activeElement===(${focus})`), true);
+      } else {
+        if (opening && scenario !== 'gap') {
+          check('B stays busy and locked on return', [await evaluate(tab, `(${erase(b)}).disabled`), await locks()], [true, expectedLocks]);
+          await finishRead();
+          await rememberDialog();
+        }
+        await verifyB('after refresh');
+        if (!noSend) check('still no Edit for B', await evaluate(tab, `!(${edit(b)})`), true);
+      }
+      if (readError) {
+        const usable = await evaluate(tab, `${text('wfa.retire.unavailable', locale)} && !!(${close}) && !(${confirmButton})`);
+        check('unavailable stays until Close', usable, true);
+        if (usable) await closeDialog(tab, 'wfa.retire.close', locale);
+        expectedReads.push(...pair);
+        await loaded(tab, locale);
+        check('dismissed and refreshed B', await order(tab), [b, coding, e].map(w => w.definition_id));
+      } else if (noSend && !lost) {
+        const present = await evaluate(tab, visible(cancel));
+        check('one enabled matching confirmation with draft warning', await evaluate(tab, `document.querySelectorAll('[role=dialog]').length===1
+          && (${confirmButton})?.disabled===false && ${text('wfa.retire.unsaved', locale)}
+          && document.querySelector('[role=dialog]').innerText.includes(${quote(tr(locale, 'wfa.retire.title', { name: b.name }))})`), true);
+        if (scenario === 'alias' || scenario === 'revision') {
+          const changed = await journal(tab);
+          if (scenario === 'alias') aliases[hex32('newAlias')] = b.identity;
+          else draft.revision = hex32('newRevision');
+          changed.aliases = aliases;
+          changed.entries[b.identity].draft = draft;
+          await evaluate(tab, `localStorage.setItem(${key},${quote(JSON.stringify({ journal: changed, digest: sha(canonical(changed)) }))})`);
+          if (present) {
+            await clickSrc(tab, confirmButton);
+            await ready(tab, text('wfa.retire.changed', locale), 'coverage change refuses before send');
+            await closeDialog(tab, 'wfa.retire.close', locale);
+          }
+          check('preserve changed journal', canonical(await journal(tab)), canonical(changed));
+        } else {
+          if (present) {
+            await ready(tab, `document.activeElement===(${cancel})`, 'focus inside confirmation on Cancel');
+            if (scenario === 'confirm-B') await clickSrc(tab, cancel);
+            else if (scenario === 'escape') await press(tab, 'Escape', 27);
+            else await press(tab, 'Enter', 13);
+          }
+          check('dismisses B', present && await waitTrue(tab, "!document.querySelector('[role=dialog]')", 'dismissal', 1500), true);
+          await sleep(200);
+          check('focus returns to current enabled B Delete', await evaluate(tab,
+            `document.activeElement===(${erase(b)}) && !document.activeElement.disabled && document.activeElement.checkVisibility()`), true);
+          await press(tab, 'Tab', 9);
+          check('next Tab reaches Coding', await evaluate(tab, `document.activeElement===(${link(coding)})`), true);
+        }
       }
     }
     if (duplicate) {
@@ -754,7 +931,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     }
 
     const claim = (await journal(tab)).entries[refused.identity].pending;
-    if (!cancel) {
+    if (!noSend) {
       check('bound draft', claim.discards, draft.revision);
       replies.get(refused.identity).stale();
       await ready(tab, `!JSON.parse(localStorage.getItem(${key})).journal.entries[${quote(refused.identity)}]?.pending`, 'verified release');
@@ -763,15 +940,16 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
         await failTail();
       }
     }
-    // A transient DOM match before the journal reread is not visible feedback.
-    await sleep(500);
+    // Let the journal reread settle after release. The new no-send cases
+    // already observe the final transition and never release a B claim.
+    if (!noSend || ordering === 'first-confirm-B') await sleep(500);
     const settled = await journal(tab);
     check('draft and alias preserved', [canonical(settled.entries[refused.identity]), settled.aliases], [canonical({ draft }), aliases]);
     check('only verified retirements', settled.confirmedRetirements ?? [], recovery ? [a.definition_id] : []);
     const message = tr(locale, 'wfa.retire.flash', { name: refused.name });
     check('no stale pending action or false success', await evaluate(tab,
       `!${text('wfa.retire.pendingTag', locale)} && !(${status}) && !document.querySelector('${fallback}') && !document.body.innerText.includes(${quote(message)})`), true);
-    if (!cancel) {
+    if (!noSend) {
       check('locks until refusal dismissal', await locks(), sender || recovery ? expectedLocks : []);
       const back = `document.querySelector('[role=dialog] a[href="${root}"]')`;
       const usable = await evaluate(tab, `(() => {
@@ -790,12 +968,11 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     check('exact detail reads', ledger.slice(start).filter(r => r.path.includes('/' + list + '/')).map(r => [r.method, r.path.split('/').at(-1)]),
       (recovery ? [a, b] : [a]).map(w => ['GET', w.definition_id]));
     check('one PUT per identity', writes(start).map(r => [r.method, r.body.identity, r.body.operation_key]),
-      (recovery && !cancel ? [a, b] : [a]).map(w => ['PUT', w.identity, w === a ? original.key : claim.key]));
+      (recovery && !noSend ? [a, b] : [a]).map(w => ['PUT', w.identity, w === a ? original.key : claim.key]));
     check('only requested original GET', ledger.slice(start).filter(r => r.path.endsWith('/operations'))
       .map(r => [r.method, new URLSearchParams(r.search).get('operation_key')]), duplicate ? [['GET', original.key]] : []);
     check('no history or settings reads', ledger.slice(start).filter(r => /\/(runs|tasks|jobs|settings)(\/|$)/.test(r.path)).length, 0);
-    const pair = [null, b.identity];
-    check('list reads remain settled', cursors(start), first ? [...pair, ...pair, ...pair] : duplicate || retryCheck ? [...pair, ...pair] : pair);
+    check('list reads remain settled', cursors(start), expectedReads);
     release();
     await closePage(tab);
     endCase();
@@ -812,6 +989,11 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     await ready(p, text('wfa.retire.unavailable'), 'stale version refused');
     check('no stale PUT', writes(from), []);
     await closeDialog(p);
+    await pending(() => held.length === 2, 'Close starts a separate list read', 1000);
+    await shown(p, a);
+    check('unavailable Close supersedes the preview', cursors(from), [null, b.identity, null, b.identity]);
+    const outstanding = held.length;
+    check('both tails outstanding before a fresh Delete', outstanding, 2);
     details.set(a.definition_id, detail(a));
     onWrite = (command, send) => {
       pages = [page([b, coding], b.identity), { ...page([e]), hold: true }];
@@ -819,7 +1001,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     };
     await remove(p, a);
     await ready(p, flash(a), 'confirmation notice');
-    await pending(() => held.length === 2, 'new read supersedes cold tail');
+    await pending(() => held.length === outstanding + 1, 'new read supersedes all outstanding tails');
     check('no cache grant after deletion', await noGrant(p), true);
     check('uncached detail for each open', ledger.slice(from).filter(r => r.path.endsWith('/' + a.definition_id)).length, 2);
     pages[1].hold = false;
@@ -914,6 +1096,10 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       endCase();
     }
     await retirementOrder('row', 'en', 1440);
+    for (const reason of ['gone', 'changed', 'retired']) {
+      await closeNotice(reason, false, 'en', 1440);
+      for (const locale of locales) await closeNotice(reason, true, locale, locale === 'en' ? 1440 : 390);
+    }
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('panel', locale, width);
     for (const locale of locales) {
       const width = locale === 'en' ? 1440 : 390;
@@ -993,7 +1179,14 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     await retirementOrder('before-B', 'en', 1440);
     for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('during-B', locale, width);
     await retirementOrder('first-before-B', 'en', 1440);
+    for (const scenario of ['control-return', 'control-unavailable', 'control-cancel', 'control-escape', 'pin', 'action',
+      'alias', 'revision', 'changed', 'revoked', 'denied', 'visit', 'org']) {
+      await retirementOrder('first-' + scenario, 'en', 1440);
+    }
     for (const locale of locales) {
+      for (const scenario of ['gap', 'return', 'unavailable', 'escape', 'cancel']) {
+        await retirementOrder('first-' + scenario, locale, locale === 'en' ? 1440 : 390);
+      }
       await retirementOrder('first-confirm-B', locale, locale === 'en' ? 1440 : 390);
       await retirementOrder('first-sending-B', locale, locale === 'en' ? 390 : 1440);
     }

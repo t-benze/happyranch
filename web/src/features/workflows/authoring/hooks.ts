@@ -753,9 +753,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     setPhase({ kind: 'closed' });
     if ((phase.kind === 'notSent' && phase.code === 'workflow_retire_unavailable')
       || (phase.kind === 'refused' && phase.code === 'retired')) {
+      // A preview can still be on its first fetch. Invalidation alone
+      // would join that obsolete chain, leaving its actions on screen.
+      if (notifyList) void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
       void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     }
-  }, [release, phase, qc, slug]);
+  }, [release, phase, qc, slug, notifyList]);
 
   // An unresolved claim this flow sent or adopted: the page shows it after the dialog closes
   // (storage events only arrive from other tabs).

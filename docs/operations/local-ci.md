@@ -7760,10 +7760,17 @@ Controlled write cases are `List-create`, `List-save`, `List-delete`,
 `List-delete` checks a stale refusal on the sender and on Check status
 opened from the journal or a row after Retry. It exercises both orders
 of a second page failure and the refusal, then clicks Back to Workflows.
+It also closes a failed detail check or a `retired` refusal on both a
+preview and a complete list. It checks the new page-one request, current
+actions and creation grant after delivering the obsolete continuation.
 `List-recovery` covers same-tab Refresh, replacement during a Delete,
 reopening after a lost reply and duplicate receipts. It also holds the
 first receipt's refresh during another Delete, checks the same dialog
 and both Web Locks, then exercises Cancel or a stale refusal and Back.
+It delivers the other detail during the gap and after the row returns,
+checks failed reads through Close, and follows Cancel and Escape through
+focus restoration and the next Tab. Changed targets, lost actions, denial,
+departure and local draft or alias changes must allow no stale send.
 `List-conflict` checks the request log
 on tab return, including with a held continuation, and on reconnect.
 The existing D04 read-only checks remain separate.

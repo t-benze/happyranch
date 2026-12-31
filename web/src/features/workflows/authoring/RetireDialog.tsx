@@ -31,8 +31,10 @@ export function RetireButton({ flow, preset, name, icon = false, claim }: { flow
   const opening = flow.phase.kind === 'opening';
   const activate = () => { if (claim) flow.inspect(claim); else void flow.open(); };
   if (icon) {
+    // The keyed list flow can outlive its row. Track the actual button
+    // on remount, and clear the reference whenever that row disappears.
     return <Button variant="ghost" size="icon" disabled={opening} aria-label={t(preset ? 'wfa.retire.removeNamed' : 'wfa.retire.deleteNamed', { name })}
-      onClick={activate}><Trash2 aria-hidden="true" /></Button>;
+      ref={node => { flow.opener.current = node; }} onClick={activate}><Trash2 aria-hidden="true" /></Button>;
   }
   return <Button variant="outline" disabled={opening} onClick={activate}>
     <Trash2 aria-hidden="true" />{t(preset ? 'wfa.retire.remove' : 'wfa.retire.delete')}</Button>;
@@ -66,11 +68,13 @@ const REFUSED: Record<string, MessageKey> = {
   target_changed: 'recovery.targetChanged.title',
 };
 
-export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; preset: boolean; name: string; slug: string }): JSX.Element {
+export function RetireDialog({ flow, preset, name, slug, canConfirm = true }: {
+  flow: RetireFlow; preset: boolean; name: string; slug: string; canConfirm?: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const { phase } = flow;
   const open = phase.kind !== 'closed' && phase.kind !== 'opening';
-  // Focus returns to the control that opened the dialog (captured by `flow.open`).
+  // List rows can replace the original opener with its current equivalent.
   const { opener } = flow;
   const inFlight = phase.kind === 'sending' || (phase.kind === 'uncertain' && phase.lookup === 'checking');
   const title = t(phase.kind === 'uncertain' ? 'wfa.retire.uncertainTitle' : preset ? 'wfa.retire.titlePreset' : 'wfa.retire.title', { name });
@@ -103,7 +107,7 @@ export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; p
       <DialogFooter>
         {(phase.kind === 'confirm' || phase.kind === 'sending') && <>
           <Button variant="outline" disabled={inFlight} onClick={flow.close}>{t('wfa.cancel')}</Button>
-          <Button variant="destructive" loading={inFlight} disabled={inFlight} onClick={() => void flow.confirm()}>
+          <Button variant="destructive" loading={inFlight} disabled={inFlight || !canConfirm} onClick={() => void flow.confirm()}>
             {t(inFlight ? 'wfa.retire.sending' : preset ? 'wfa.retire.remove' : 'wfa.retire.confirm')}</Button>
         </>}
         {phase.kind === 'uncertain' && <>

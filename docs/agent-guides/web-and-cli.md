@@ -8210,7 +8210,9 @@ no API change.
   history available (Coding: the shipped preset stays available to other
   organizations). If the journal holds unsaved edits for it, the dialog says they
   will be discarded. Focus starts inside the dialog, Tab and Shift+Tab stay in
-  it, and Escape or Cancel returns focus to the opener.
+  it, and Escape or Cancel returns focus to the opener. If a refresh
+  replaced the list row, focus returns to the current Delete control for
+  that same definition and action on the originating list.
 - Same safety model as Save. `WorkflowDrafts.retire` stores a `retire` claim
   (operation key, CAS base, request digest, definition ID) in the journal
   before the one send. Unverifiable storage, or any pending claim for that
@@ -8275,6 +8277,10 @@ no API change.
   required to open a new confirmation. `base_version_stale` offers
   Back to Workflows. `retired` says the workflow was already removed and
   refreshes the view on close without claiming this request succeeded.
+  Closing either that notice or the failed detail check on the list
+  cancels any unfinished list read before invalidation. The new chain
+  starts at page one. An obsolete continuation cannot restore old
+  actions or make New workflow available.
   Any other outcome is uncertain: the dialog offers only Check status, which
   GETs the ORIGINAL operation (the claim this dialog sent, or the journal's
   claim adopted after a reload) and settles only on a receipt verified against
@@ -8315,11 +8321,13 @@ no API change.
   rows, cancels outstanding list reads and invalidates the organization's
   authoring queries. A late page can't bring the row back. When Check
   status and the original PUT both verify the same operation, only the
-  first receipt restarts the list. During that refresh, a Delete already
-  open for another workflow keeps the same confirmation or sending dialog,
-  identity and create-alias locks, and any original claim. Only current
-  rows appear. A changed target or lost retire action cannot inherit the
-  confirmation. Leaving the view still releases its locks. A duplicate
+  first receipt restarts the list. During that refresh, another workflow's
+  Delete keeps its pending detail check, confirmation or sending dialog,
+  identity and create-alias locks, and any original claim. A failed check
+  releases its locks and keeps the notice available for dismissal. Only
+  current rows appear. Confirmation is disabled until the same eligible
+  target returns. A changed target or lost retire action cannot inherit
+  the confirmation. Leaving the view still releases its locks. A duplicate
   receipt leaves the newer dialog and claim alone. The originating list shows
   “Deleted ‘name’ from this organization…” once per operation
   (“Removed …” for Coding), even if a page error already removed the row.

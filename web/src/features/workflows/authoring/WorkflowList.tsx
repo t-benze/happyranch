@@ -83,7 +83,7 @@ export function WorkflowList(): JSX.Element {
   </div></ListRetireNotice.Provider>;
 }
 
-/** A refresh can temporarily remove every row. Keep only the active dialog's owner,
+/** A refresh can temporarily remove every row. Keep only the active interaction's owner,
  * never a stale row or a grant. A different target or a revoked action starts fresh. */
 function WorkflowRows({ slug, rows, pending, loading, error }: {
   slug: string; rows: readonly AuthorSummary[]; pending: PendingSaves; loading: boolean; error: unknown;
@@ -108,10 +108,11 @@ function RowRetire({ w, slug, listed, loading, pending, setActive }: {
   const name = useWorkflowName()(w);
   const retire = useRetire(slug, w, name);
   const { kind } = retire.phase;
-  // A terminal failure hands an unresolved send back to the journal. An open
-  // Check or refusal still belongs to the user until they dismiss it.
+  // Keep the flow from activation, including the locked detail read and
+  // any notice. Only Check and refusal survive terminal row loss. An
+  // unresolved send then belongs to the journal.
   const keep = kind === 'uncertain' || kind === 'refused'
-    || ((listed || loading) && (kind === 'confirm' || kind === 'sending'));
+    || ((listed || loading) && kind !== 'closed');
   useLayoutEffect(() => {
     if (!keep) return;
     setActive(w);
@@ -120,7 +121,7 @@ function RowRetire({ w, slug, listed, loading, pending, setActive }: {
   return <>
     {listed && <Row w={w} slug={slug} name={name} retire={retire} pending={pending.identities.has(w.identity)}
       retiring={pending.retires.has(w.identity)} shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />}
-    {w.actions.includes('retire') && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} />}
+    {w.actions.includes('retire') && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} canConfirm={listed} />}
   </>;
 }
 
