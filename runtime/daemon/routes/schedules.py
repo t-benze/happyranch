@@ -8,19 +8,17 @@ User-facing label: Todos.  Internal primitive: Schedule / SCHEDULE-NNN.
 """
 from __future__ import annotations
 
-from runtime.org_secrets.output import current_snapshot, mask_rendered
+from runtime.org_secrets.output import current_snapshot
 
 from runtime.org_secrets.content import admit, admit_async, fields
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 
-import os
-import tempfile
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
@@ -28,8 +26,10 @@ from pydantic.json_schema import SkipJsonSchema
 from runtime.daemon.auth import require_token
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.runner import enqueue_task
+from runtime.daemon.scheduled_spawn import insert_root, live_owner, occurrence_writer, recheck_owner, spawn_team
+from runtime.daemon.scheduled_transcripts import Publication, write_transcript
 from runtime.daemon.state import DaemonState
-from runtime.models import ScheduleKind, ScheduleStatus, TaskRecord
+from runtime.models import ScheduleKind, ScheduleStatus, ScheduleRecord
 from runtime.orchestrator.schedule_rules import (
     next_recurring_occurrence,
     next_weekly_occurrence,
@@ -457,6 +457,7 @@ def _write_schedule_transcript(
     summary: str,
     spawned_task_ids: list[str],
     status: str = "fired",
+    *, pending: Publication | None = None, receipt: int = 0,
 ) -> Path:
     """Write a schedule transcript under ``<root>/schedules/SCHEDULE-NNN.md``.
 
@@ -465,7 +466,6 @@ def _write_schedule_transcript(
     (``fired`` for completed, ``expired`` for weekly expiry scenarios).
     """
     target_dir = root / "schedules"
-    target_dir.mkdir(parents=True, exist_ok=True)
     frontmatter = {
         "schedule_id": schedule_id,
         "agent_name": agent_name,
@@ -473,21 +473,46 @@ def _write_schedule_transcript(
         "spawned_task_count": len(spawned_task_ids),
         "spawned_task_ids": spawned_task_ids,
     }
-    body = mask_rendered([(f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}", True),
-                          (f"---\n\n{summary}\n", False)], current_snapshot(root))
-    target = target_dir / f"{schedule_id}.md"
-    fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{schedule_id}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(body.encode("utf-8"))
-        os.replace(tmp_name, target)
-    except DeferredTeamMove:
-        raise
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-    return target
+    return write_transcript(target_dir / f"{schedule_id}.md", frontmatter, summary,
+                            pending=pending, receipt=receipt)
+
+
+def _firing(org: OrgDep, schedule_id: str) -> ScheduleRecord:
+    row = org.db.schedules.get(schedule_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "schedule_id": schedule_id})
+    if row.status != ScheduleStatus.FIRING:
+        raise HTTPException(status_code=409, detail={"code": "schedule_not_firing", "status": row.status.value})
+    return row
+
+
+def _after_dispatch(row: ScheduleRecord, now: datetime, count: int) -> tuple[dict, dict | None]:
+    """Source fields and the optional branch receipt, in terminal precedence order."""
+    def finished(reason: str) -> tuple[dict, dict]:
+        return (dict(status=ScheduleStatus.FIRED, active=0, end_reason=reason, session_id=None, error=None),
+                dict(end_reason=reason))
+
+    if row.kind == ScheduleKind.ONE_SHOT:
+        return finished("one_shot_completed")
+    rule = row.recurrence
+    if rule is None:
+        raise HTTPException(status_code=500, detail={"code": f"{row.kind.value}_no_recurrence", "schedule_id": row.id})
+    if row.kind == ScheduleKind.RECURRING:
+        if rule.get("count") is not None and count >= rule["count"]:
+            return finished("count_exhausted")
+        following = next_recurring_occurrence(rule, after=now)
+        if following is None:
+            if recurrence_until_exhausted(rule):
+                return finished("date_ended")
+            return (dict(status=ScheduleStatus.FAILED, active=0, session_id=None, error="recurrence_no_candidate"),
+                    dict(reason="recurrence_no_candidate"))
+    else:
+        following = next_weekly_occurrence(rule["day"], rule["time"], rule["tz"], after=now)
+        if following is None:
+            return dict(status=ScheduleStatus.EXPIRED, active=0, session_id=None, error=None), dict(reason="no_next_occurrence")
+    if row.expires_at is not None and row.indefinite != 1 and following > row.expires_at:
+        return dict(status=ScheduleStatus.EXPIRED, active=0, session_id=None, error=None), dict(reason="past_expires_at")
+    return dict(status=ScheduleStatus.ARMED, active=1, fire_at=following, session_id=None, error=None), None
 
 
 @router.post("/schedules/{schedule_id}/spawn")
@@ -499,294 +524,50 @@ async def spawn_schedule(
     request: Request,
 ) -> dict:
     state: DaemonState = request.app.state.daemon
-    registry = org.teams
-    if registry is None:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "unknown_team", "valid": []},
-        )
-
-    created: list[str] = []
     async with org.db_lock:
-        schedule = org.db.schedules.get(schedule_id)
-        if schedule is None:
-            raise HTTPException(
-                status_code=404,
-                detail={"code": "not_found", "schedule_id": schedule_id},
+        registry = org.teams
+        if registry is None:
+            raise HTTPException(status_code=400, detail={"code": "unknown_team", "valid": []})
+        selected = _firing(org, schedule_id)
+        agent = selected.agent_name
+        team = spawn_team(org, agent)
+        owner = live_owner(org.db, "schedule", schedule_id)
+        summary = body.summary
+        await admit_async(org.root, summary, selected.normalized_brief)
+        # Refresh the published output snapshot outside the native writer.
+        await asyncio.to_thread(current_snapshot, org.root)
+        pending = Publication(org.db, org.root / "schedules" / f"{schedule_id}.md")
+        with occurrence_writer(org.db, pending):
+            row = _firing(org, schedule_id)
+            if row != selected or body.summary != summary:
+                raise HTTPException(status_code=409, detail={"code": "state_conflict"})
+            recheck_owner(org, "schedule", schedule_id, agent, team, registry, owner)
+            try:
+                created = [insert_root(org.db, agent, team, row.normalized_brief)]
+            except DeferredTeamMove:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail={"code": "task_creation_failed", "error": str(exc)}) from exc
+
+            now = datetime.now(timezone.utc)
+            ids = row.spawned_task_ids + created
+            count = row.fire_count + 1
+            changes, branch = _after_dispatch(row, now, count)
+            org.db.schedules._update_uncommitted(
+                schedule_id, **changes, spawned_task_ids=ids, fire_count=count,
+                last_fired_at=now, updated_at=now, transcript_path=str(pending.target),
             )
-        # Single-use / record-scoped guard: only a `firing` schedule may spawn.
-        if schedule.status != ScheduleStatus.FIRING:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "schedule_not_firing",
-                    "status": schedule.status.value,
-                },
-            )
+            audit = org.db.insert_audit_log_uncommitted
+            status = changes["status"]
+            if branch:
+                audit(schedule_id, agent, f"schedule_{status.value}", branch)
+            audit(schedule_id, agent, "schedule_spawned", {"spawned_task_ids": created})
+            receipt = audit(schedule_id, agent, "schedule_completed",
+                            {"spawned_task_ids": created, "summary": summary})
+            completed = status in (ScheduleStatus.FIRED, ScheduleStatus.ARMED)
+            _write_schedule_transcript(org.root, schedule_id, agent, summary, ids,
+                                       "fired" if completed else status.value, pending=pending, receipt=receipt)
 
-        agent = schedule.agent_name
-        # Self-team-only (structural): the spawned task is always created on
-        # the schedule's owning agent's team and targeted to that agent.
-        team = registry.team_for_agent(agent) or registry.team_for_manager(agent)
-        if team is None:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "agent_team_unresolved", "agent": agent},
-            )
-
-        await admit_async(org.root, body.summary, schedule.normalized_brief)
-        # Create exactly one root task from the stored normalized_brief.
-        # The payload cannot choose the agent, team, or brief.
-        try:
-            task = org.db.insert_task(lambda: TaskRecord(
-                id=org.db.next_task_id(),
-                brief=schedule.normalized_brief,
-                team=team,
-                assigned_agent=agent,
-            ), record_empty_admission=True)
-            task_id = task.id
-            created.append(task_id)
-        except DeferredTeamMove:
-            raise
-        except Exception as exc:  # pragma: no cover
-            raise HTTPException(
-                status_code=500,
-                detail={"code": "task_creation_failed", "error": str(exc)},
-            )
-
-        now = datetime.now(timezone.utc)
-        spawned_task_ids = schedule.spawned_task_ids + created
-        fire_count = schedule.fire_count + 1
-
-        # Terminal status returned to the caller after enqueue+audit.
-        # "completed" for one-shot / weekly re-arm; "expired" for weekly
-        # expiry paths that still enqueue the current fire's task.
-        return_status = "completed"
-
-        if schedule.kind == ScheduleKind.ONE_SHOT:
-            # One-shot: transition to fired (terminal).
-            transcript_path = _write_schedule_transcript(
-                org.root, schedule_id, agent, body.summary, spawned_task_ids,
-            )
-            org.db.schedules.update(
-                schedule_id,
-                status=ScheduleStatus.FIRED,
-                active=0,
-                end_reason="one_shot_completed",
-                spawned_task_ids=spawned_task_ids,
-                last_fired_at=now,
-                fire_count=fire_count,
-                session_id=None,
-                error=None,
-                transcript_path=str(transcript_path),
-                updated_at=now,
-            )
-            org.db.insert_audit_log(
-                task_id=schedule_id,
-                agent=agent,
-                action="schedule_fired",
-                payload={"end_reason": "one_shot_completed"},
-            )
-        elif schedule.kind == ScheduleKind.RECURRING:
-            # RECURRING has explicit ordered terminal causes.  Keep these
-            # branches separate: a date end is not a review expiry, and a
-            # defensive no-candidate fault is not either.
-            recurrence = schedule.recurrence
-            if recurrence is None:
-                raise HTTPException(
-                    status_code=500,
-                    detail={"code": "recurring_no_recurrence", "schedule_id": schedule_id},
-                )
-
-            # (a) Successful dispatch count is evaluated only after task
-            # creation and incrementing the persisted successful-fire count.
-            if recurrence.get("count") is not None and fire_count >= recurrence["count"]:
-                transcript_path = _write_schedule_transcript(
-                    org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                )
-                org.db.schedules.update(
-                    schedule_id, status=ScheduleStatus.FIRED, active=0,
-                    end_reason="count_exhausted", spawned_task_ids=spawned_task_ids,
-                    last_fired_at=now, fire_count=fire_count, session_id=None,
-                    error=None,
-                    transcript_path=str(transcript_path), updated_at=now,
-                )
-                org.db.insert_audit_log(
-                    task_id=schedule_id, agent=agent, action="schedule_fired",
-                    payload={"end_reason": "count_exhausted"},
-                )
-            else:
-                next_fire = next_recurring_occurrence(recurrence, after=now)
-                # (b) A rule with an explicit inclusive until date ended.
-                if next_fire is None and recurrence_until_exhausted(recurrence):
-                    transcript_path = _write_schedule_transcript(
-                        org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                    )
-                    org.db.schedules.update(
-                        schedule_id, status=ScheduleStatus.FIRED, active=0,
-                        end_reason="date_ended", spawned_task_ids=spawned_task_ids,
-                        last_fired_at=now, fire_count=fire_count, session_id=None,
-                        error=None,
-                        transcript_path=str(transcript_path), updated_at=now,
-                    )
-                    org.db.insert_audit_log(
-                        task_id=schedule_id, agent=agent, action="schedule_fired",
-                        payload={"end_reason": "date_ended"},
-                    )
-                # (c) Review expiry only applies when an actual next candidate exists.
-                elif (
-                    next_fire is not None and schedule.expires_at is not None
-                    and schedule.indefinite != 1 and next_fire > schedule.expires_at
-                ):
-                    transcript_path = _write_schedule_transcript(
-                        org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                        status="expired",
-                    )
-                    org.db.schedules.update(
-                        schedule_id, status=ScheduleStatus.EXPIRED, active=0,
-                        spawned_task_ids=spawned_task_ids, last_fired_at=now,
-                        fire_count=fire_count, transcript_path=str(transcript_path), updated_at=now,
-                    )
-                    org.db.insert_audit_log(
-                        task_id=schedule_id, agent=agent, action="schedule_expired",
-                        payload={"reason": "past_expires_at"},
-                    )
-                    return_status = "expired"
-                # (d) A valid stored rule should never reach this defensive path.
-                elif next_fire is None:
-                    transcript_path = _write_schedule_transcript(
-                        org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                        status="failed",
-                    )
-                    org.db.schedules.update(
-                        schedule_id, status=ScheduleStatus.FAILED, active=0,
-                        error="recurrence_no_candidate", spawned_task_ids=spawned_task_ids,
-                        last_fired_at=now, fire_count=fire_count,
-                        transcript_path=str(transcript_path), updated_at=now,
-                    )
-                    org.db.insert_audit_log(
-                        task_id=schedule_id, agent=agent, action="schedule_failed",
-                        payload={"reason": "recurrence_no_candidate"},
-                    )
-                    return_status = "failed"
-                # (e) Continue the series.
-                else:
-                    transcript_path = _write_schedule_transcript(
-                        org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                    )
-                    org.db.schedules.update(
-                        schedule_id, status=ScheduleStatus.ARMED, active=1,
-                        fire_at=next_fire, spawned_task_ids=spawned_task_ids,
-                        last_fired_at=now, fire_count=fire_count, session_id=None,
-                        error=None,
-                        transcript_path=str(transcript_path), updated_at=now,
-                    )
-
-        else:
-            # Existing WEEKLY behavior remains structurally unchanged.
-            recurrence = schedule.recurrence
-            if recurrence is None:
-                raise HTTPException(
-                    status_code=500,
-                    detail={"code": "weekly_no_recurrence", "schedule_id": schedule_id},
-                )
-            next_fire = next_weekly_occurrence(
-                recurrence["day"],
-                recurrence["time"],
-                recurrence["tz"],
-                after=now,
-            )
-
-            if next_fire is None:
-                # Could not compute next occurrence — should not happen for a
-                # valid weekly recurrence, but guard cleanly.
-                transcript_path = _write_schedule_transcript(
-                    org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                    status="expired",
-                )
-                org.db.schedules.update(
-                    schedule_id,
-                    status=ScheduleStatus.EXPIRED,
-                    active=0,
-                    spawned_task_ids=spawned_task_ids,
-                    last_fired_at=now,
-                    fire_count=fire_count,
-                    transcript_path=str(transcript_path),
-                    updated_at=now,
-                )
-                org.db.insert_audit_log(
-                    task_id=schedule_id,
-                    agent=agent,
-                    action="schedule_expired",
-                    payload={"reason": "no_next_occurrence"},
-                )
-                return_status = "expired"
-            elif (
-                schedule.expires_at is not None
-                and schedule.indefinite != 1
-                and next_fire > schedule.expires_at
-            ):
-                # Expired: no re-arm. Next occurrence exceeds expires_at.
-                transcript_path = _write_schedule_transcript(
-                    org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                    status="expired",
-                )
-                org.db.schedules.update(
-                    schedule_id,
-                    status=ScheduleStatus.EXPIRED,
-                    active=0,
-                    spawned_task_ids=spawned_task_ids,
-                    last_fired_at=now,
-                    fire_count=fire_count,
-                    transcript_path=str(transcript_path),
-                    updated_at=now,
-                )
-                org.db.insert_audit_log(
-                    task_id=schedule_id,
-                    agent=agent,
-                    action="schedule_expired",
-                    payload={"reason": "past_expires_at"},
-                )
-                return_status = "expired"
-            else:
-                # Re-arm with next fire_at.
-                transcript_path = _write_schedule_transcript(
-                    org.root, schedule_id, agent, body.summary, spawned_task_ids,
-                )
-                org.db.schedules.update(
-                    schedule_id,
-                    status=ScheduleStatus.ARMED,
-                    active=1,
-                    fire_at=next_fire,
-                    spawned_task_ids=spawned_task_ids,
-                    last_fired_at=now,
-                    fire_count=fire_count,
-                    session_id=None,
-                    error=None,
-                    transcript_path=str(transcript_path),
-                    updated_at=now,
-                )
-
-    # Enqueue + audit outside the db lock.
-    for task_id in created:
-        enqueue_task(state, org.slug, task_id)
-
-    # Audit: schedule_spawned + schedule_completed.
-    org.db.insert_audit_log(
-        task_id=schedule_id,
-        agent=agent,
-        action="schedule_spawned",
-        payload={"spawned_task_ids": created},
-    )
-    org.db.insert_audit_log(
-        task_id=schedule_id,
-        agent=agent,
-        action="schedule_completed",
-        payload={"spawned_task_ids": created, "summary": body.summary},
-    )
-
-    return {
-        "schedule_id": schedule_id,
-        "status": return_status,
-        "spawned_task_ids": created,
-    }
+    enqueue_task(state, org.slug, created[0])
+    return {"schedule_id": schedule_id, "status": "completed" if completed else status.value,
+            "spawned_task_ids": created}

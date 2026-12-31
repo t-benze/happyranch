@@ -177,7 +177,7 @@ Wake transcripts live at:
 <runtime>/orgs/<slug>/work_hours/WORKHOUR-NNN.md
 ```
 
-The transcript frontmatter carries work-hour id, agent, local_date, slot, mode, status, routine count, spawned task count, and spawned task ids, followed by the wake's prose summary and transcript.
+The transcript frontmatter carries work-hour id, agent, local_date, slot, mode, status, routine count, spawned task count, and spawned task ids, followed by the masked summary and a newline.
 
 ## Routine Tasks: Source Of Truth And Parse Contract
 
@@ -232,15 +232,25 @@ Payload shape:
 
 Daemon-side handling of `work-hours spawn`:
 
-1. Validate the target `WORKHOUR-NNN` exists and is `running` (reject `completed`/`failed`/`skipped`/`pending` with a clear 409 — single-use, so the endpoint cannot be reused as a generic task-spawn backdoor).
-2. Validate the payload: `summary` required; each `routines[]` needs a non-empty `brief`. There is no per-routine `team` field — every spawned task lands on the waking agent's own team (see Security).
-3. For each routine, create one root task **targeted to the waking agent as its executor** — the task is born on the waking agent's own team with `assigned_agent = <waking agent>` pre-set, then enqueued exactly as a founder-created root task is. The waking agent is thus the owner/executor of its own routine work, not merely the team entrypoint:
-   - When the waking agent is a **worker**, it executes the spawned task directly — bounded work → report — rather than the task being triaged through the team manager's decision loop.
-   - When the waking agent is a **team manager**, the spawned task naturally enters that manager's own decision loop (the manager *is* the assigned agent), where it may decompose and delegate.
-
-   This is the **intended orchestrator semantics**. At build time the implementer must verify, via GitNexus impact analysis, that the root-task entrypoint supports pre-setting the executor (`assigned_agent`) at creation and that `run_step` honors a pre-set `assigned_agent` instead of defaulting the root to the team manager — and must confirm how the waking agent is attributed as the task's originator **without adding a column to the `tasks` table** (provenance today is the reverse linkage `work_hours.spawned_task_ids`; any forward originator marker must reuse an existing field). If executor targeting turns out to require changing the task-creation contract or any load-bearing invariant, that is a **founder escalation**, not an in-spec assertion.
-4. Record the resulting `task_id`s into `work_hours.spawned_task_ids` (JSON) and set `spawned_task_count`; write a `work_hour_spawned` audit row carrying the id list.
-5. Mark the work-hour `completed`, write the transcript, and store `summary`.
+1. Validate the whole payload and select an unused running slot. Serialize
+   callbacks on the org async lock. After content admission, take the move
+   gate, shared database lock and SQLite writer in order. Recheck the exact
+   wake, owner, slot, admitted summary and briefs, registry and team.
+2. In input order, validate empty attributes and allocate and insert one
+   root per routine. Set `assigned_agent` to the waking agent on its own
+   team, with legacy ownership and an empty daemon admission. Use one
+   savepoint per routine. A failed routine leaves no fragment.
+3. Commit the successful prefix, ordered IDs, count, summary, end timestamp,
+   status and receipts together. The parser supplies `routine_count`
+   independently of the request size. Write `work_hour_spawned` only for a
+   nonempty prefix, followed by exactly one outcome receipt. The earlier
+   `work_hour_started` is a separate runner event.
+4. On full success publish the privately staged masked transcript by atomic
+   replacement after commit. Queue each accepted ID after release. A failed
+   destination replace logs the wake ID and preserves the 200 response,
+   winning IDs and delivery. Startup verifies the staged bytes and header
+   boundary against the completed slot, root and ordered receipts. Repair
+   reapplies current protection without recovering previously redacted prose.
 
 The CLI reads `--from-file` and forwards the validated body to the daemon; the daemon performs task creation server-side so task births stay daemon-authoritative. The wake session never calls `create_task` directly.
 
@@ -280,17 +290,23 @@ The dreaming guard is `UNIQUE(agent_name, local_date)` (one dream per agent per 
 
 ## Failure Handling
 
-Mirrors dreaming, adapted for the spawn step:
-
-- **Wake executor failure**: mark `failed`, preserve error; the unique `(agent, local_date, slot)` row prevents automatic re-attempts of the same slot. No tasks spawned.
-- **Timeout**: mark `timeout`, preserve timeout error (distinct audit action so token/audit reporting can separate it). No tasks spawned.
-- **Missing callback**: mark `failed`/`timeout` at the same invocation-timeout boundary used for dreams.
-- **Callback validation failure**: mark `failed`, preserve validation error, spawn no tasks.
-- **Partial spawn**: the daemon validates the entire payload before creating any task. If task creation nonetheless fails partway, the already-created root tasks are real and proceed normally; their ids are still recorded in `spawned_task_ids`, and the work-hour is marked `failed` with a `partial_spawn` error. No attempt is made to roll back created tasks — this no-rollback behavior is settled (already-spawned routine work is real work and should not be discarded because a sibling spawn failed).
-- **Daemon restart while running**: startup recovery marks stale `running` work-hours `failed` with reason `daemon_restart` (mirrors `recover_running_dreams`). Tasks already spawned before the crash proceed; the slot's unique row prevents a duplicate wake for that slot.
-- **Duplicate scheduling**: DB uniqueness on `(agent_name, local_date, slot)` is authoritative.
-
-A failed wake for a given slot is not auto-retried within the same slot; this avoids a runaway wake-retry loop on a continuously-failing agent.
+- A validation refusal has no callback effect. A returning executor can
+  settle only the same still-running wake. Success without a callback records
+  `no_callback` and the result session. Failure or timeout preserves the prior
+  session and records the executor error. No tail can downgrade a callback
+  or add a second outcome.
+- A caught creation failure stops the batch. Return 200 with status `failed`,
+  a `partial_spawn` error and just the completed prefix, possibly empty.
+  Record `work_hour_failed` with reason `partial_spawn`. Only that prefix
+  proceeds. There is no success transcript.
+- An aborted source, receipt or commit rolls back the whole pending unit.
+  Savepoints never expose an intermediate linked running wake. A retry
+  before recovery still requires an eligible slot.
+- After loss, the pending-task sweep redelivers committed work independently
+  of file repair. Startup marks unowned running wakes failed with
+  `daemon_restart`, preserving links and adding no callback receipt.
+  Unsettled, deferred and unknown producer evidence remains intact.
+  The unique agent, date and slot prevent a second wake.
 
 ## Founder Surfaces
 
@@ -339,7 +355,11 @@ Token usage: the wake executor session records usage with `scope_type = "work_ho
 
 ## Test Plan
 
-Unit tests:
+Run `python -B -m unittest scripts.test_todo_scheduler -v` in the locked
+environment for standalone tick, callback, settlement and cold-reopen
+coverage. See the [bounded acceptance model](formal/scheduled-spawn/README.md).
+
+Configuration and scheduler cases:
 
 - `OrgConfig` parses a valid `working_hours:` block (windowed and continuous).
 - Invalid mode, malformed window times, `start >= end`, unknown timezone, malformed interval, interval > window length (windowed), interval not dividing 24h (continuous), bad `days`, and unknown include/exclude agents each fail clearly.
@@ -360,7 +380,7 @@ Daemon / route tests:
 - Failed and timed-out wakes spawn no tasks; partial-spawn records created ids and marks `failed`.
 - Startup recovery marks stale `running` work-hours `failed`.
 
-Integration tests:
+Integration scenarios (skipped under THR-243 seq42):
 
 - Fake executor completes a wake through `happyranch work-hours spawn`, and the spawned root tasks run through the fake-executor loop.
 - The scheduler enqueues a windowed wake and a continuous wake under controlled time (frozen clock), including a continuous wake straddling midnight.

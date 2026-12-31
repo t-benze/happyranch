@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.test_agent_retirement import fixture
+from scripts.scheduled_spawn_cases import ScheduledSpawnTests
 from runtime.daemon.schedule_queue import ScheduleJob, ScheduleQueue
 from runtime.daemon.schedule_scheduler import schedule_due_schedules
 from runtime.infrastructure import schedule_store

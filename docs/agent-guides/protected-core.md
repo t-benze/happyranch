@@ -81,6 +81,7 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
 | `runtime/daemon/source_home.py` | Checks source and packaged selections under the lifetime lock, binds the verified runtime and signals actual ASGI startup. |
 | `runtime/config_input.py`, `runtime/config.py` | Supply checked user config to Settings before and throughout flagged startup. |
+| `runtime/daemon/scheduled_transcripts.py` | Repairs committed wake and schedule transcripts in joined startup source recovery before workers start. |
 | `runtime/daemon/runtimes.py`, `runtime/runtime.py` | Own registry serialization and runtime marker validation shared with source selection. |
 | `runtime/remote_access/source_{launcher,files,proof,health}.py` | Source-only launch, private evidence and verified health. Installation and activation remain unavailable. |
 | `scripts/daemon.sh` | Starts and stops the daemon and confirms lifetime-lock release without unlinking the lock. |

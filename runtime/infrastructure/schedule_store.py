@@ -308,13 +308,19 @@ class ScheduleStore:
     # ------------------------------------------------------------------- update
 
     def update(self, schedule_id: str, **fields: object) -> None:
+        if not fields:
+            return
+        with self._lock:
+            self._update_uncommitted(schedule_id, **fields)
+            self._conn.commit()
+
+    def _update_uncommitted(self, schedule_id: str, **fields: object) -> None:
+        """Caller holds the shared lock and owns commit/rollback."""
         if isinstance(fields.get('error'), str):
             fields['error'] = mask_db_text(self._db, fields['error'])
         bad = set(fields) - _UPDATABLE
         if bad:
             raise ValueError(f"unsupported schedule fields: {sorted(bad)}")
-        if not fields:
-            return
         # Always bump updated_at unless the caller explicitly passes it.
         fields.setdefault("updated_at", _now())
         assignments = []
@@ -331,12 +337,8 @@ class ScheduleStore:
                 value = value.isoformat()
             values.append(value)
         values.append(schedule_id)
-        with self._lock:
-            self._conn.execute(
-                f"UPDATE schedules SET {', '.join(assignments)} WHERE id = ?",
-                values,
-            )
-            self._conn.commit()
+        with closing(self._conn.cursor()) as cursor:
+            cursor.execute(f"UPDATE schedules SET {', '.join(assignments)} WHERE id = ?", values)
 
     def update_if(
         self,

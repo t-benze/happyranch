@@ -17,6 +17,7 @@ from runtime.infrastructure.producer_admission import native_owner_uncommitted
 import json
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import datetime, timezone
 
 from runtime.models import WorkHourRecord, WorkHourStatus
@@ -159,11 +160,17 @@ class WorkHoursStore:
         return [row["id"] for row in rows]
 
     def update(self, work_hour_id: str, **fields: object) -> None:
+        if not fields:
+            return
+        with self._lock:
+            self._update_uncommitted(work_hour_id, **fields)
+            self._conn.commit()
+
+    def _update_uncommitted(self, work_hour_id: str, **fields: object) -> None:
+        """Caller holds the shared lock and owns commit/rollback."""
         bad = set(fields) - _UPDATABLE
         if bad:
             raise ValueError(f"unsupported work_hour fields: {sorted(bad)}")
-        if not fields:
-            return
         assignments = []
         values: list[object] = []
         for key, value in fields.items():
@@ -178,12 +185,8 @@ class WorkHoursStore:
                 value = value.isoformat()
             values.append(value)
         values.append(work_hour_id)
-        with self._lock:
-            self._conn.execute(
-                f"UPDATE work_hours SET {', '.join(assignments)} WHERE id = ?",
-                values,
-            )
-            self._conn.commit()
+        with closing(self._conn.cursor()) as cursor:
+            cursor.execute(f"UPDATE work_hours SET {', '.join(assignments)} WHERE id = ?", values)
 
     def recover_running(self) -> int:
         """Mark stale ``running`` rows ``failed`` after a daemon restart.
