@@ -32,8 +32,12 @@ TLC 2.19, Java 21.0.13.1, one worker, seed 1 and fingerprint 0 completed
 with exit 0. All ten invariants held over 46,074 generated states, 8,986
 distinct states, depth 19. The model abstracts one interference, one
 three-node cancellation walk and one eligible relative. It treats owner
-proofs and custody as inputs. Sets represent presence only. The dispatcher
-and route fixtures check receipt counts, inline return, SQL NULL reconstruction
+proofs and custody as inputs. `RecoveryReceipt` assumes that inline return,
+startup and the periodic reaper have selected the same accepted callback.
+`Links` treats a validated, drained native initiator like any other eligible
+owner and excludes an unclassified terminal. The model abstracts both
+selectors. Sets represent presence only. The dispatcher and route fixtures
+check those selections, receipt counts, restart replay, SQL NULL reconstruction
 and roster ordering. The model does not verify Python, SQLite, scheduling
 fairness, real process containment or guaranteed external delivery.
 

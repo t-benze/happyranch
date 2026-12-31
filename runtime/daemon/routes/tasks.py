@@ -2858,7 +2858,17 @@ async def revisit_from_notification(
                 predecessor, cascade, prior_status, assigned, selection = _revisit_inputs(
                     org, task_id, selection_changes)
                 # A terminal predecessor has no closure write to check its owner.
-                if classify_task(org.db, predecessor.id, org_slug=org.slug).kind != "legacy":
+                # A completed native initiator retains its dependency mark after drain.
+                owner_kind = classify_task(org.db, predecessor.id, org_slug=org.slug).kind
+                drained_initiator = (
+                    owner_kind == "seq_source_wait_set" and prior_status == "completed"
+                    and not _has_live_children(org, predecessor.id)
+                    and org.db.fetch_one_readonly(
+                        "SELECT 1 FROM workflow_seq_runs WHERE source_task_id=? AND state IN ('running','held') LIMIT 1",
+                        (predecessor.id,),
+                    ) is None
+                )
+                if owner_kind != "legacy" and not drained_initiator:
                     raise HTTPException(status_code=409, detail={
                         "code": "cannot_revisit", "reason": "Predecessor ownership is not ordinary",
                         "predecessor_root_task_id": predecessor.id, "predecessor_status": predecessor.status.value,

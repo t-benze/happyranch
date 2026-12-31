@@ -227,14 +227,19 @@ async def test_revisit_family_interruption(org_client: OrgClient, gap: str) -> N
 
 
 @pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner",
-                                    "successor", "sibling", "missing_mark"])
+                                    "successor", "sibling", "missing_mark", "legacy", "drained",
+                                    "conflicting_mark", "live_dependency"])
 async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> None:
+    from typing import Any
     from unittest.mock import patch
     from runtime.daemon.routes import tasks
+    from runtime.workflows.recovery import classify_task
     from scripts.test_thread_supersede_dispatcher import interruption_rows
     org, client = org_client
-    if winner == "missing_mark":
+    ownership = winner in ("missing_mark", "legacy", "drained", "conflicting_mark", "live_dependency")
+    if ownership:
         seed(org)
+        org.db.update_task("TASK-001", current_session_id="finished", completed_at=datetime.now(timezone.utc).isoformat())
         org.db.insert_task(TaskRecord(id="flag", parent_task_id="TASK-001", brief="Flag", status="failed"))
     else:
         family(org, winner in ("pause", "child"))
@@ -243,6 +248,13 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
     db = org.db
     original = tasks.admit_async
     entered, resume = asyncio.Event(), asyncio.Event()
+    enqueue = tasks.enqueue_task
+    published = []
+
+    def observe(state: Any, slug: str, tid: str) -> None:
+        assert not org.db_lock.locked() and not db.in_transaction
+        published.append((tid, interruption_rows(db)))
+        enqueue(state, slug, tid)
 
     async def gate(*args):
         await original(*args)
@@ -273,11 +285,26 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         elif winner == "successor":
             seed(org, "TASK-030", predecessor="TASK-001")
             seed(org, "TASK-031", status=TaskStatus.PENDING, predecessor="TASK-030")
-        elif winner == "missing_mark":
-            from runtime.workflows.recovery import classify_task
+        elif ownership:
+            from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
+            from runtime.workflows.sequential_engine import _identity
+
+            expected = "legacy"
             with db.thread_continuation_transaction():
-                db.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-001'")
-            assert classify_task(db, "TASK-001", org_slug=org.slug).kind == "reconciliation_required"
+                if winner == "missing_mark":
+                    db.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-001'")
+                    expected = "reconciliation_required"
+                elif winner != "legacy":
+                    wait_id = _identity("wait-set", org.slug, "TASK-001")
+                    principal = "manager" if winner == "conflicting_mark" else "worker"
+                    db.execute("INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)",
+                               (wait_id, org.slug, "TASK-001", principal))
+                    adopt_sequential_wait_set_uncommitted(db, "TASK-001", wait_id)
+                    expected = "reconciliation_required" if winner == "conflicting_mark" else "seq_source_wait_set"
+            if winner == "live_dependency":
+                db.insert_task(TaskRecord(id="live", parent_task_id="TASK-001", brief="Outstanding"))
+            assert classify_task(db, "TASK-001", org_slug=org.slug).kind == expected
+            waits = db.fetch_all_readonly("SELECT * FROM workflow_seq_source_wait_sets")
         else:
             with db.thread_continuation_transaction():
                 db.execute({"brief": "UPDATE tasks SET brief='changed' WHERE id='TASK-001'",
@@ -286,9 +313,33 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         before = interruption_rows(db)
         queued(org)
     finally:
-        resume.set()
-        result = await asyncio.wait_for(pending, 8)
-    if winner == "sibling":
+        with patch.object(tasks, "enqueue_task", observe):
+            resume.set()
+            result = await asyncio.wait_for(pending, 8)
+    if ownership:
+        assert db.fetch_all_readonly("SELECT * FROM workflow_seq_source_wait_sets") == waits
+        assert not db.fetch_all_readonly("SELECT * FROM workflow_seq_source_memberships")
+        assert not db.fetch_all_readonly("SELECT id FROM workflow_seq_runs")
+    if winner in ("legacy", "drained"):
+        assert result.status_code == 200, result.text
+        new = result.json()["new_root_task_id"]
+        assert result.json() == dict(new_root_task_id=new, predecessor_root_task_id="TASK-001",
+            flagged_task_id="flag", cascade=["TASK-001", "flag"], predecessor_status="completed")
+        after = interruption_rows(db)
+        assert all(row in after["tasks"] for row in before["tasks"])
+        assert all(row in after["workflow_task_ownership"] for row in before["workflow_task_ownership"])
+        assert db.get_direct_revisits("TASK-001") == [new] and db.get_task(new).status == TaskStatus.PENDING
+        assert classify_task(db, new, org_slug=org.slug).kind == "legacy"
+        link, = db.get_audit_logs(new)
+        spawned, = db.get_audit_logs("TASK-001")
+        assert (link["agent"], link["action"], link["payload"]) == ("founder", "revisit_of",
+            dict(predecessor_root="TASK-001", flagged="flag", cascade=["TASK-001", "flag"],
+                 prior_status="completed", founder_note=None, actor="cli"))
+        assert (spawned["agent"], spawned["action"], spawned["payload"]) == (
+            "founder", "revisit_spawned", {"new_root": new})
+        assert published == [(new, after)] and queued(org) == [(org.slug, new, None)]
+        await refused(org, client, new, TaskStatus.PENDING)
+    elif winner == "sibling":
         assert result.status_code == 200, result.text
         assert queued(org) == [(org.slug, result.json()["new_root_task_id"], None)]
         assert (db.get_task(resolved), db.get_audit_logs(resolved)) == sibling
@@ -305,7 +356,8 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         assert result.json()["detail"]["code"] == {
             "pause": "root_paused", "successor": "revisit_successor_live"}.get(winner, "cannot_revisit")
         assert interruption_rows(db) == before and not queued(org)
-        if winner == "missing_mark":
+        if ownership:
+            assert not published
             assert not db.get_direct_revisits("TASK-001")
             assert db.get_task("TASK-001").status == TaskStatus.COMPLETED
 

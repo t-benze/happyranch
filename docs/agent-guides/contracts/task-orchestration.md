@@ -109,7 +109,14 @@ Structured escalations keep their result and session fields. For an accepted
 ordinary recovery park or root escalation, the disposition writer commits
 the completion receipt and ledger consumption together. Inline return must
 leave that receipt to the writer. An abort leaves the callback accepted for
-retry. Policy-specific attribution retains its own checks. Only the winner
+retry. Startup and periodic recovery use the same writer for a structured
+escalation, an omitted-decision diagnostic or a genuine job wait. On a
+flagged task the periodic sweep requires the current task, agent, session
+and result ID to match the accepted ledger entry. A broken binding or a
+different result cannot trigger ordinary effects or clear the flag. A
+replacement session keeps its own marker. The Continue fence stays in force
+until recovery consumes the callback.
+Policy-specific attribution retains its own checks. Only the winner
 can notify after commit. A linked thread uses the winning audit ID and the
 corresponding root result, even if a later result arrives before delivery.
 The local thread writer checks the episode, agent, session, original dispatch

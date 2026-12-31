@@ -2229,30 +2229,131 @@ async def test_historical_projection_limits(org_client: OrgClient) -> None:
     assert await read() is None
 
 
-@pytest.mark.parametrize("accepted", [False, True])
-async def test_zombie_recovery_arbitration(org_client: OrgClient, accepted: bool) -> None:
+@pytest.mark.parametrize("kind", ["absent", "accepted", "structured", "diagnostic", "park",
+                                  "mismatch", "missing_result", "stale", "late"])
+async def test_zombie_recovery_arbitration(org_client: OrgClient, continue_api: ContinueAPI, kind: str) -> None:
     from runtime.daemon import zombie_reaper
     org, client = org_client
-    active_root(org)
+    db = org.db
     now = datetime.now(timezone.utc)
-    org.db.update_task(PREDECESSOR, executor_pid=987654, last_heartbeat=(now-timedelta(days=1)).isoformat())
-    if accepted:
-        publish_recovery(org, claim_recovery(org))
-        assert (await submit(client, "recovery", escalation())).status_code == 200
-    with patch.object(org.orchestrator, "notify_escalated") as notice:
-        for dead, days in ((False, 0), (True, 0), (True, 1), (True, 2)):
-            with patch.object(zombie_reaper, "_pid_is_dead", return_value=dead):
-                await asyncio.to_thread(zombie_reaper._sweep_org_zombies, org.db, now=now+timedelta(days=days),
-                    uptime=1000, warm_up_seconds=0, orchestrator=org.orchestrator)
-            if not days:
-                assert org.db.get_task(PREDECESSOR).status == TaskStatus.IN_PROGRESS
-                assert not notice.called
-        assert notice.call_count == int(accepted)
-    if accepted:
-        assert org.db.fetch_one_readonly("SELECT state FROM task_completion_recoveries")[0] == "callback_consumed"
-        assert len(audit(org, "completion_report")) == len(audit(org, "escalation")) == 1
+    park = kind in ("park", "stale", "late")
+    action = "task_blocked_on_jobs" if park else "escalation"
+    body = escalation() if kind in ("accepted", "structured") else dict(output_summary="Current recovery diagnostic")
+    if kind in ("absent", "accepted"):
+        active_root(org)
+        db.update_task(PREDECESSOR, executor_pid=987654, last_heartbeat=(now-timedelta(days=1)).isoformat())
+        if kind == "accepted":
+            publish_recovery(org, claim_recovery(org))
+            assert (await submit(client, "recovery", body)).status_code == 200
     else:
-        assert org.db.get_task(PREDECESSOR).status == TaskStatus.CANCELLED
+        loop = asyncio.get_running_loop()
+        owner = org.root / "org/agents/worker.md"
+        owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
+        db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+        if park:
+            add_job(db, "A")
+            body.update(status="blocked", waiting_on_job_ids=["A"])
+
+        def send(sid: str) -> None:
+            assert db.set_task_executor_pid_if_current(task_id=PREDECESSOR, agent="worker", session_id=sid, pid=987654)
+            db.update_task(PREDECESSOR, last_heartbeat=now.isoformat())
+            assert callback(client, loop, None, org.slug, "worker", sid, **body).status_code == 200
+
+        with interrupt_write(db, action):
+            await launch_step(org, "worker", send, recover=True)
+
+    def unconsumed() -> None:
+        task = db.get_task(PREDECESSOR)
+        assert task.status == TaskStatus.IN_PROGRESS and task.block_kind is task.blocked_on_job_ids is None
+        assert not audit(org, action) and not audit(org, "completion_report")
+        assert org.orchestrator._queue._queue.empty()
+        if kind != "absent":
+            assert db.fetch_one_readonly("SELECT state FROM task_completion_recoveries")[0] == "callback_accepted"
+
+    async def sweep(minutes: int, dead: bool = True) -> None:
+        with patch.object(zombie_reaper, "_pid_is_dead", return_value=dead):
+            await asyncio.to_thread(zombie_reaper._sweep_org_zombies, db, now=now+timedelta(minutes=minutes),
+                                    uptime=1000, warm_up_seconds=0, orchestrator=org.orchestrator)
+
+    unconsumed()
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        await sweep(6, dead=False)
+        unconsumed()
+        assert db.get_task(PREDECESSOR).zombie_flagged_at is None
+        await sweep(6)
+        unconsumed()
+        assert len(audit(org, "zombie_flagged")) == 1 and not notice.called
+        if kind == "absent":
+            await sweep(1440)
+            await sweep(2880)
+            assert db.get_task(PREDECESSOR).status == TaskStatus.CANCELLED and not notice.called
+            return
+        row, = db.get_task_results(PREDECESSOR)
+        sid = row["session_id"]
+        if kind == "mismatch":
+            db.insert_task_result(PREDECESSOR, "worker", sid, "Unrelated later diagnostic", 90)
+            assert db.get_callback_result_id(PREDECESSOR, "worker", sid) != row["id"]
+        if kind == "missing_result":
+            with db.task_transition_transaction():
+                db.execute("UPDATE task_completion_recoveries SET accepted_result_id=?", (row["id"] + 1,))
+        if kind in ("mismatch", "missing_result", "stale", "late"):
+            # Lose ownership either before selection or at the real park writer.
+            target, method = ((db, "consume_accepted_blocked_task_completion_recovery") if kind == "late"
+                              else (zombie_reaper, "_consume_zombie_fingerprint"))
+            consume = getattr(target, method)
+            before = []
+
+            def race(*args: Any, **kwargs: Any) -> object:
+                if kind in ("stale", "late"):
+                    db.update_task(PREDECESSOR, current_session_id="replacement", zombie_flagged_at=OLD.isoformat())
+                before.append(interruption_rows(db))
+                return consume(*args, **kwargs)
+
+            with patch.object(target, method, race):
+                await sweep(7)
+            unconsumed()
+            assert before == [interruption_rows(db)] and not notice.called
+            return
+        await sweep(7)
+        await sweep(8)
+        assert notice.call_count == int(not park)
+    ledger = db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
+    assert (ledger["state"], ledger["accepted_result_id"], ledger["accepted_result_session_id"]) == (
+        "callback_consumed", row["id"], sid)
+    task = db.get_task(PREDECESSOR)
+    assert task.zombie_flagged_at is None and len(audit(org, "zombie_cleared")) == 1
+    completion, = audit(org, "completion_report")
+    assert completion["agent"] == "worker" and completion["payload"]["output_summary"] == body["output_summary"]
+    assert org.orchestrator._queue._queue.empty()
+    event, = audit(org, action)
+    if park:
+        assert task.status == TaskStatus.IN_PROGRESS and task.block_kind.value == "blocked_on_job"
+        assert json.loads(task.blocked_on_job_ids) == ["A"] and task.note == body["output_summary"]
+        assert event["payload"] == dict(agent="worker", blocking_job_ids=["A"], output_summary_excerpt=task.note)
+    else:
+        assert task.status == TaskStatus.ESCALATED and task.block_kind is None
+        if kind == "diagnostic":
+            reason = ("Task owner omitted the `decision` field and its `output_summary` is not JSON. "
+                      "The completion payload must include a `decision` object (delegate/done/escalate/fanout). "
+                      "Preview: 'Current recovery diagnostic'")
+            assert event["payload"] == dict(reason=reason)
+        else:
+            fields = body["decision"]["escalation"]
+            reason = "\n".join(fields[key] for key in ("trigger", "blocked_work", "authority_gap"))
+            assert event["payload"] == dict(reason=reason, result_id=row["id"], session_id=sid)
+        assert task.note == reason
+        notice.assert_called_once_with(task_id=PREDECESSOR, agent="worker", reason=reason,
+                                       last_summary=body["output_summary"])
+    org = restart_queue(org, client)
+    with patch.object(org.orchestrator, "notify_escalated") as replay:
+        await asyncio.to_thread(_sweep_on_startup, org.db, org.orchestrator._queue, org.slug, org.orchestrator)
+    assert not replay.called and org.orchestrator._queue._queue.empty()
+    assert org.db.get_task(PREDECESSOR) == task and audit(org, action) == [event]
+    assert audit(org, "completion_report") == [completion]
+    assert org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries") == ledger
+    if not park:
+        continue_api.attach(org)
+        await continue_api.win("Retry")
 
 
 # THR-461. Real request admission and writer, no lifespan or queue workers.

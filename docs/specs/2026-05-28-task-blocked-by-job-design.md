@@ -18,7 +18,10 @@ the previous SID before binding. Duplicate hints grant no second claim.
 For an accepted ordinary recovery wait, the park writer also commits the
 completion report and consumes the recovery ledger. Inline exit leaves
 the receipt to that writer so an interrupted park can retry from the
-accepted callback. Startup matches a historical SQL NULL summary to the
+accepted callback. A flagged dead session with a matching recovery result
+uses this same writer on the periodic sweep. Startup then sees the consumed
+receipt and checks job readiness without parking the task a second time.
+Startup matches a historical SQL NULL summary to the
 reconstructed empty string without modifying the result or relaxing identity.
 
 An older binary could retain IDs after resume. Only an otherwise winning
