@@ -66,6 +66,28 @@ deadline returns no IDs. Comparison shares the caller's remaining time and
 discards partial results on expiry. The caller owns eligibility, revision and
 access rechecks, keyword fallback, deduplication, packing and impression order.
 
+## Founder Continue (THR-461)
+
+For ordinary `POST /tasks/{task_id}/resolve-escalation` with decision
+`continue`, the first read pairs the full task record with the latest
+`audit_log.id` for that exact task and action `escalation`. No receipt
+is a valid legacy value. A later receipt identifies a different episode
+even if the row, reason and time all match. Other audit traffic is irrelevant.
+
+Content admission finishes before the writer. Under the org lock, origin
+gate, move gate and DB lock, one `BEGIN IMMEDIATE` transaction checks the
+inherited hold, unchanged record and episode, escalated status, absence of a
+cancellation stamp, direct children and turn ownership. A landed result
+does not close an open child. The owner-checked update keeps the ID, step
+and session, sets pending, refreshes the update time and clears the block kind
+and zombie flag. The note uses the trimmed rationale. The existing
+`escalation_resolved` receipt keeps the original rationale. Both writes
+commit together. A refusal or rollback publishes nothing.
+
+After release the winner calls the attached publisher once. If interrupted
+after commit and before publication, startup can rediscover the pending
+task. The ordinary claim still arbitrates duplicate deliveries.
+
 ## Founder cancellation and delegated parent wake
 
 After the founder task-cancel route commits, it calls the existing parent-wake

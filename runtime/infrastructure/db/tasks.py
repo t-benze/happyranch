@@ -5564,6 +5564,21 @@ class TasksMixin:
             (successor_id,),
         ).fetchall()]
 
+    def get_continue_snapshot(self, task_id: str) -> tuple[TaskRecord | None, int | None]:
+        """Read one task and its current escalation ID in the same SQLite snapshot.
+
+        A later episode can have the identical row and reason. Legacy tasks
+        without an escalation receipt must still match absence at write time.
+        The read view joins the resolution writer when rechecking.
+        """
+        with self.coherent_read_view():
+            task = self.get_task(task_id)
+            event = self.execute(
+                """SELECT id FROM audit_log WHERE task_id = ? AND action = 'escalation'
+                   ORDER BY id DESC LIMIT 1""", (task_id,),
+            ).fetchone()
+            return task, event["id"] if event is not None else None
+
     @contextmanager
     def thread_continuation_transaction(self) -> Iterator[None]:
         """Own successor, supersession and replay proof under one writer lock.

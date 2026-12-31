@@ -3468,6 +3468,12 @@ in progress. This catches a later commit even if the completion beat came
 early. Refresh stops on another escalation, terminal status or unmount.
 A delayed recall cannot restore a resolved request or hide a new one.
 
+A 409 `task_not_escalated` can also mean the record or escalation changed
+during Continue, or that the task carries a cancellation stamp. Refresh the
+task before deciding again. An inherited hold returns `root_paused`.
+An open direct child returns `cannot_continue_live_children` even after its
+report lands. These refusals leave the winning state and receipts intact.
+
 A 409 `cannot_continue_generation_fenced` leaves the escalation open.
 An active v1 envelope, reserved generation or accepted recovery can still
 own the prior turn. The task dialog and Waiting on you keep the rationale,

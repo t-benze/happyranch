@@ -2208,7 +2208,10 @@ async def resolve_escalation_in_process(
 
         if decision not in ("supersede", "continue"):
             raise HTTPException(status_code=400, detail={"code": "invalid_decision"})
-        task = org.db.get_task(task_id)
+        if decision == "continue":
+            task, episode = org.db.get_continue_snapshot(task_id)
+        else:
+            task = org.db.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
         assert_origin_unheld(org, task_id)
@@ -2351,24 +2354,21 @@ async def resolve_escalation_in_process(
             return TaskStatus.SUPERSEDED.value
 
         # --- continue ---
-        # Fail-closed gating (THR-080 memo §3): NEVER continue a task with
-        # live children or terminal status.
-        if _has_live_children(org, task_id):
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "cannot_continue_live_children",
-                    "remedy": "Use supersede to mint a successor task instead.",
-                },
-            )
-
-        # continue sends the task back to PENDING with the rationale on `note`.
-        verb = "continued"
-        resolved_note = f"{actor} {verb}: {trimmed}" if trimmed else f"{actor} {verb}"
+        resolved_note = f"{actor} continued: {trimmed}" if trimmed else f"{actor} continued"
         async with org.db_lock:
-            with origin_guard(org, task_id), org.db._lock:
-                if org.db.get_task(task_id) != task:
+            with origin_guard(org, task_id), org.db.thread_continuation_transaction():
+                # The origin gate precedes BEGIN IMMEDIATE. Recheck inherited
+                # holds and every mutable prerequisite in the writer snapshot.
+                assert_origin_unheld(org, task_id)
+                current, current_episode = org.db.get_continue_snapshot(task_id)
+                if (current != task or current_episode != episode
+                        or current.status != TaskStatus.ESCALATED or current.cancelled_at is not None):
                     raise HTTPException(status_code=409, detail={"code": "task_not_escalated"})
+                if _has_live_children(org, task_id):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "cannot_continue_live_children",
+                        "remedy": "Use supersede to mint a successor task instead.",
+                    })
                 # A prior admitted generation can retire only through its
                 # authenticated spend while still in progress. Never turn an
                 # unresolved fence into an undispatchable pending root.
@@ -2383,11 +2383,12 @@ async def resolve_escalation_in_process(
                     })
                 new_status = TaskStatus.PENDING
                 # The next session needs its own first observation and TTL.
-                org.db.update_task(task_id, status=new_status, block_kind=None, note=resolved_note,
-                                   zombie_flagged_at=None)
+                org.db.update_task_uncommitted(
+                    task_id, status=new_status, block_kind=None, note=resolved_note, zombie_flagged_at=None,
+                )
                 AuditLogger(org.db).log_escalation_resolved(
                     task_id=task_id, decision=decision, rationale=rationale,
-                    actor=actor, thread_id=thread_id, resolution_path=resolution_path,
+                    actor=actor, thread_id=thread_id, resolution_path=resolution_path, uncommitted=True,
                 )
         # Re-enqueue self. The manager's next step sees the rationale via the
         # escalation-resolved prompt header.
