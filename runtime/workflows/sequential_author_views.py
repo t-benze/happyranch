@@ -13,6 +13,7 @@ from runtime.workflows.sequential_history import (
 )
 from runtime.workflows.sequential_release import STAGED_GENERIC
 from runtime.workflows.sequential_setup_history import current_settings, read_selected_pins, read_setup_history
+from runtime.workflows.sequential_task_history import _in
 from runtime.workflows.sequential_views import ProjectionRefusal
 
 
@@ -123,6 +124,15 @@ def _list(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, key: str) ->
         # An exhausted continuation still checks native keys and the schema marker.
         catalog = check(frozenset(), catalog=not key)
         rows.extend(row for row in catalog if (row['identity'], row['version']) in STAGED_GENERIC)
+    # _project audits retirements by identity. A damaged identity can hide
+    # that link, so also check the reverse references for this page together.
+    if rows:
+        identities = {row['id']: row['identity'] for row in rows}
+        where, args = _in('definition_id', set(identities))
+        for link in _engine_rows(conn, 'workflow_seq_retirements', budget, where, args,
+                                 columns=('org_slug', 'identity', 'definition_id')):
+            _require(link['org_slug'] == slug and link['identity'] == identities[link['definition_id']],
+                     'author_pin_conflict')
     result = []
     for row in rows:
         verified = check(frozenset({row['id']}))

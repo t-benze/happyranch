@@ -1956,6 +1956,10 @@ The reader verifies the literal layout, native key shapes, schema marker
 and Coding settings boundary. It checks release reservations on page one
 and validates the selected head, publication and settings receipts, current
 settings, original creator and any retirement before exposing a row.
+On every page, a retirement found by workflow identity must name that
+head, and a retirement referencing the head's definition ID must match its
+organization and identity. A mismatch refuses the whole page with HTTP 409
+`sequential_history_unverified`.
 
 No list request probes run, ownership, retained document or Coding history,
 native task or result rows, jobs or historical audit data. There is no

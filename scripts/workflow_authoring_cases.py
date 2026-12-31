@@ -1049,13 +1049,13 @@ async def author_list(ns: dict, f: Any, state: Any, other: Any = None) -> None:
     update = "UPDATE tasks SET brief=? WHERE id='bulk-0'"
     with conn:
         assert conn.execute(update, ('same',)).rowcount == 1
-    assert await page(label='same commit') == first
+    await catalog('same commit')
     with closing(sqlite3.connect(f.db.path)) as writer, writer:
         assert writer.execute(update, ('external',)).rowcount == 1
-    assert await page(label='other commit') == first
+    await catalog('other commit')
     with rollback_damage(conn):
         conn.execute(update, ('joined',))
-        assert await page(label='joined') == first
+        await catalog('joined')
     assert conn.execute("SELECT brief FROM tasks WHERE id='bulk-0'").fetchone()[0] == 'external'
     print('PASS S01 S02 matched list, post-write and rollback')
 
@@ -1101,7 +1101,27 @@ async def author_list(ns: dict, f: Any, state: Any, other: Any = None) -> None:
             assert await page() == first
         print('PASS S05 clean, damaged and repaired native assignment, retained result, outbox')
 
-    for i, item in enumerate((a, b, e, release), 10):
+    await request(f, PATH+'retire', retire(a, 10))
+    # Move only the retirement identity to E on another page. Both the
+    # retired definition and the wrongly named head must fail closed.
+    without_a = dict(workflows=[summary(b), summary(release)], next_after=b['identity'])
+    check_history(conn)
+    for item, after, expected in ((a, '', without_a), (c, b['identity'], middle)):
+        assert await page(after) == expected
+        assert await page(d['identity']) == last
+        with rollback_damage(conn):
+            change('retirements', 'UPDATE workflow_seq_retirements SET identity=? WHERE definition_id=?',
+                   (e['identity'], item['definition_id']))
+            assert not conn.execute('PRAGMA foreign_key_check(workflow_seq_retirements)').fetchone()
+            refused(lambda: check_history(conn), 'author_pin_conflict')
+            await page(after, status=409, code='sequential_history_unverified')
+            await page(d['identity'], status=409, code='sequential_history_unverified')
+        check_history(conn)
+        assert await page(after) == expected
+        assert await page(d['identity']) == last
+        print('PASS S04 retirement identity, clean/damaged/restored', 'continuation' if after else 'first', layout)
+
+    for i, item in enumerate((b, e, release), 11):
         await request(f, PATH+'retire', retire(item, i))
     assert await request(f, PATH+'operations?operation_key='+a['operation_key']) == a
     assert await page() == dict(workflows=[], next_after=b['identity'])

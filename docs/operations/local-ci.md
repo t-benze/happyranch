@@ -7732,8 +7732,11 @@ node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 The focused `--s7a=author_routes` case above uses released, no-start
 fixtures. It pairs SQLite READ observations with the locked statement
 trace, checks paginated results across storage layouts and verifies that
-the complete reader still rejects unrelated history damage. Run the full
-case as a durable job. The separate settings GET is a positive control.
+the complete reader still rejects unrelated history damage. It also moves
+one retirement at a time to a different identity while keeping the definition
+ID intact. The original and wrongly named pages must both refuse the read.
+Rollback restores the exact visible rows and cursors. Run the full case as a
+durable job. The separate settings GET is a positive control.
 
 Use the existing workflow-setup browser runner with the ordinary local
 build and private `first_save` settings export. The list cases supply their
