@@ -25,13 +25,14 @@ Latest == {r \in Items(history) : HasFile(r) /\
     ~\E later \in Items(history) : HasFile(later) /\ later.slot > r.slot}
 
 Init ==
-    /\ kind \in {"schedule", "wake"} /\ epoch = 1 /\ changed = FALSE
+    /\ kind \in {"schedule", "wake"} /\ epoch = 1 /\ changed = "initial"
     /\ phase = "open" /\ work = {} /\ history = <<>>
     /\ roots = <<>> /\ links = <<>> /\ audit = <<>>
     /\ stages = {} /\ visible = {} /\ queued = {} /\ claimed = {} /\ lost = FALSE
 
 Change ==
-    /\ phase = "open" /\ ~changed /\ changed' = TRUE
+    /\ phase = "open" /\ changed = "initial"
+    /\ changed' \in IF kind = "schedule" THEN {"renewed", "replaced"} ELSE {"replaced"}
     /\ UNCHANGED <<kind, epoch, phase, work, history, roots, links, audit,
                    stages, visible, queued, claimed, lost>>
 
@@ -39,14 +40,23 @@ Change ==
 \* A routine fault has already rolled back the failing routine's savepoint.
 Prepare(r) ==
     /\ phase = "open"
-    /\ r.winner # "A" \/ (epoch = 1 /\ ~changed) \/ Fault = "stale"
+    /\ r.winner # "A" \/ (epoch = 1 /\ changed = "initial") \/ Fault = "stale"
     /\ phase' = "writing" /\ work' = {r}
-    /\ stages' = IF HasFile(r) THEN stages \cup {r} ELSE stages
+    /\ stages' = IF HasFile(r) /\ Fault # "stage" THEN stages \cup {r} ELSE stages
     /\ roots' = IF Fault = "early" THEN roots \o r.ids ELSE roots
     /\ UNCHANGED <<kind, epoch, changed, history, links, audit, visible, queued, claimed, lost>>
 
+\* A renewal invalidates stale callback inputs but retains the original
+\* producer. After replacement or advancement only a fresh tail can settle.
+OriginalTail ==
+    /\ epoch = 1 /\ changed # "replaced"
+    /\ changed # "renewed" \/ Fault # "renewal"
+    /\ \E reason \in {"timeout", "noCallback", "failure"} : Prepare(Result("tail", 0, reason))
+
 Select ==
-    \/ \E reason \in {"timeout", "noCallback", "failure"} : Prepare(Result("tail", 0, reason))
+    \/ OriginalTail
+    \/ /\ epoch # 1 \/ changed = "replaced"
+       /\ \E reason \in {"timeout", "noCallback", "failure"} : Prepare(Result("tail", 0, reason))
     \/ \E who \in {"A", "B"} :
         IF kind = "schedule" THEN
             \E s \in {"armed", "fired", "expired", "noNext"} : Prepare(Result(who, 1, s))
@@ -79,7 +89,7 @@ Advance ==
 Publish ==
     /\ phase \in {"done", "recovered"}
     /\ \E r \in stages :
-        /\ visible' = IF r \in Latest \/ Fault = "unbound" THEN {r} ELSE visible
+        /\ visible' = IF (r \in Latest /\ Fault # "discard") \/ Fault = "unbound" THEN {r} ELSE visible
         /\ stages' = stages \ {r}
     /\ UNCHANGED <<kind, epoch, changed, phase, work, history, roots, links, audit,
                    queued, claimed, lost>>
@@ -113,13 +123,16 @@ Downgrade ==
 Next == Change \/ Select \/ Commit \/ Abort \/ Advance \/ Publish \/ Dispatch
         \/ Crash \/ Sweep \/ Claim \/ Downgrade \/ UNCHANGED vars
 
+\* A returned producer cannot silently skip its still-eligible renewal.
+TailEnabled ==
+    (phase = "open" /\ epoch = 1 /\ changed = "renewed") => ENABLED OriginalTail
 Exact ==
     /\ roots = links /\ Len(history) = Len(audit)
     /\ roots = (IF Len(history) >= 1 THEN history[1].ids ELSE <<>>)
                 \o (IF Len(history) = 2 THEN history[2].ids ELSE <<>>)
     /\ \A i \in DOMAIN history :
         /\ history[i].slot = i /\ audit[i] = Receipts(history[i])
-        /\ history[i].winner = "A" => (i = 1 /\ ~history[i].revision)
+        /\ history[i].winner = "A" => (i = 1 /\ history[i].revision = "initial")
 SafeFile ==
     /\ visible \subseteq Items(history)
     /\ \A r \in visible : HasFile(r)

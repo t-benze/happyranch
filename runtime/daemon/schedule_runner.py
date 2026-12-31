@@ -14,7 +14,7 @@ that transitions the row.
 from __future__ import annotations
 
 from runtime.daemon.selection import select_producer
-from runtime.daemon.scheduled_spawn import occurrence_writer
+from runtime.daemon.scheduled_spawn import live_owner, occurrence_writer
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from runtime.daemon.org_state import OrgState
     from runtime.infrastructure.schedule_store import ScheduleStore
     from runtime.orchestrator.executors import ExecutorResult
+    from runtime.orchestrator.producer_move import ProducerPreparation
 
 from runtime.config import Settings, settings as global_settings
 from runtime.daemon.dream_runner import _is_timeout
@@ -89,20 +90,33 @@ def _failure_transition(store: ScheduleStore, record: ScheduleRecord, now: datet
         store._update_uncommitted(record.id, status=ScheduleStatus.ARMED, active=1, fire_at=next_fire, error=error, updated_at=now)
 
 
-def _fail_schedule(org_state: OrgState, record: ScheduleRecord, error: str, *, timeout: bool = False) -> None:
+def _fail_schedule(
+    org_state: OrgState, record: ScheduleRecord, error: str, *,
+    owner: ProducerPreparation | None, timeout: bool = False,
+) -> None:
     store = org_state.db.schedules
     with occurrence_writer(org_state.db):
-        # FIRING alone is insufficient. A failed series can be firing again
-        # at a later instant without having advanced its successful count.
-        if record.status != ScheduleStatus.FIRING or store.get(record.id) != record:
+        # A renewal begun while ARMED can land after claim. Match the native
+        # occurrence and owner, then use the protected row for recurrence.
+        current = store.get(record.id)
+        if (
+            current is None or current.status != ScheduleStatus.FIRING
+            or record.status != ScheduleStatus.FIRING
+            or current.fire_at != record.fire_at or current.fire_count != record.fire_count
+            or current.agent_name != record.agent_name or current.team != record.team
+            or current.session_id != record.session_id
+            or live_owner(org_state.db, "schedule", record.id) is not owner
+        ):
             return
+        if owner is not None:
+            owner.admission.revalidate_uncommitted(owner)
         now = datetime.now(timezone.utc)
-        if timeout and record.kind == ScheduleKind.ONE_SHOT:
-            store._update_uncommitted(record.id, status=ScheduleStatus.TIMEOUT, active=0, error=error, updated_at=now)
+        if timeout and current.kind == ScheduleKind.ONE_SHOT:
+            store._update_uncommitted(current.id, status=ScheduleStatus.TIMEOUT, active=0, error=error, updated_at=now)
         else:
-            _failure_transition(store, record, now, error)
+            _failure_transition(store, current, now, error)
         org_state.db.insert_audit_log_uncommitted(
-            record.id, record.agent_name, "schedule_timeout" if timeout else "schedule_failed", {"reason": error},
+            current.id, current.agent_name, "schedule_timeout" if timeout else "schedule_failed", {"reason": error},
         )
 
 
@@ -228,7 +242,7 @@ async def _run_schedule(
         except ValueError:
             refusal = "invalid_model_provider"
     if refusal is not None:
-        _fail_schedule(org_state, record, refusal)
+        _fail_schedule(org_state, record, refusal, owner=_move_owner)
         return
 
     # Select one canonical snapshot: an atomic save after load_agent must not
@@ -297,7 +311,7 @@ async def _run_schedule(
     except DeferredTeamMove:
         raise
     except Exception as e:
-        _fail_schedule(org_state, record, f"materialization_failed: {e}")
+        _fail_schedule(org_state, record, f"materialization_failed: {e}", owner=_move_owner)
         return
 
     # THR-103: fast-forward-refresh every cloned repo so the agent has
@@ -403,7 +417,7 @@ async def _run_schedule(
         except DeferredTeamMove:
             raise
         except Exception as exc:
-            _fail_schedule(org_state, record, f"launch_spec_failed: {exc}")
+            _fail_schedule(org_state, record, f"launch_spec_failed: {exc}", owner=_move_owner)
             return
     if launch_spec is None:
         from runtime.platform.session_backend import LaunchSpec as _LaunchSpec
@@ -499,12 +513,15 @@ async def _run_schedule(
             scope_id=schedule_id,
         )
 
-    _settle_schedule(org_state, record, result)
+    _settle_schedule(org_state, record, result, owner=_move_owner)
 
 
-def _settle_schedule(org_state: OrgState, record: ScheduleRecord, result: ExecutorResult) -> None:
+def _settle_schedule(
+    org_state: OrgState, record: ScheduleRecord, result: ExecutorResult, *,
+    owner: ProducerPreparation | None,
+) -> None:
     reason = "no_callback" if result.success else str(getattr(result, "error", "") or "executor_failed")
-    _fail_schedule(org_state, record, reason, timeout=not result.success and _is_timeout(result))
+    _fail_schedule(org_state, record, reason, owner=owner, timeout=not result.success and _is_timeout(result))
 
 
 async def run_schedule(

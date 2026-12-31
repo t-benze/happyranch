@@ -12,12 +12,22 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from runtime.org_secrets.names import SecretError
 from runtime.org_secrets.output import current_snapshot, mask_rendered, published_snapshot
 
 if TYPE_CHECKING:
     from runtime.infrastructure.database import Database
+    from runtime.org_secrets.matching import Snapshot
 
 logger = logging.getLogger(__name__)
+
+
+def _render(native: str, prose: str, snapshot: Snapshot) -> str:
+    # The closed diagnostic replaces the entire prose region, including
+    # the closing delimiter. It cannot serve as a durable transcript.
+    if snapshot.availability == "store_unavailable":
+        raise SecretError("store_unavailable", 503)
+    return mask_rendered([(native, True), (prose, False)], snapshot)
 
 
 def _replace(path: Path, data: bytes) -> None:
@@ -133,8 +143,7 @@ class Publication:
                 return  # uncertain commit, retain the verified repair input
             text = data.decode()
             native, prose = text[:boundary], text[boundary:]
-            safe = mask_rendered([(native, True), (prose, False)],
-                                 published_snapshot(self.target.parent.parent))
+            safe = _render(native, prose, published_snapshot(self.target.parent.parent))
             if safe != text:
                 # Persist additional protection even if replace fails again.
                 self.save(receipt, native, safe)
@@ -150,7 +159,7 @@ def write_transcript(target: Path, header: dict, summary: str, *,
     root = target.parent.parent
     snapshot = current_snapshot(root) if pending is None else published_snapshot(root)
     native = f"---\n{yaml.safe_dump(header, sort_keys=False)}"
-    rendered = mask_rendered([(native, True), (f"---\n\n{summary}\n", False)], snapshot)
+    rendered = _render(native, f"---\n\n{summary}\n", snapshot)
     if pending is None:
         _replace(target, rendered.encode())
     else:

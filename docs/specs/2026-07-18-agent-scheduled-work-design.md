@@ -252,9 +252,14 @@ case. A successful dispatch clears stale session and error fields, retaining
 any new recurrence error. The response reports `completed` for fired or
 re-armed schedules, otherwise `expired` or `failed`.
 
-A runner can settle only its original, still-firing occurrence. Failure,
-timeout and success without a callback record one outcome without adding a
-root or consuming a success. Repeats advance past the attempt or reach
+A runner can settle only its original, still-firing occurrence. Renewal
+may read an armed row before claim and finish after the runner starts.
+Under the writer, match the schedule ID, fire instant, successful count
+and owner, including the native producer. Use the current recurrence
+and review limits even if renewal changed the expiry, indefinite flag or
+update time. Callback admission still requires the full selected input.
+Failure, timeout and success without a callback record one outcome without
+adding a root or consuming a success. Repeats advance past the attempt or reach
 their existing end, expiry or failure boundary. Startup fails abandoned
 firings with `daemon_restart` and preserves uncertain producer ownership.
 
@@ -262,10 +267,14 @@ The callback stages already masked Markdown privately before commit.
 The public `schedules/<id>.md` records the full ordered ID history and the
 winning summary. Its status is `fired` for a completed dispatch, otherwise
 the response status. Publication uses atomic replacement after commit.
-A destination failure logs the schedule ID and leaves the normal response
-and delivery intact. The joined startup source pass verifies pending bytes
-and the native header boundary against committed source history, root and
-ordered receipts. It rejects abandoned or superseded evidence, reapplies
+If the masking store is unavailable at staging, abort the acceptance and
+return the closed 503 response. After commit, the same outage defers
+publication or repair, retaining the verified masked winner and any prior
+destination. A healthy startup retries with current protection. Either
+an outage after commit or a destination failure logs the schedule ID
+and leaves the normal response and delivery intact. The joined startup
+source pass verifies pending bytes and the native header boundary against
+committed source history, root and ordered receipts. It rejects abandoned or superseded evidence, reapplies
 current masking to the protected rendering and never recreates work. The
 ordinary pending-task sweep handles queue loss independently.
 

@@ -789,13 +789,13 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.audits(), [("worker", *start), ("worker",
                                       "work_hour_timeout" if wake else "schedule_timeout", dict(reason="timed out"))])
 
-    def settle(self, record: Any, reason: str, *, fallback: bool = False) -> None:
+    def settle(self, record: Any, reason: str, *, fallback: bool = False, owner: Any = None) -> None:
         result = SimpleNamespace(success=reason == "no_callback", error=reason, token_usage=None,
                                  session_id="fallback", agent_session_id=None if fallback else "agent-result")
         if self.wake:
             wake_runner._settle_wake(self.org, record, result)
         else:
-            schedule_runner._settle_schedule(self.org, record, result)
+            schedule_runner._settle_schedule(self.org, record, result, owner=owner)
 
     async def test_S02_W05_callback_first(self) -> None:
         for wake, count in ((False, 1), (True, 3), (True, 1), (True, 0)):
@@ -818,7 +818,7 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                     before = self.observed()
                     Clock.at += DAY
                     for reason in RESULTS:
-                        await asyncio.to_thread(self.settle, initial, reason)
+                        await asyncio.to_thread(self.settle, initial, reason, owner=producer)
                         self.assertEqual(before, self.observed(), reason)
                     producer.finish()
                     await self.cold(ROOTS[:count])
@@ -863,6 +863,116 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                         self.settle(initial, "executor fault")
                         self.assertEqual([self.observed()], committed)
                         await self.cold([])
+
+    async def test_S02_S07_renewal(self) -> None:
+        from runtime.orchestrator import schedule_service
+
+        for reason in (*RESULTS, "callback"):
+            indefinite = reason == "executor fault"
+            rule = WEEKLY if indefinite else DAILY
+            due = DUE + (7 if indefinite else 1) * DAY
+            with self.subTest(reason=reason):
+                async with self.case(False, status="armed", rule=rule, history=True, expires_at=NOW):
+                    service = schedule_service.ScheduleService(self.db)
+                    queue = self.org.schedule_queue
+                    update = self.db.schedules.update
+                    ready, resume, renewed = threading.Event(), threading.Event(), threading.Event()
+                    Clock.at = DUE
+
+                    def pause(key: str, **fields: Any) -> None:
+                        # Real renew passed its ARMED read. No writer is held here.
+                        ready.set()
+                        self.assertTrue(resume.wait(5))
+                        update(key, **fields)
+
+                    def renew() -> ScheduleRecord:
+                        try:
+                            return service.renew(SID, "worker", indefinite=indefinite)
+                        finally:
+                            renewed.set()
+
+                    def run(*args: Any, **kwargs: Any) -> SimpleNamespace:
+                        # The shipping runner has already captured the claimed row.
+                        self.assertEqual(self.record(), first)
+                        resume.set()
+                        self.assertTrue(renewed.wait(5))
+                        result = SimpleNamespace(success=reason == "no_callback", error=reason,
+                                                 token_usage=None, session_id="executor-result")
+                        return SimpleNamespace(payload=SimpleNamespace(payload=result))
+
+                    with ExitStack() as stack:
+                        stack.enter_context(patch.object(schedule_service, "_now", return_value=NOW))
+                        stack.enter_context(patch.object(self.db.schedules, "update", pause))
+                        writer = asyncio.create_task(asyncio.to_thread(renew))
+                        try:
+                            self.assertTrue(await asyncio.to_thread(ready.wait, 5))
+                            self.assertEqual(schedule_due_schedules(org=self.org, now=DUE), 1)
+                            job = await asyncio.wait_for(queue.get(), 5)
+                            self.assertEqual(job, ScheduleJob("alpha", SID))
+                            first = self.record()
+                            self.assertEqual((first.status, first.expires_at), ("firing", NOW))
+                            Clock.at = NOW
+                            if reason == "callback":
+                                resume.set()
+                            else:
+                                for name in ("refresh_session_instructions", "materialize_workspace_skills",
+                                             "validate_workspace_skills_integrity"):
+                                    stack.enter_context(patch.object(schedule_runner, name, return_value=[]))
+                                stack.enter_context(patch.object(schedule_runner, "refresh_workspace_repos_async",
+                                                                 AsyncMock(return_value={})))
+                                host = SimpleNamespace(probe=lambda: SimpleNamespace(backend="passthrough"), run=run)
+                                await schedule_runner.run_schedule(
+                                    org_state=self.org, schedule_id=SID, settings=self.org.orchestrator._settings,
+                                    executor_factory=lambda *a: SimpleNamespace(), host_supervisor=host)
+                        finally:
+                            resume.set()
+                            current = await writer
+                    queue.release(job)
+                    expiry = NOW if indefinite else NOW + 90 * DAY
+                    self.assertEqual(current, first.model_copy(update=dict(
+                        updated_at=NOW, expires_at=expiry, indefinite=int(indefinite))))
+                    if reason == "callback":
+                        self.assertEqual((await self.post())["spawned_task_ids"], ROOTS[1:2])
+                        before = self.observed()
+                        self.settle(first, "timed out")
+                        self.assertEqual(self.observed(), before)
+                        self.delivered(ROOTS[1:2])
+                        continue
+                    self.assertEqual(self.record(), current.model_copy(update=dict(
+                        status="armed", fire_at=due, error=reason)), "renewal stranded or expired this firing")
+                    action = "schedule_timeout" if reason == "timed out" else "schedule_failed"
+                    audits = self.audits()
+                    self.assertEqual([a[1] for a in audits], [
+                        "schedule_claimed", "producer_move_lifecycle", "schedule_fired", "schedule_preparation",
+                        "schedule_renewed", action, "producer_move_lifecycle"])
+                    self.assertEqual(audits[-2], ("worker", action, dict(reason=reason)))
+                    self.assertFalse(audits[1][2]["producer_settled"])
+                    self.assertTrue(audits[-1][2]["producer_settled"])
+                    self.assertEqual(audits[1][2]["occurrence_id"], audits[-1][2]["occurrence_id"])
+                    self.assertFalse(saved(self.org.root))
+                    self.delivered([])
+                    await self.replay()
+                    Clock.at = due
+                    self.assertEqual(schedule_due_schedules(org=self.org, now=due), 1)
+                    self.assertEqual(await asyncio.wait_for(queue.get(), 5), job)
+                    queue.release(job)
+                    self.assertEqual((self.record().status, self.record().fire_count), ("firing", first.fire_count))
+                    before = self.observed()
+                    self.settle(first, reason)
+                    self.assertEqual(self.observed(), before)
+                    self.assertEqual((await self.post())["spawned_task_ids"], ROOTS[1:2])
+                    self.delivered(ROOTS[1:2])
+
+    async def test_S02_S07_owner_change(self) -> None:
+        async with self.case(False):
+            first = self.record()
+            owner = owner_for(self.db).reserve("schedule", SID)
+            try:
+                before = self.observed()
+                self.settle(first, "no_callback")
+                self.assertEqual(self.observed(), before, "old tail settled a new producer's firing")
+            finally:
+                owner.finish()
 
     async def test_S02_S07_failed_repeat(self) -> None:
         for rule in (WEEKLY, DAILY):
@@ -1028,6 +1138,95 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                             await self.cold(ROOTS)
                         else:
                             await self.abandoned()
+
+    async def test_S03_S05_W04_unavailable(self) -> None:
+        from runtime.org_secrets.output import publish_snapshot
+
+        for wake in (False, True):
+            for fault in ("stage", "publish", "repair"):
+                with self.subTest(wake=wake, fault=fault):
+                    async with self.case(wake, **({} if wake else dict(rule=DAILY, history=True))):
+                        ids = ROOTS if wake else ROOTS[1:2]
+                        summary = "hide-old • keep • hide-new"
+                        root = self.org.root.resolve()
+                        store = store_for(root)
+                        route = work_hours if wake else schedules
+                        admit, replace = route.admit_async, os.replace
+                        self.target.parent.mkdir(exist_ok=True)
+                        self.target.write_bytes(b"older\n")
+                        before = self.observed()
+                        staged, errors = [], []
+
+                        def snapshot_now() -> Snapshot:
+                            if fault == "stage":
+                                raise SecretError("store_unavailable", 503)
+                            current = Snapshot(3, "available", (match,))
+                            publish_snapshot(root, current)
+                            return current
+
+                        async def rotate(*args: Any) -> Snapshot:
+                            admitted = await admit(*args)
+                            stack.enter_context(patch.object(store, "content_snapshot", snapshot_now))
+                            return admitted
+
+                        def install(src: Any, dst: Any) -> None:
+                            if Path(dst) == self.target and fault == "repair":
+                                # Remove the temporary name before the real destination syscall.
+                                replace(src, self.scratch / "lost")
+                                try:
+                                    replace(src, dst)
+                                except FileNotFoundError as exc:
+                                    errors.append(exc.errno)
+                                    raise
+                            replace(src, dst)
+                            if Path(dst).parent.name == ".pending":
+                                staged.append(Path(dst).read_bytes())
+                                if fault == "publish":
+                                    publish_snapshot(root, Snapshot(4, "store_unavailable", ()))
+
+                        match = b"hide-old"
+                        with ExitStack() as stack:
+                            stack.enter_context(patch.object(route, "admit_async", rotate))
+                            stack.enter_context(patch("os.replace", install))
+                            if fault == "stage":
+                                response = await self.client.post(self.url, json=payload(wake, summary))
+                                self.assertEqual(response.status_code, 503)
+                                self.assertEqual(response.headers["cache-control"], "no-store")
+                                self.assertEqual(response.json()["detail"]["code"], "store_unavailable")
+                                self.assertNotIn("hide-old", response.text)
+                                self.assertEqual(self.observed(), before)
+                                self.assertEqual(staged, [])
+                                self.delivered([])
+                                continue
+                            with self.assertLogs("runtime.daemon.scheduled_transcripts", "WARNING") as logs:
+                                reply = await self.post(summary=summary)
+                        self.assertEqual(reply, {("work_hour_id" if wake else "schedule_id"): self.key,
+                                                 "spawned_task_ids": ids, "status": "completed"})
+                        self.assertEqual(errors, [errno.ENOENT] if fault == "repair" else [])
+                        self.assertEqual([r.getMessage() for r in logs.records],
+                                         [f"Scheduled transcript publication deferred for {self.key}"])
+                        self.delivered(ids)
+                        original, = staged
+                        self.assertNotIn(match, original)
+                        self.assertIn(b"[REDACTED_ORG_SECRET]", original)
+                        self.assertIn(b"keep", original)
+                        pending, = (self.target.parent / ".pending").iterdir()
+                        self.assertEqual(pending.read_bytes(), original)
+                        self.assertEqual(self.target.read_bytes(), b"older\n")
+                        committed = self.observed()
+                        with patch.object(store, "content_snapshot", side_effect=SecretError("store_unavailable", 503)):
+                            with self.assertLogs("runtime.daemon.scheduled_transcripts", "WARNING") as deferred:
+                                await _recover_startup_sources(self.state)
+                        self.assertEqual([r.getMessage() for r in deferred.records],
+                                         [f"Scheduled transcript publication deferred for {self.key}"])
+                        self.assertEqual(self.observed(), committed, "unavailable refresh consumed the masked winner")
+                        match = b"hide-new"
+                        with patch.object(store, "content_snapshot", snapshot_now):
+                            await self.cold(ids)
+                        self.transcript(ROOTS if wake else ROOTS[:2],
+                                        "[REDACTED_ORG_SECRET] • keep • [REDACTED_ORG_SECRET]",
+                                        "completed" if wake else "fired")
+                        self.assertFalse(pending.exists())
 
     async def test_S03_S05_W04_protection(self) -> None:
         from runtime.org_secrets.output import publish_snapshot

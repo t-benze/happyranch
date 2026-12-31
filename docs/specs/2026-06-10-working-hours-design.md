@@ -251,6 +251,10 @@ Daemon-side handling of `work-hours spawn`:
    winning IDs and delivery. Startup verifies the staged bytes and header
    boundary against the completed slot, root and ordered receipts. Repair
    reapplies current protection without recovering previously redacted prose.
+   If the masking store is unavailable during staging, roll back the full
+   success and return the closed 503 response. After commit, defer publication
+   or repair with a wake ID warning. Preserve the masked stage, prior destination,
+   winning response and delivery. Retry at healthy startup.
 
 The CLI reads `--from-file` and forwards the validated body to the daemon; the daemon performs task creation server-side so task births stay daemon-authoritative. The wake session never calls `create_task` directly.
 
