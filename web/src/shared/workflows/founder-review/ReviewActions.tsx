@@ -165,7 +165,7 @@ export function ReviewActions({ review, runLabel, copy, draft, setDraft, onDecid
                   });
                 }}>
                 {Icon && <Icon aria-hidden="true" />}<span className="min-w-0 wrap-anywhere">{choice.label}</span>
-                <span className={`shrink-0 rounded-sm px-1 text-xs ${forward ? 'bg-current/20 leading-4.75' : 'bg-surface-sunken border-border-default border leading-4.25'}`}>v{identity.version}</span>
+                <span className={`shrink-0 rounded-sm px-1 text-xs ${forward ? 'bg-primary-foreground/20 leading-4.75' : 'bg-surface-sunken border-border-default border leading-4.25'}`}>v{identity.version}</span>
               </Button>
               <p id={description} className="text-text-secondary leading-4.5 sm:min-h-5">{consequence(choice, review, runLabel, copy)}</p>
             </div>

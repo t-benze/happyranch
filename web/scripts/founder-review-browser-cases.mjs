@@ -107,7 +107,8 @@ async function run(browser, width, theme, locale) {
   const restoredFocus = async locator => (await page.waitForFunction(el => el === document.activeElement, await locator.elementHandle())).jsonValue();
   const press = key => page.keyboard.press(key);
   const shot = async name => {
-    if (await dialog.count()) await dialog.getByRole('button').last().click({ trial: true });
+    const modal = await dialog.count() > 0;
+    if (modal) await dialog.getByRole('button').last().click({ trial: true });
     const visible = await page.evaluate(async () => {
       await document.fonts.ready;
       const root = document.querySelector('[role=dialog]') ?? document.querySelector('main');
@@ -144,7 +145,8 @@ async function run(browser, width, theme, locale) {
     }
     if (!args.out) return;
     const file = `${key}-${name}.png`;
-    const bytes = await page.screenshot({ fullPage: true, animations: 'disabled', path: join(args.out, file) });
+    // Fixed overlays only cover the viewport, even above a long output list.
+    const bytes = await page.screenshot({ fullPage: !modal, animations: 'disabled', path: join(args.out, file) });
     recordings.shots[file] = { sha: sha(bytes), controls: visible.controls, metrics: visible.metrics };
   };
 
@@ -221,27 +223,43 @@ async function run(browser, width, theme, locale) {
     const views = button(L(/^View v/, /^查看 v/));
     assert.equal(await views.count(), 4);
     await shot('FW09-ordered');
-    for (const [i, member] of [...joined.current, ...joined.previous].entries()) {
-      const trigger = views.nth(i);
-      assert((await trigger.getAttribute('aria-label')).includes(member.id), 'ordered output ID');
-      await trigger.press('Enter');
-      assert((await dialog.innerText()).includes(member.task));
-      const pre = dialog.locator('pre');
-      assert.equal(sha(await pre.textContent()), sha(member.text), 'authorized output bytes');
-      await pre.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      if (member === prep) assert(await pre.evaluate(el => el.scrollTop > 0));
-      await shot('FW09-output-' + i);
-      await press('Escape');
-      await dialog.waitFor({ state: 'hidden' });
-      assert(await restoredFocus(trigger));
-    }
+    const inspectOutputs = async (review, prefix) => {
+      for (const [i, member] of [...review.current, ...review.previous].entries()) {
+        const trigger = views.nth(i);
+        const which = i < review.current.length ? L('Current output', '当前产出') : L('Previous output', '上次产出');
+        assert((await trigger.getAttribute('aria-label')).includes(member.id), 'ordered output ID');
+        await trigger.press('Enter');
+        const details = await dialog.innerText();
+        assert(details.includes(`${which} · ${member.title} v${member.version}`), 'output set and version');
+        assert(details.includes([member.producer, member.slot, member.task, member.id].join(' · ')), 'output provenance');
+        const pre = dialog.locator('pre');
+        assert.equal(sha(await pre.textContent()), sha(member.text), 'authorized output bytes');
+        await pre.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        if (member === prep) assert(await pre.evaluate(el => el.scrollTop > 0));
+        // Capture both sides of the changed slot. All retained links still open and return.
+        if (review === joined || member.slot === '6') await shot(prefix + i);
+        else await dialog.getByRole('button').last().click({ trial: true });
+        await press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+        assert(await restoredFocus(trigger));
+      }
+    };
+    await inspectOutputs(joined, 'FW09-output-');
     const old = Array.from({ length: 9 }, (_, i) => ({ ...output(i + 1), slot: String(i + 1), producer: 'Step ' + (i + 1) }));
     const retained = [...old.slice(0, 5), { ...output(10), slot: '6', producer: 'Step 6' }];
-    await show({ ...second, identity: { ...next, version: 10, subject: 'ordered-six' }, previous: old, current: retained });
+    const revised = {
+      ...second, identity: { ...next, wait: 'waiting-10', version: 10, cas: 19, subject: 'ordered-six' },
+      previous: old, current: retained, choices: [{ ...complete, token: 'p7' }],
+    };
+    await show(revised);
     assert.equal(await views.count(), 15);
     assert.deepEqual(await views.evaluateAll(links => links.map(link => link.getAttribute('aria-label').split(' · ').at(-1))),
       [...retained, ...old].map(member => member.id));
     await shot('FW09-retained');
+    await inspectOutputs(revised, 'FW09-retained-');
+    assert.deepEqual(await events(), []);
+    await button(/^Publish later/).press('Enter');
+    assert.deepEqual(await events(), [['decide', { identity: revised.identity, choice: 'p7', note: '' }]]);
     await show({ ...second, current: [{ ...output(4), text: output(3).text }] });
     for (const [i, id] of ['OUT-72-D4', 'OUT-72-D3'].entries()) {
       await views.nth(i).click();
@@ -269,7 +287,7 @@ async function run(browser, width, theme, locale) {
     await button(L('Retry', '重试')).click();
     await show(second);
     assert(await approve.isEnabled());
-    assert.deepEqual(await events(), [['retry', target]]);
+    assert.deepEqual(await events(), [['decide', { identity: revised.identity, choice: 'p7', note: '' }], ['retry', target]]);
   }
 
   async function outcomes() {
@@ -296,13 +314,17 @@ async function run(browser, width, theme, locale) {
       await button(/^Publish later/).press('Enter');
       assert.deepEqual(await events(), [['decide', { identity: pins, choice: 'p3', note: '' }]]);
     }
-    await reset({ ...second, choices: [forward, { ...correction, outcome: 'exhausted', reason: 'revision' }] });
-    assert((await text()).includes(L('No new draft', '不会开始新一轮起草')));
-    assert((await text()).includes(L('manager can only cancel', '经理只能取消')));
-    await note.fill('record only');
-    await shot('FW13-exhausted');
-    await change.click();
-    assert.deepEqual(await events(), [['decide', { identity: next, choice: 'p2', note: 'record only' }]]);
+    for (const [reason, expected] of [['revision', L('Return limit', '退回上限')], ['result', L('result limit', '结果上限')]]) {
+      const other = reason === 'result' ? complete : forward;
+      await reset({ ...second, choices: [other, { ...correction, outcome: 'exhausted', reason }] });
+      assert((await text()).includes(expected), 'exhausted reason');
+      assert((await text()).includes(L('No new draft', '不会开始新一轮起草')));
+      assert((await text()).includes(L('manager can only cancel', '经理只能取消')));
+      await note.fill('record only');
+      await shot(reason === 'revision' ? 'FW13-exhausted' : 'FW13-result');
+      await change.click();
+      assert.deepEqual(await events(), [['decide', { identity: next, choice: 'p2', note: 'record only' }]]);
+    }
     await show({ state: 'cancelOnly', identity: next });
     assert.equal(await change.count(), 0);
     assert(await cancel.isEnabled());
