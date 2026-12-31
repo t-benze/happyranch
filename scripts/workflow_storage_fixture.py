@@ -6,7 +6,7 @@ from runtime.workflows import sequential_history as seq_history
 from runtime.workflows.sequential_history import read_sequential_history
 
 
-def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reuse_catalog=False):
+def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reuse_catalog=False, catalog_only=False):
     import hashlib
     key = lambda value: prefix + value
     prior_runs = {row[0] for row in db._conn.execute("SELECT id FROM workflow_seq_runs")}
@@ -36,6 +36,22 @@ def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reu
         expected_generation=0, snapshot_digest=digest(snapshot)))
     receipt = encode(dict(format='workflow-sequential-settings-receipt-storage@1',
         operation_id='settings-op', settings_id='settings', generation=1, snapshot_digest=digest(snapshot)))
+    conn = db._conn
+
+    def insert_catalog() -> None:
+        conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
+             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+            ('settings', org_slug, 'definition', pin.identity, 1, snapshot, digest(snapshot)))
+        conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+            ('settings-op', org_slug, 'synthetic-manager', 'synthetic-settings', request,
+             digest(request), 'settings', receipt, digest(receipt)))
+
+    if catalog_only:
+        insert_catalog()
+        conn.commit()
+        return
     start = encode(dict(format='workflow-sequential-start@1', operation_key=key('synthetic-start'),
         definition=pin.model_dump(), settings=dict(generation=1, snapshot_digest=digest(snapshot)),
         request='Synthetic stored request', inputs=[], bindings=bindings, lower_limits=limits))
@@ -45,7 +61,6 @@ def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reu
                                 (key('visit-task'), key('carrier'), 'synthetic-author')):
         db.insert_task(TaskRecord(id=task, parent_task_id=parent, assigned_agent=agent,
                                   brief='synthetic storage fixture'))
-    conn = db._conn
     source_result, visit_result = [conn.execute(
         'INSERT INTO task_results(task_id,agent,session_id,created_at) VALUES (?,?,?,?)',
         (task, agent, session, '2026-11-14T00:00:00+00:00')).lastrowid
@@ -71,14 +86,7 @@ def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reu
         assert conn.execute("SELECT definition_bytes FROM workflow_seq_definitions WHERE id='definition'").fetchone()[0] == raw
         assert conn.execute("SELECT snapshot_bytes FROM workflow_seq_settings WHERE id='settings'").fetchone()[0] == snapshot
     else:
-        conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
-            ('definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
-             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
-        conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
-            ('settings', org_slug, 'definition', pin.identity, 1, snapshot, digest(snapshot)))
-        conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
-            ('settings-op', org_slug, 'synthetic-manager', 'synthetic-settings', request,
-             digest(request), 'settings', receipt, digest(receipt)))
+        insert_catalog()
     conn.execute('INSERT INTO workflow_seq_runs (id,org_slug,definition_id,settings_id,source_task_id,source_principal,source_session_id,source_result_id,carrier_task_id,start_operation_key,start_bytes,start_digest,original_limits_bytes,active_visit_id,state,epoch,content_returns,visit_count,event_count,cas,last_event_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (key('run'), org_slug, 'definition', 'settings', key('source'), 'synthetic-manager', key('source-session'),
          source_result, key('carrier'), key('synthetic-start'), start, digest(start), encode(limits),

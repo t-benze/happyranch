@@ -7,6 +7,7 @@
  * held while the Delete dialog is open so a tab where another tab edits the workflow can't delete it
  * (Check status from a banner or recovery row is check-only and takes no lock).
  */
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -15,7 +16,7 @@ import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
 import type { RetireClaim } from '@/lib/workflowDrafts';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
-import { retireTargetOf, useRetire, type RetireFlow } from './hooks';
+import { retireOperation, retireSettled, retireTargetOf, useRetire, type RetireFlow } from './hooks';
 import { Banner, Tag, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 
@@ -30,8 +31,10 @@ export function RetireButton({ flow, preset, name, icon = false, claim }: { flow
   const opening = flow.phase.kind === 'opening';
   const activate = () => { if (claim) flow.inspect(claim); else void flow.open(); };
   if (icon) {
+    // The keyed list flow can outlive its row. Track the actual button
+    // on remount, and clear the reference whenever that row disappears.
     return <Button variant="ghost" size="icon" disabled={opening} aria-label={t(preset ? 'wfa.retire.removeNamed' : 'wfa.retire.deleteNamed', { name })}
-      onClick={activate}><Trash2 aria-hidden="true" /></Button>;
+      ref={node => { flow.opener.current = node; }} onClick={activate}><Trash2 aria-hidden="true" /></Button>;
   }
   return <Button variant="outline" disabled={opening} onClick={activate}>
     <Trash2 aria-hidden="true" />{t(preset ? 'wfa.retire.remove' : 'wfa.retire.delete')}</Button>;
@@ -65,11 +68,13 @@ const REFUSED: Record<string, MessageKey> = {
   target_changed: 'recovery.targetChanged.title',
 };
 
-export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; preset: boolean; name: string; slug: string }): JSX.Element {
+export function RetireDialog({ flow, preset, name, slug, canConfirm = true }: {
+  flow: RetireFlow; preset: boolean; name: string; slug: string; canConfirm?: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const { phase } = flow;
   const open = phase.kind !== 'closed' && phase.kind !== 'opening';
-  // Focus returns to the control that opened the dialog (captured by `flow.open`).
+  // List rows can replace the original opener with its current equivalent.
   const { opener } = flow;
   const inFlight = phase.kind === 'sending' || (phase.kind === 'uncertain' && phase.lookup === 'checking');
   const title = t(phase.kind === 'uncertain' ? 'wfa.retire.uncertainTitle' : preset ? 'wfa.retire.titlePreset' : 'wfa.retire.title', { name });
@@ -102,7 +107,7 @@ export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; p
       <DialogFooter>
         {(phase.kind === 'confirm' || phase.kind === 'sending') && <>
           <Button variant="outline" disabled={inFlight} onClick={flow.close}>{t('wfa.cancel')}</Button>
-          <Button variant="destructive" loading={inFlight} disabled={inFlight} onClick={() => void flow.confirm()}>
+          <Button variant="destructive" loading={inFlight} disabled={inFlight || !canConfirm} onClick={() => void flow.confirm()}>
             {t(inFlight ? 'wfa.retire.sending' : preset ? 'wfa.retire.remove' : 'wfa.retire.confirm')}</Button>
         </>}
         {phase.kind === 'uncertain' && <>
@@ -133,26 +138,42 @@ function useClaimName(): (c: RetireClaim) => string {
  */
 export function UnlistedRetires({ slug, claims }: { slug: string; claims: readonly RetireClaim[] }): JSX.Element | null {
   const { t } = useTranslation();
-  if (!claims.length) return null;
-  return <section aria-labelledby="wf-unlisted-retires" className="border-attention/35 bg-attention-soft mb-4 rounded-lg border px-4 py-3.5">
+  // Keep the open flow mounted through journal release. Only current claims
+  // contribute a pending row. The dialog itself is portaled outside the panel.
+  const [inspecting, setInspecting] = useState<RetireClaim | null>(null);
+  const active = inspecting && retireOperation(slug, inspecting);
+  const retained = inspecting && !retireSettled(slug, inspecting)
+    && !claims.some(c => retireOperation(slug, c) === active) ? inspecting : null;
+  if (!claims.length && !retained) return null;
+  const flows = retained ? [...claims, retained] : claims;
+  return <section hidden={!claims.length} aria-labelledby="wf-unlisted-retires" className="border-attention/35 bg-attention-soft mb-4 rounded-lg border px-4 py-3.5">
     <h2 id="wf-unlisted-retires" className="text-text-primary text-body-sm font-semibold">{t('wfa.retire.unlistedTitle', { count: claims.length })}</h2>
     <p className="text-text-secondary mt-0.5 text-caption">{t('wfa.retire.unlistedBody')}</p>
-    <ul className="mt-2 grid gap-1.5">{claims.map(c => <UnlistedRetire key={c.key} slug={slug} claim={c} />)}</ul>
+    <ul className="mt-2 grid gap-1.5">{flows.map(c => <UnlistedRetire key={retireOperation(slug, c)} slug={slug} claim={c}
+      pending={c !== retained} inspecting={retireOperation(slug, c) === active} setInspecting={setInspecting} />)}</ul>
   </section>;
 }
 
-function UnlistedRetire({ slug, claim }: { slug: string; claim: RetireClaim }): JSX.Element {
+function UnlistedRetire({ slug, claim, pending, inspecting, setInspecting }: {
+  slug: string; claim: RetireClaim; pending: boolean; inspecting: boolean; setInspecting: (claim: RetireClaim | null) => void;
+}): JSX.Element {
   const { t } = useTranslation();
   const name = useClaimName()(claim);
   const target = retireTargetOf(claim);
   const flow = useRetire(slug, target, name, claim);
   const preset = target.origin === 'release';
-  return <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-    <span className="text-text-primary text-sm font-semibold wrap-anywhere">{name}</span>
-    <Tag tone="danger">{t('wfa.retire.pendingTag')}</Tag>
-    <Button variant="outline" size="sm" aria-label={t('wfa.retire.checkNamed', { name })} onClick={() => flow.inspect(claim)}>{t('wfa.retire.check')}</Button>
+  useEffect(() => {
+    if (inspecting && flow.phase.kind === 'closed') setInspecting(null);
+  }, [inspecting, flow.phase.kind, setInspecting]);
+  return <>
+    {pending && <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+      <span className="text-text-primary text-sm font-semibold wrap-anywhere">{name}</span>
+      <Tag tone="danger">{t('wfa.retire.pendingTag')}</Tag>
+      <Button variant="outline" size="sm" aria-label={t('wfa.retire.checkNamed', { name })}
+        onClick={() => { setInspecting(claim); flow.inspect(claim); }}>{t('wfa.retire.check')}</Button>
+    </li>}
     <RetireDialog flow={flow} preset={preset} name={name} slug={slug} />
-  </li>;
+  </>;
 }
 
 /** A detail URL that reads 404 while this browser holds an unresolved Delete of that definition. */

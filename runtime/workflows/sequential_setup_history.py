@@ -6,7 +6,7 @@ import sqlite3
 from runtime.infrastructure.workflow_sequential_schema import sequential_tables
 from runtime.workflows.sequential_engine import _engine_rows
 from runtime.workflows.sequential_history import (
-    SequentialHistory, _ReadBudget, _definitions, _native_contract, _read_layout, _require, _sql_budget,
+    SequentialHistory, SequentialLayout, _ReadBudget, _definitions, _native_contract, _read_layout, _require, _sql_budget,
 )
 from runtime.workflows.sequential_run_read_set import use_run_read_set
 from runtime.workflows.sequential_run_validation import _read_selected, _selected_settings
@@ -43,6 +43,25 @@ def read_setup_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
         if not layout.sequential or not use_run_read_set(conn, layout.pending, budget):
             return None
         _require(layout.ownership == 2, 'companion_ownership_required')
+    return read_selected_pins(conn, expected_org_slug, layout, metadata, observed, budget,
+        definition_ids=definition_ids, settings_ids=settings_ids, definition_identities=definition_identities,
+        definition_identity=definition_identity, definition_id=definition_id,
+        include_current=include_current, catalog=catalog)
+
+
+def read_selected_pins(conn: sqlite3.Connection, expected_org_slug: str, layout: SequentialLayout,
+                       metadata: dict, observed: _ReadBudget, budget: _ReadBudget, *,
+                       definition_ids: frozenset[str], catalog: bool, include_current: bool,
+                       settings_ids: frozenset[str] = frozenset(),
+                       definition_identities: frozenset[str] = frozenset(),
+                       definition_identity: str | None = None,
+                       definition_id: str | None = None) -> ScopedSequentialHistory:
+    """Authenticate just these pins in the caller's verified layout and snapshot.
+
+    Catalog reservations expand the definition check, never the selection of
+    current settings. No run, owner or compatibility inventory is implied.
+    """
+    _require(conn.in_transaction, 'task_history_requires_snapshot')
     with _sql_budget(conn, observed):
         _native_contract(conn, observed)
     with _sql_budget(conn, budget):
