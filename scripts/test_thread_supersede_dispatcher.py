@@ -25,6 +25,7 @@ from runtime.daemon.queue import TaskQueue
 from runtime.infrastructure.kb_store import KBStore
 from runtime.models import (JobRecord, JobStatus, TaskRecord, TaskStatus, TokenUsage,
                             ThreadInvocationPurpose, ThreadMessageKind, ThreadRecord)
+from runtime.orchestrator.active_authority_policy import ActivePolicySnapshot
 from runtime.orchestrator.executors import ExecutorResult, _CodexOrigin
 from runtime.orchestrator.run_step import (_maybe_post_thread_escalation,
                                           _maybe_post_thread_followup, run_step_impl)
@@ -279,7 +280,8 @@ async def launch_step(
     org: OrgState,
     agent: str, send: Callable[[str], None],
     *, rc: int | str | None = 0, metadata: dict | None = None, recover: bool = False,
-    stale: bool = False, first_host_attempt: bool = False, tid: str = PREDECESSOR) -> tuple[str, list[dict]]:
+    stale: bool = False, first_host_attempt: bool = False, tid: str = PREDECESSOR,
+    bound: bool = False, original_job: str | None = None) -> tuple[str, list[dict]]:
     orch = org.orchestrator
     launches, notices = [], []
 
@@ -300,9 +302,22 @@ async def launch_step(
             return cancelled
 
         invocation.publish_binding = publish
+        if bound:
+            from runtime.orchestrator.active_authority_policy import (
+                _persist_session_policy_binding_uncommitted, load_session_policy_binding)
+            assert recover and agent == "manager"
+            snapshot = active_policy(org)
+            # Recovery reuses the invocation but admits a new SID.
+            invocation.admission_effects = lambda: _persist_session_policy_binding_uncommitted(
+                db=org.db, task_id=task_id, session_id=runtime_session_id, agent_name=agent,
+                snapshot=snapshot, provider_id="codex", executor_kind="codex", model_id="default")
         if first_host_attempt:
             invocation.retry_attempt(boundary="host", ordinal=0, budget=0, schedule=())
         assert invocation.commit()
+        if bound:
+            binding = load_session_policy_binding(db=org.db, task_id=task_id, session_id=runtime_session_id,
+                                                  agent_name=agent)
+            assert binding["mode"] == "v2" and binding["executor_kind"] == "codex"
         if not recovery:
             with invocation.store.writer(task_id) as (_, row):
                 invocation._entry(row)["context"]["cleanup"] = {"suffix_lines": []}
@@ -311,6 +326,8 @@ async def launch_step(
         invocation.started(987654)
         launches.append(runtime_session_id)
         try:
+            if original_job and not recovery:
+                add_job(org.db, original_job, owner=agent, task=task_id)
             if recovery:
                 assert kwargs["resume_session_id"] == "provider-origin"
                 assert kwargs["origin_runtime_session_id"] == launches[0]
@@ -1007,9 +1024,8 @@ async def test_closed_fields_and_no_bypass(org_client: OrgClient) -> None:
     assert len(org.db.get_task_results(PREDECESSOR)) == 1
 
 
-def bind_policy(org: OrgState, sid: str) -> dict:
-    from runtime.orchestrator.active_authority_policy import (
-        resolve_active_team_policy_snapshot, persist_session_policy_binding, load_session_policy_binding)
+def active_policy(org: OrgState) -> ActivePolicySnapshot:
+    from runtime.orchestrator.active_authority_policy import resolve_active_team_policy_snapshot
     from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
     db = org.db
     org.bind_authority_v2_owner()
@@ -1020,8 +1036,14 @@ def bind_policy(org: OrgState, sid: str) -> dict:
             activation_request_id="scratch-activate", based_on_selector_id=selector.selector_id,
             expected_selector_id=selector.selector_id, action="bootstrap",
             what_to_escalate="Uncertain authority", what_not_to_escalate="Ordinary work"))
-    snapshot = resolve_active_team_policy_snapshot(root=org.root, store=AuthorityPolicyStore(db),
+    return resolve_active_team_policy_snapshot(root=org.root, store=AuthorityPolicyStore(db),
         teams=org.teams, agent_name="manager", team="retiring", eligible=True)
+
+
+def bind_policy(org: OrgState, sid: str) -> dict:
+    from runtime.orchestrator.active_authority_policy import persist_session_policy_binding, load_session_policy_binding
+    db = org.db
+    snapshot = active_policy(org)
     identity = dict(db=db, task_id=PREDECESSOR, session_id=sid, agent_name="manager")
     persist_session_policy_binding(**identity, snapshot=snapshot, provider_id="claude", executor_kind="claude",
                                    model_id="default")
@@ -1367,42 +1389,91 @@ async def exercise_v1(org: SimpleNamespace, orch: Any) -> None:
         assert len(outcomes) == 1 and outcomes[0]["outcome"] not in ("capture_failure", "ineligible"), outcomes
 
 
-@pytest.mark.parametrize("kind", ["structured", "diagnostic", "park", "diagnostic_abort", "park_abort"])
-async def test_recovery_callback_after_error(org_client: OrgClient, kind: str) -> None:
+def assert_recovery_attempt(org: OrgState, sid: str, bound: bool) -> None:
+    row, = org.db.get_task_results(PREDECESSOR)
+    attempt = org.db.get_authority_policy_v2_attempt_for_result(row["id"])
+    if bound:
+        assert (attempt.stage, attempt.root_task_id, attempt.manager_agent, attempt.manager_session_id,
+                attempt.result_id) == ("admitted", PREDECESSOR, "manager", sid, row["id"])
+    else:
+        assert attempt is None
+
+
+def assert_recovery_park(org: OrgState, agent: str, sid: str, summary: str, bound: bool) -> None:
+    db = org.db
+    row, = db.get_task_results(PREDECESSOR)
+    assert row["session_id"] == sid and db.get_job_status("A") == "running"
+    ledger, = db.fetch_all_readonly("SELECT * FROM task_completion_recoveries")
+    assert (ledger["state"], ledger["accepted_result_id"], ledger["accepted_result_session_id"]) == (
+        "callback_consumed", row["id"], sid)
+    task = db.get_task(PREDECESSOR)
+    assert (task.status, task.block_kind.value, json.loads(task.blocked_on_job_ids), task.note) == (
+        TaskStatus.IN_PROGRESS, "blocked_on_job", ["A"], summary)
+    expected = dict(task_id=PREDECESSOR, agent=agent, status="blocked", confidence=90,
+                    output_summary=summary, waiting_on_job_ids=["A"], decision=None, verdict=None,
+                    manager_self_evaluation=None, risks_flagged=[], dependencies=[],
+                    suggested_reviewer_focus=[], output_dir=None, local_ci=None)
+    if bound:
+        assert json.loads(row["decision_json"])["_manager_self_evaluation"] == {"_error_code": "missing_assessment"}
+        expected.update(_result_row_id=row["id"], _result_session_id=sid,
+                        manager_self_evaluation={"_error_code": "missing_assessment"})
+    completion, = audit(org, "completion_report")
+    park, = audit(org, "task_blocked_on_jobs")
+    assert completion["agent"] == park["agent"] == agent and completion["payload"] == expected
+    assert park["payload"] == dict(agent=agent, blocking_job_ids=["A"], output_summary_excerpt=summary)
+    assert not audit(org, "task_resumed_from_jobs") and org.orchestrator._queue._queue.empty()
+
+
+@pytest.mark.parametrize("kind,agent,bound", [
+    *(pytest.param(k, "worker", False, id=k) for k in
+      ("structured", "diagnostic", "park", "diagnostic_abort", "park_abort")),
+    *((k, "manager", bound) for k in ("park_inline", "park", "park_abort") for bound in (False, True)),
+])
+async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, agent: str, bound: bool) -> None:
     from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
 
     org, client = org_client
     loop = asyncio.get_running_loop()
-    owner = org.root / "org/agents/worker.md"
+    owner = org.root / f"org/agents/{agent}.md"
     owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
-    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent=agent, team="retiring", brief="Timing"))
     park = kind.startswith("park")
     action = "task_blocked_on_jobs" if park else "escalation"
     body = escalation() if kind == "structured" else dict(output_summary="Current recovery diagnostic")
     if park:
-        add_job(org.db, "A")
+        if agent == "worker":
+            add_job(org.db, "A")
         body.update(status="blocked", waiting_on_job_ids=["A"])
+    original_job = "A" if agent == "manager" else None
     accepted = []
 
     def send(sid: str) -> None:
-        assert callback(client, loop, None, org.slug, "worker", sid, **body).status_code == 200
+        assert callback(client, loop, None, org.slug, agent, sid, **body).status_code == 200
+        assert_recovery_attempt(org, sid, bound)
         accepted.append(sid)
 
     if kind.endswith("_abort"):
         with interrupt_write(org.db, action):
-            await launch_step(org, "worker", send, recover=True)
+            await launch_step(org, agent, send, recover=True, bound=bound, original_job=original_job)
     else:
-        sid, notices = await launch_step(org, "worker", send, rc=1, recover=True, stale=True)
+        inline = kind == "park_inline"
+        sid, notices = await launch_step(org, agent, send, rc=0 if inline else 1, recover=True, stale=not inline,
+                                         bound=bound, original_job=original_job)
         assert accepted == [sid] and len(notices) == int(not park)
     sid, = accepted
     assert org.orchestrator._queue._queue.empty()
+    if park and not kind.endswith("_abort"):
+        assert_recovery_park(org, agent, sid, body["output_summary"], bound)
     org = restart_queue(org, client)
     row, = org.db.get_task_results(PREDECESSOR)
-    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", sid)
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, agent, sid)
 
     def consume() -> None:
-        _consume_accepted_completion_recovery(org.orchestrator, PREDECESSOR, report, agent="worker",
+        _consume_accepted_completion_recovery(org.orchestrator, PREDECESSOR, report, agent=agent,
                                               session_id=sid, result_row_id=row["id"])
+
+    async def startup() -> None:
+        await asyncio.to_thread(_sweep_on_startup, org.db, org.orchestrator._queue, org.slug, org.orchestrator)
 
     if kind.endswith("_abort"):
         assert org.db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_accepted"
@@ -1410,7 +1481,10 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str) -
         assert task.status == TaskStatus.IN_PROGRESS and task.block_kind is task.blocked_on_job_ids is None
         assert audit(org, action) == audit(org, "completion_report") == []
         with patch.object(org.orchestrator, "notify_escalated") as notify:
-            await asyncio.to_thread(consume)
+            if agent == "manager":
+                await startup()
+            else:
+                await asyncio.to_thread(consume)
             assert notify.call_count == int(not park)
         org = restart_queue(org, client)
     ledger = org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
@@ -1419,13 +1493,14 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str) -
     assert len(audit(org, action)) == len(audit(org, "completion_report")) == 1
     task = org.db.get_task(PREDECESSOR)
     if park:
-        assert task.status == TaskStatus.IN_PROGRESS and task.block_kind.value == "blocked_on_job"
-        assert json.loads(task.blocked_on_job_ids) == ["A"]
+        assert_recovery_park(org, agent, sid, body["output_summary"], bound)
     else:
         assert task.status == TaskStatus.ESCALATED and task.note == audit(org, action)[0]["payload"]["reason"]
     before = interruption_rows(org.db)
     with patch.object(org.orchestrator, "notify_escalated") as replay:
         await asyncio.to_thread(consume)
+        if agent == "manager":
+            await startup()
     assert not replay.called and org.orchestrator._queue._queue.empty()
     assert interruption_rows(org.db) == before
 
@@ -2229,9 +2304,14 @@ async def test_historical_projection_limits(org_client: OrgClient) -> None:
     assert await read() is None
 
 
-@pytest.mark.parametrize("kind", ["absent", "accepted", "structured", "diagnostic", "park",
-                                  "mismatch", "missing_result", "stale", "late"])
-async def test_zombie_recovery_arbitration(org_client: OrgClient, continue_api: ContinueAPI, kind: str) -> None:
+@pytest.mark.parametrize("kind,agent,bound", [
+    *(pytest.param(k, "worker", False, id=k) for k in
+      ("absent", "accepted", "structured", "diagnostic", "park", "mismatch", "missing_result", "stale", "late")),
+    ("park", "manager", False), ("park", "manager", True), ("late", "manager", True),
+])
+async def test_zombie_recovery_arbitration(
+    org_client: OrgClient, continue_api: ContinueAPI, kind: str, agent: str, bound: bool,
+) -> None:
     from runtime.daemon import zombie_reaper
     org, client = org_client
     db = org.db
@@ -2247,20 +2327,23 @@ async def test_zombie_recovery_arbitration(org_client: OrgClient, continue_api: 
             assert (await submit(client, "recovery", body)).status_code == 200
     else:
         loop = asyncio.get_running_loop()
-        owner = org.root / "org/agents/worker.md"
+        owner = org.root / f"org/agents/{agent}.md"
         owner.write_text(owner.read_text().replace("executor: claude", "executor: codex"))
-        db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="worker", team="retiring", brief="Timing"))
+        db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent=agent, team="retiring", brief="Timing"))
         if park:
-            add_job(db, "A")
+            if agent == "worker":
+                add_job(db, "A")
             body.update(status="blocked", waiting_on_job_ids=["A"])
 
         def send(sid: str) -> None:
-            assert db.set_task_executor_pid_if_current(task_id=PREDECESSOR, agent="worker", session_id=sid, pid=987654)
+            assert db.set_task_executor_pid_if_current(task_id=PREDECESSOR, agent=agent, session_id=sid, pid=987654)
             db.update_task(PREDECESSOR, last_heartbeat=now.isoformat())
-            assert callback(client, loop, None, org.slug, "worker", sid, **body).status_code == 200
+            assert callback(client, loop, None, org.slug, agent, sid, **body).status_code == 200
+            assert_recovery_attempt(org, sid, bound)
 
         with interrupt_write(db, action):
-            await launch_step(org, "worker", send, recover=True)
+            await launch_step(org, agent, send, recover=True, bound=bound,
+                              original_job="A" if agent == "manager" else None)
 
     def unconsumed() -> None:
         task = db.get_task(PREDECESSOR)
@@ -2315,21 +2398,26 @@ async def test_zombie_recovery_arbitration(org_client: OrgClient, continue_api: 
             assert before == [interruption_rows(db)] and not notice.called
             return
         await sweep(7)
+        if park:
+            assert_recovery_park(org, agent, sid, body["output_summary"], bound)
         await sweep(8)
         assert notice.call_count == int(not park)
     ledger = db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
     assert (ledger["state"], ledger["accepted_result_id"], ledger["accepted_result_session_id"]) == (
         "callback_consumed", row["id"], sid)
     task = db.get_task(PREDECESSOR)
-    assert task.zombie_flagged_at is None and len(audit(org, "zombie_cleared")) == 1
+    if bound:
+        assert task.zombie_flagged_at is not None and not audit(org, "zombie_cleared")
+    else:
+        assert task.zombie_flagged_at is None and len(audit(org, "zombie_cleared")) == 1
     completion, = audit(org, "completion_report")
-    assert completion["agent"] == "worker" and completion["payload"]["output_summary"] == body["output_summary"]
+    assert completion["agent"] == agent and completion["payload"]["output_summary"] == body["output_summary"]
     assert org.orchestrator._queue._queue.empty()
     event, = audit(org, action)
     if park:
         assert task.status == TaskStatus.IN_PROGRESS and task.block_kind.value == "blocked_on_job"
         assert json.loads(task.blocked_on_job_ids) == ["A"] and task.note == body["output_summary"]
-        assert event["payload"] == dict(agent="worker", blocking_job_ids=["A"], output_summary_excerpt=task.note)
+        assert event["payload"] == dict(agent=agent, blocking_job_ids=["A"], output_summary_excerpt=task.note)
     else:
         assert task.status == TaskStatus.ESCALATED and task.block_kind is None
         if kind == "diagnostic":

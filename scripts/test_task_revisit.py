@@ -226,26 +226,64 @@ async def test_revisit_family_interruption(org_client: OrgClient, gap: str) -> N
                 prior_block_kind=kind, founder_note=body["founder_note"], thread_id=None))
 
 
-@pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner",
-                                    "successor", "sibling", "missing_mark", "legacy", "drained",
-                                    "conflicting_mark", "live_dependency"])
-async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> None:
+@pytest.mark.parametrize("winner,shape", [
+    *(pytest.param(w, "completed", id=w) for w in
+      ("continue", "cancel", "child", "pause", "brief", "path", "owner", "successor", "sibling",
+       "missing_mark", "legacy", "drained", "conflicting_mark", "live_dependency")),
+    *((w, s) for w in ("legacy", "drained")
+      for s in ("failed", "cancelled", "old_cancel", "escalated", "delegated")),
+])
+async def test_revisit_after_admission(org_client: OrgClient, winner: str, shape: str) -> None:
     from typing import Any
     from unittest.mock import patch
     from runtime.daemon.routes import tasks
     from runtime.workflows.recovery import classify_task
-    from scripts.test_thread_supersede_dispatcher import interruption_rows
+    from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
+    from runtime.orchestrator import run_step
+    from runtime.workflows.sequential_engine import _identity
+    from scripts.test_thread_supersede_dispatcher import active_root, interruption_rows, submit
     org, client = org_client
+    db = org.db
+
+    def mark(principal: str) -> None:
+        wait_id = _identity("wait-set", org.slug, "TASK-001")
+        with db.thread_continuation_transaction():
+            db.execute("INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)",
+                       (wait_id, org.slug, "TASK-001", principal))
+            adopt_sequential_wait_set_uncommitted(db, "TASK-001", wait_id)
+
     ownership = winner in ("missing_mark", "legacy", "drained", "conflicting_mark", "live_dependency")
     if ownership:
-        seed(org)
-        org.db.update_task("TASK-001", current_session_id="finished", completed_at=datetime.now(timezone.utc).isoformat())
-        org.db.insert_task(TaskRecord(id="flag", parent_task_id="TASK-001", brief="Flag", status="failed"))
+        if shape in ("failed", "escalated"):
+            # A final native callback can leave its drained dependency mark in place.
+            seed(org, "TASK-010", status=TaskStatus.ESCALATED)
+            active_root(org, agent="manager", revisit_of_task_id="TASK-010")
+            if winner == "drained":
+                mark("manager")
+            body = dict(status="blocked" if shape == "failed" else "completed", output_summary="Needs attention")
+            callback = await submit(client, "original", body, agent="manager")
+            assert callback.status_code == 200, callback.text
+            result_row, = db.get_task_results("TASK-001")
+            orch = org.orchestrator
+            report = orch._read_completion_from_db("TASK-001", "manager", "original")
+            with patch.object(orch, "notify_escalated"), patch.object(run_step, "_fail_terminal_tail"):
+                await asyncio.to_thread(run_step._consume_completion_report, orch, "TASK-001", report,
+                                        result_row_id=result_row["id"])
+            assert db.get_task("TASK-001").status.value == shape
+        elif shape == "delegated":
+            seed(org, "TASK-010", status=TaskStatus.ESCALATED)
+            seed(org, status=TaskStatus.IN_PROGRESS, block=BlockKind.DELEGATED, predecessor="TASK-010")
+        else:
+            seed(org, status=TaskStatus.FAILED if shape == "old_cancel" else TaskStatus(shape))
+            stamp = datetime.now(timezone.utc).isoformat()
+            db.update_task("TASK-001", current_session_id="finished", completed_at=stamp)
+            if shape == "old_cancel":
+                db.update_task("TASK-001", cancelled_at=stamp)
+        db.insert_task(TaskRecord(id="flag", parent_task_id="TASK-001", brief="Flag", status="failed"))
     else:
         family(org, winner in ("pause", "child"))
     if winner == "sibling":
         seed(org, "TASK-017", status=TaskStatus.ESCALATED, predecessor="TASK-010")
-    db = org.db
     original = tasks.admit_async
     entered, resume = asyncio.Event(), asyncio.Event()
     enqueue = tasks.enqueue_task
@@ -286,25 +324,21 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
             seed(org, "TASK-030", predecessor="TASK-001")
             seed(org, "TASK-031", status=TaskStatus.PENDING, predecessor="TASK-030")
         elif ownership:
-            from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
-            from runtime.workflows.sequential_engine import _identity
-
             expected = "legacy"
-            with db.thread_continuation_transaction():
-                if winner == "missing_mark":
+            if winner == "missing_mark":
+                with db.thread_continuation_transaction():
                     db.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-001'")
-                    expected = "reconciliation_required"
-                elif winner != "legacy":
-                    wait_id = _identity("wait-set", org.slug, "TASK-001")
-                    principal = "manager" if winner == "conflicting_mark" else "worker"
-                    db.execute("INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)",
-                               (wait_id, org.slug, "TASK-001", principal))
-                    adopt_sequential_wait_set_uncommitted(db, "TASK-001", wait_id)
-                    expected = "reconciliation_required" if winner == "conflicting_mark" else "seq_source_wait_set"
+                expected = "reconciliation_required"
+            elif winner != "legacy":
+                if shape not in ("failed", "escalated"):
+                    mark("manager" if winner == "conflicting_mark" else "worker")
+                expected = "reconciliation_required" if winner == "conflicting_mark" else "seq_source_wait_set"
             if winner == "live_dependency":
                 db.insert_task(TaskRecord(id="live", parent_task_id="TASK-001", brief="Outstanding"))
             assert classify_task(db, "TASK-001", org_slug=org.slug).kind == expected
             waits = db.fetch_all_readonly("SELECT * FROM workflow_seq_source_wait_sets")
+            history = db.get_audit_logs("TASK-001")
+            predecessor = db.get_task("TASK-001")
         else:
             with db.thread_continuation_transaction():
                 db.execute({"brief": "UPDATE tasks SET brief='changed' WHERE id='TASK-001'",
@@ -313,7 +347,8 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         before = interruption_rows(db)
         queued(org)
     finally:
-        with patch.object(tasks, "enqueue_task", observe):
+        with (patch.object(tasks, "enqueue_task", observe),
+              patch.object(tasks, "_await_root_worktree_batch") as cleanup):
             resume.set()
             result = await asyncio.wait_for(pending, 8)
     if ownership:
@@ -322,23 +357,44 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         assert not db.fetch_all_readonly("SELECT id FROM workflow_seq_runs")
     if winner in ("legacy", "drained"):
         assert result.status_code == 200, result.text
+        assert cleanup.await_count == int(shape in ("escalated", "delegated"))
+        prior = {"cancelled": "failed-cancelled", "old_cancel": "failed-cancelled",
+                 "escalated": "blocked-escalated", "delegated": "blocked-delegated"}.get(shape, shape)
         new = result.json()["new_root_task_id"]
         assert result.json() == dict(new_root_task_id=new, predecessor_root_task_id="TASK-001",
-            flagged_task_id="flag", cascade=["TASK-001", "flag"], predecessor_status="completed")
+            flagged_task_id="flag", cascade=["TASK-001", "flag"], predecessor_status=prior)
         after = interruption_rows(db)
-        assert all(row in after["tasks"] for row in before["tasks"])
+        assert len(after["tasks"]) == len(before["tasks"]) + 1
+        assert after["task_results"] == before["task_results"]
+        assert all(row in after["audit_log"] for row in before["audit_log"])
         assert all(row in after["workflow_task_ownership"] for row in before["workflow_task_ownership"])
-        assert db.get_direct_revisits("TASK-001") == [new] and db.get_task(new).status == TaskStatus.PENDING
+        assert db.get_direct_revisits("TASK-001") == [new]
+        successor = db.get_task(new)
+        assert (successor.status, successor.parent_task_id, successor.revisit_of_task_id, successor.assigned_agent,
+                successor.team, successor.brief, successor.dispatched_from_thread_id) == (
+            TaskStatus.PENDING, None, "TASK-001", predecessor.assigned_agent, predecessor.team, predecessor.brief, None)
         assert classify_task(db, new, org_slug=org.slug).kind == "legacy"
         link, = db.get_audit_logs(new)
-        spawned, = db.get_audit_logs("TASK-001")
+        spawned, *closures = db.get_audit_logs("TASK-001")[len(history):]
         assert (link["agent"], link["action"], link["payload"]) == ("founder", "revisit_of",
             dict(predecessor_root="TASK-001", flagged="flag", cascade=["TASK-001", "flag"],
-                 prior_status="completed", founder_note=None, actor="cli"))
+                 prior_status=prior, founder_note=None, actor="cli"))
         assert (spawned["agent"], spawned["action"], spawned["payload"]) == (
             "founder", "revisit_spawned", {"new_root": new})
+        if shape in ("escalated", "delegated"):
+            for tid, kind in (("TASK-001", shape), ("TASK-010", "escalated")):
+                old = db.get_task(tid)
+                assert old.status == TaskStatus.SUPERSEDED and old.completed_at and old.block_kind is None
+                assert new in old.note
+                citation, = closures if tid == "TASK-001" else db.get_audit_logs(tid)
+                assert (citation["agent"], citation["action"], citation["payload"]) == (
+                    "founder", "escalation_superseded", dict(successor_root=new, actor="cli",
+                        prior_block_kind=kind, founder_note=None, thread_id=None))
+        else:
+            assert not closures and all(row in after["tasks"] for row in before["tasks"])
         assert published == [(new, after)] and queued(org) == [(org.slug, new, None)]
-        await refused(org, client, new, TaskStatus.PENDING)
+        if shape not in ("escalated", "delegated"):
+            await refused(org, client, new, TaskStatus.PENDING)
     elif winner == "sibling":
         assert result.status_code == 200, result.text
         assert queued(org) == [(org.slug, result.json()["new_root_task_id"], None)]
@@ -355,7 +411,7 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         assert result.status_code == 409, result.text
         assert result.json()["detail"]["code"] == {
             "pause": "root_paused", "successor": "revisit_successor_live"}.get(winner, "cannot_revisit")
-        assert interruption_rows(db) == before and not queued(org)
+        assert interruption_rows(db) == before and not queued(org) and not cleanup.called
         if ownership:
             assert not published
             assert not db.get_direct_revisits("TASK-001")

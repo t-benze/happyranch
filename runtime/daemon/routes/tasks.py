@@ -2857,11 +2857,11 @@ async def revisit_from_notification(
                   org.db.thread_continuation_transaction()):
                 predecessor, cascade, prior_status, assigned, selection = _revisit_inputs(
                     org, task_id, selection_changes)
-                # A terminal predecessor has no closure write to check its owner.
-                # A completed native initiator retains its dependency mark after drain.
+                # _revisit_inputs owns status eligibility. A native initiator
+                # retains its dependency mark after drain, even on failure.
                 owner_kind = classify_task(org.db, predecessor.id, org_slug=org.slug).kind
                 drained_initiator = (
-                    owner_kind == "seq_source_wait_set" and prior_status == "completed"
+                    owner_kind == "seq_source_wait_set"
                     and not _has_live_children(org, predecessor.id)
                     and org.db.fetch_one_readonly(
                         "SELECT 1 FROM workflow_seq_runs WHERE source_task_id=? AND state IN ('running','held') LIMIT 1",

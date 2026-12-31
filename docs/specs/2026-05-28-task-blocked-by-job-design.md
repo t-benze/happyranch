@@ -17,8 +17,10 @@ the previous SID before binding. Duplicate hints grant no second claim.
 
 For an accepted ordinary recovery wait, the park writer also commits the
 completion report and consumes the recovery ledger. Inline exit leaves
-the receipt to that writer so an interrupted park can retry from the
-accepted callback. A flagged dead session with a matching recovery result
+the sole full receipt to that writer even for a policy-bound manager.
+The writer receives the same authenticated result and session attribution
+on retry. Rollback leaves the callback accepted with neither receipt.
+A flagged dead session with a matching recovery result
 uses this same writer on the periodic sweep. Startup then sees the consumed
 receipt and checks job readiness without parking the task a second time.
 Startup matches a historical SQL NULL summary to the

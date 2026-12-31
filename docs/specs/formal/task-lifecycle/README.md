@@ -36,9 +36,12 @@ proofs and custody as inputs. `RecoveryReceipt` assumes that inline return,
 startup and the periodic reaper have selected the same accepted callback.
 `Links` treats a validated, drained native initiator like any other eligible
 owner and excludes an unclassified terminal. The model abstracts both
-selectors. Sets represent presence only. The dispatcher and route fixtures
-check those selections, receipt counts, restart replay, SQL NULL reconstruction
-and roster ordering. The model does not verify Python, SQLite, scheduling
+selectors. Sets represent presence only, so duplicate completion rows
+would collapse into one element. The dispatcher fixture compares bound
+and unbound manager receipts on inline return, periodic retry and startup.
+The revisit fixture pairs legacy and drained ownership across eligible
+statuses. The fixtures also check SQL NULL reconstruction and roster
+ordering. The model does not verify Python, SQLite, scheduling
 fairness, real process containment or guaranteed external delivery.
 
 ## Fresh ordinary completions

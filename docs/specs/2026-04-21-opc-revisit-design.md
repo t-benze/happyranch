@@ -5,9 +5,12 @@ supersedes the historical eligibility and persistence details below. The
 writer rechecks the admitted inputs, ancestry, persisted ordinary ownership
 and live successors, then commits successor, links, eligible closures and
 receipts together. The roster guard precedes the database writer. A terminal
-predecessor retains its history and still requires valid ownership. A
-completed ordinary initiator remains eligible after all children and runs
-finish. Its validated version 3 dependency mark stays with the predecessor.
+predecessor retains its history and still requires valid ownership. Once
+all children and runs finish, the same eligibility rules apply to an
+ordinary initiator with a validated version 3 dependency mark. Completed,
+failed and cancelled roots retain their history, including older failure
+rows with a cancellation stamp. Escalated and eligible delegated roots
+close with the applicable family citations. The mark stays on the predecessor.
 Revisit creates no run and copies no memberships.
 
 **Author:** Founder + Claude Opus

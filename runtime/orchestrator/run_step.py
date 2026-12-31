@@ -66,6 +66,7 @@ from runtime.orchestrator.task_prompt_headers import (
 
 if TYPE_CHECKING:
     from runtime.models import CompletionReport, TaskRecord
+    from runtime.orchestrator.executors import ExecutorResult
     from runtime.orchestrator.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -2156,19 +2157,22 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
         getattr(result, "session_id", None), str
     ) and result.session_id:
         result_row_id = db.get_callback_result_id(task_id, agent, result.session_id)
-    # Recovery writers own the ordinary completion alongside the action
-    # and callback_consumed marker. Keep any policy-specific attribution.
+    # An accepted wait cannot publish even an attributed report until
+    # recovery dispatch selects the writer that will consume the callback.
+    inline_wait = None
     if not (accepted_recovery_callback and report.decision and report.decision.escalation):
-        defer_completion = accepted_recovery_callback and (
-            (report.status == "blocked" and bool(report.waiting_on_job_ids))
-            or _recovery_diagnostic(orch, task, report)
-        )
-        orch._log_step_result(task_id, result, report, result_row_id=result_row_id,
-                              defer_unattributed=defer_completion)
+        if accepted_recovery_callback and report.status == "blocked" and report.waiting_on_job_ids:
+            inline_wait = result
+        else:
+            orch._log_step_result(
+                task_id, result, report, result_row_id=result_row_id,
+                defer_unattributed=accepted_recovery_callback and _recovery_diagnostic(orch, task, report),
+            )
     if accepted_recovery_callback:
         return _consume_accepted_completion_recovery(
             orch, task_id, report, agent=agent,
             session_id=recovery_session_id or "", result_row_id=result_row_id,
+            inline_wait=inline_wait,
         )
     else:
         return _consume_completion_report(orch, task_id, report, result_row_id=result_row_id)
@@ -2464,7 +2468,7 @@ def _completion_consumption_pending(outcome) -> bool:
 
 def _consume_accepted_completion_recovery(
     orch: "Orchestrator", task_id: str, report, *, agent: str, session_id: str,
-    result_row_id: int,
+    result_row_id: int, inline_wait: ExecutorResult | None = None,
 ) -> _HumanFailedRecoveryOperation | str | None:
     """Reconcile one ledger-selected recovery callback at the effect boundary.
 
@@ -2505,6 +2509,16 @@ def _consume_accepted_completion_recovery(
         except BaseException:
             raise primary
         _recovery_kind = "foreign"
+
+    # Only the inline producer logged attributed waits on non-park paths.
+    # Startup and periodic re-entry must not synthesize that publication.
+    def log_wait_fallback() -> None:
+        if inline_wait is not None:
+            orch._log_step_result(task_id, inline_wait, report, result_row_id=result_row_id,
+                                  defer_unattributed=True)
+
+    if _recovery_kind != "no_v2":
+        log_wait_fallback()
     if _recovery_kind == "causal":
         # THR-229 C3d4b: the causal result R of a FINALIZED v2 continuation is
         # post-final bookkeeping only -- never the ordinary decision body.  Settle
@@ -2530,23 +2544,26 @@ def _consume_accepted_completion_recovery(
         current.status in TERMINAL_STATES
     )
     if report.status == "blocked" and report.waiting_on_job_ids:
-        import json as _json
         deduped = sorted(set(report.waiting_on_job_ids))
         # Preserve the ordinary blocked-report validation before the special
         # recovery transaction.  A missing job remains an ordinary fail-closed
         # outcome; it is not a recoverable partial receipt.
         if any(db.get_job_status(jid) is None for jid in deduped):
+            log_wait_fallback()
             return _consume_completion_report(
                 orch, task_id, report, result_row_id=result_row_id,
                 reclaim_terminal_worktree=False,
             )
+        attribution = orch._completion_attribution(task_id, report, result_row_id)
         transitioned = db.consume_accepted_blocked_task_completion_recovery(
             task_id=task_id, agent=agent, session_id=session_id,
             result_row_id=result_row_id, blocked_on_job_ids=deduped,
-            note=report.output_summary, completion_payload=report.model_dump(),
+            note=report.output_summary, completion_payload={**report.model_dump(), **attribution},
             settled_at=datetime.now(timezone.utc).isoformat(),
         )
         if transitioned:
+            if attribution:
+                orch._reconcile_completion(result_row_id)
             # This is deliberately post-commit.  A crash here leaves a fully
             # durable parked receipt and startup reconstructs the one wake.
             _maybe_resume_blocked_task(

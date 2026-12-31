@@ -3055,9 +3055,9 @@ Content admission finishes before taking the locks. The final synchronous
 section takes the canonical roster before the origin Pause, move and database
 guards. The writer reloads selection and rechecks the flagged path, admitted
 brief, hold and child eligibility. The predecessor must have proven ordinary
-ownership even when terminal and exempt from closure. This includes a completed
-native initiator with a validated version 3 `seq_source_wait_set` dependency
-mark, no live children and no running or held runs. The mark and memberships
+ownership even when terminal and exempt from closure. The same status rules
+apply to a native initiator with a validated version 3 `seq_source_wait_set`
+dependency mark, no live children and no running or held runs. The mark and memberships
 stay on the predecessor. The successor starts with ordinary ownership.
 Missing, conflicting or specialist ownership refuses the request before
 insertion. `insert_revisit_task_uncommitted`

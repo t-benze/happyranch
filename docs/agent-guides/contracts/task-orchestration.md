@@ -116,8 +116,12 @@ and result ID to match the accepted ledger entry. A broken binding or a
 different result cannot trigger ordinary effects or clear the flag. A
 replacement session keeps its own marker. The Continue fence stays in force
 until recovery consumes the callback.
-Policy-specific attribution retains its own checks. Only the winner
-can notify after commit. A linked thread uses the winning audit ID and the
+A v2 manager's accepted job wait can have an admitted attempt without a
+finalized continuation. Its one full completion carries the authenticated
+`_result_row_id` and `_result_session_id` inside the park transaction,
+including on retry. Unbound reports keep their existing shape. A typed
+policy refusal remains a separate disposition. Only the winner can notify
+after commit. A linked thread uses the winning audit ID and the
 corresponding root result, even if a later result arrives before delivery.
 The local thread writer checks the episode, agent, session, original dispatch
 and open dispatcher membership before appending. It commits the SYSTEM message,
