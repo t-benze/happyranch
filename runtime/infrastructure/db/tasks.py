@@ -2700,7 +2700,11 @@ class TasksMixin:
 
     @_synchronized
     def cancelled_return_matches(self, claim: RetryClaim) -> bool:
-        """Require the cancellation receipt for the live root that crossed Guard B."""
+        """Require the cancellation receipt for the live root that crossed Guard B.
+
+        Escalation can enqueue a followup before Continue starts a new step.
+        Only a receipt after cancellation can cover this terminal notice.
+        """
         if (claim.status != TaskStatus.IN_PROGRESS or claim.block_kind is not None
                 or claim.cancelled_at is not None or not claim.current_session_id
                 or not claim.assigned_agent or type(claim.result_row_id) is not int):
@@ -2713,12 +2717,16 @@ class TasksMixin:
                    AND t.assigned_agent=? AND t.current_session_id=? AND t.orchestration_step_count=?
                    AND t.team=? AND t.revision_count=? AND t.active_chain IS ? AND t.active_fanout IS ?
                    AND r.id=? AND r.agent=t.assigned_agent AND r.session_id=t.current_session_id
-                   AND r.status='completed'
+                   AND r.status<>'blocked'
                    AND NOT EXISTS (SELECT 1 FROM task_results newer WHERE newer.task_id=t.id
                                    AND newer.agent=r.agent AND newer.session_id=r.session_id AND newer.id>r.id)
-                   AND EXISTS (SELECT 1 FROM audit_log WHERE task_id=t.id AND action='task_cancelled')
-                   AND NOT EXISTS (SELECT 1 FROM audit_log WHERE task_id=t.id
-                                   AND action='thread_task_followup_enqueued')""",
+                   AND EXISTS (
+                       SELECT 1 FROM audit_log cancel
+                        WHERE cancel.task_id=t.id AND cancel.action='task_cancelled'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM audit_log notice
+                               WHERE notice.task_id=t.id AND notice.id>cancel.id
+                                 AND notice.action='thread_task_followup_enqueued'))""",
             (claim.task_id, claim.assigned_agent, claim.current_session_id, claim.step,
              claim.team, claim.revision, claim.active_chain, claim.active_fanout, claim.result_row_id),
         )) as rows:

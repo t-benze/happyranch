@@ -2211,7 +2211,9 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
     # Only the live caller can attest that Cancel would have skipped
     # notification for this unparked step. Replays have no such evidence.
     live_claim = None
-    if result.success and type(result_row_id) is int and report.status == "completed":
+    # Match the ordinary consumer: only "blocked" bypasses decision dispatch.
+    # The callback status is independent of the eventual terminal state.
+    if result.success and type(result_row_id) is int and report.status != "blocked":
         # Retain even a stale snapshot. The writer checks the exact result
         # against it, so a changed owner cannot fall back to an unclaimed write.
         live_claim = RetryClaim.from_task(refetch, result_row_id=result_row_id)
