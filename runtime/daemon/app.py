@@ -423,6 +423,9 @@ async def _lifespan(app: FastAPI):
         for org in state.orgs_snapshot().values():
             _dashboard_tasks.append(org.start_dashboard_projection(_main_loop))
 
+        from runtime.daemon.cancellation_deadlines import cancellation_deadlines
+        deadline_task = asyncio.create_task(cancellation_deadlines(state), name="cancellation-deadlines")
+
     try:
         yield
     finally:
@@ -463,7 +466,8 @@ async def _lifespan(app: FastAPI):
             runner_tasks = set(
                 thread_worker_tasks + dream_worker_tasks + wake_worker_tasks + schedule_worker_tasks
                 + [thread_breaker_scheduler_task, dream_scheduler_task,
-                   work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
+                   work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task,
+                   deadline_task]
             )
             runner_tasks.update(coding_validation_tasks)
             if state._metrics_startup_task is not None:

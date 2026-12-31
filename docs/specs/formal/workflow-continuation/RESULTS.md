@@ -20,6 +20,32 @@ The per-run allowance model remains unchanged: it already has one OWN ledger.
 These model results do not certify Python byte arithmetic, native journal fit,
 providers or deployment behavior.
 
+## Cancellation delivery
+
+Pinned TLC 2.19 revision 5a47802 and OpenJDK 21.0.13.1, 2026-12-31.
+Same command parameters as above. Configurations use separate scratch
+metadirs. Expected counterexamples and reachability witnesses stop early.
+
+| Configuration | Exit | Generated / distinct | Observation |
+| --- | --- | --- | --- |
+| delivery | 0 | 76 / 64 | Depth 28, queue empty. Immutable page, next admission, eventual prompt, single consumption and wrap |
+| negative-prefix | 13 | 42 / 34 | Temporal violation, states 4–15 cycle through both SIDs with F pending |
+| trace-early | 12 | 46 / 40 | NoEarlyWrap violated, depth 18 |
+| trace-late | 12 | 48 / 42 | NoLateWrap violated, depth 18 |
+| sole | 0 | 128 / 69 | Depth 19, queue empty. One F edge on SID 2, genuine done on SID 3 |
+| negative-stale | 12 | 6 / 6 | SoleSafety violated, depth 3. Empty SID 1 accepts done after F arrives with no report or edge |
+| negative-return | 12 | 1791 / 563 | SourceFinalOnly violated, depth 6 |
+| negative-sum | 12 | 6 / 3 | NoCountRefusal violated, depth 2 |
+
+In both wrap traces SID 1 prompts H, retains the page and goes offline.
+SID 2 receives F alone, reports and commits the edge. The next prompt
+contains H alone. In the late order the F commit leaves SID 1's already
+bound H page intact. In the failing prefix loop both prompts contain H,
+both waits consume nothing, and each restart still leads to admission.
+
+Full TLC traces are in `dev_agent/output/TASK-24939/tlc2-<configuration>.log`.
+These bounded checks do not establish production scheduling or storage fit.
+
 ## Continuation page and delivery checks
 
 TASK-23999, JOB-13091 used TLC 2.19 and OpenJDK 21.0.13.1 with the documented

@@ -1750,3 +1750,13 @@ and native macOS venues are NOT RUN when unavailable, never counted as passed.
 The daemon parent also imports `PROCESS_SCOPE` for parent-produced reports;
 release needs its normal restart to refresh that wording and module state, in
 addition to freshly started workers. This change grants no deploy/restart authority.
+
+## Sequential cancellation custody
+
+For clean and dirty worktrees, inventory and each fresh ownership read
+check the original task's sequential cancellation in the same read snapshot.
+Pending cleanup retains the candidate before archive or removal. After
+shutdown failure, selected replay must authenticate a linked drain receipt
+before ordinary eligibility can apply again. Read refusal retains the tree.
+The sweep deadline still applies during and after replay. Scratch, output
+and socket eligibility are unchanged.

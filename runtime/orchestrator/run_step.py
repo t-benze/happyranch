@@ -528,9 +528,19 @@ def _root_worktree_protection(orch, members, budget):
     sessions = getattr(orch, '_sessions', None)
     if sessions is None:
         raise ValueError('session_tracker_unavailable')
+
+    def project(task_id):
+        from runtime.workflows.sequential_cancel_clock import retain_worktree
+        with orch._db.coherent_read_view() as conn:
+            held = retain_worktree(conn, orch._slug, task_id,
+                min(budget.deadline, time.monotonic() + 0.5 - budget.db_seconds))
+            return (orch._db.terminal_worktree_task_projection(task_id),
+                    orch._db.terminal_worktree_protection(task_id), held)
+
     for tid, task in members.items():
-        current, projection = budget.database(orch._db, lambda: (
-            orch._db.terminal_worktree_task_projection(tid), orch._db.terminal_worktree_protection(tid)))
+        current, projection, held = budget.database(orch._db, lambda: project(tid))
+        if held:
+            reasons[tid] = 'cancellation_cleanup_pending'
         if current != task:
             raise ValueError('task_projection_changed')
         projections[tid] = projection
@@ -954,6 +964,11 @@ def _reclaim_terminal_task_worktree(
         return TerminalWorktreeReclaimOutcome("preserved", "original_root_transition_unavailable")
     deadline = time.monotonic() + _TERMINAL_WORKTREE_TIMEOUT_SECONDS
 
+    def cancellation_pending():
+        from runtime.workflows.sequential_cancel_clock import retain_worktree
+        with orch._db.coherent_read_view() as conn:
+            return retain_worktree(conn, orch._slug, task_id, deadline)
+
     def preserve(reason: str) -> TerminalWorktreeReclaimOutcome:
         logger.info("terminal worktree %s preserved: %s", task_id, reason)
         return TerminalWorktreeReclaimOutcome("preserved", reason)
@@ -983,6 +998,8 @@ def _reclaim_terminal_task_worktree(
             return preserve("task-missing")
         if task.status not in _TERMINAL_WORKTREE_STATUSES:
             return preserve("status-ineligible")
+        if cancellation_pending():
+            return preserve("cancellation_cleanup_pending")
         agent = task.assigned_agent
         if not agent or agent not in orch.teams.all_agents():
             return preserve("agent-unregistered")
@@ -1105,6 +1122,8 @@ def _reclaim_terminal_task_worktree(
             ):
                 return preserve("recorded-deferral")
 
+        if cancellation_pending():
+            return preserve("cancellation_cleanup_pending")
         removed = run(
             ["git", "worktree", "remove", str(candidate)],
             primary,
@@ -1293,6 +1312,9 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
         return _run_step_body(orch, task_id, metadata)
     task = orch._db.get_task(task_id)
     if task is None or task.cancelled_at is not None or task.status in TERMINAL_STATES:
+        if task is not None and task.cancelled_at is not None:
+            from runtime.workflows.sequential_cancel_prepared import handoff
+            handoff(orch, task_id)
         return
     from runtime.workflows.recovery import classify_task, route_owned_task
     if classify_task(orch._db, task_id, org_slug=orch._slug).kind not in ("legacy", "seq_source_wait_set"):

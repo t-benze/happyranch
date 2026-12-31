@@ -7,13 +7,19 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, TYPE_CHECKING
 
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.workflows.sequential_history import (
     _ReadBudget, _bytes, _decode, _hashed, _require, _result, _sql_budget,
 )
+
+
+if TYPE_CHECKING:
+    from runtime.models import TaskRecord
+    from runtime.workflows.sequential_cancel_close import HumanClose
 
 
 TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
@@ -23,6 +29,7 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
 
 def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                          addressed_run_ids: tuple[str, ...] = (),
+                         check_shutdown: bool = False,
                          unfinished_after: int = 0,
                          reuse_validated_page: bool = False,
                          expected_result: tuple[str, str, int] | None = None,
@@ -220,6 +227,10 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             runs=[dict(run_id=run['id'], state=run['state'], progress=run['progress'],
                 cas=run['cas'], held_event_id=run['held_event_id'], terminal_outcome=run['terminal_outcome'])
                 for run in runs])
+        if check_shutdown:
+            from runtime.workflows.sequential_source_history import pending_shutdown
+            state['pending_shutdown'] = bool(clear_debt and pending
+                and pending_shutdown(conn, metadata, org_slug, task_id, budget))
         if preview_page is not None:
             state['preview_page'] = preview_page
         return state
@@ -282,13 +293,80 @@ def delivered_page(conn: sqlite3.Connection, initiator_task_id: str, principal: 
         return _page(conn, initiator_task_id, session_id, budget)
 
 
+def _pending_slice(conn: sqlite3.Connection, metadata: dict, source: str,
+                   after: str | None, budget: _ReadBudget) -> list[tuple]:
+    from runtime.workflows.coding_authority_history import _bounded_rows
+    from runtime.workflows.sequential_run_validation import _read_selected
+    from runtime.workflows.sequential_source_history import pending_key
+
+    seek = '' if after is None else 'AND i.notification_id>? '
+    args = (source, source) if after is None else (source, source, after)
+    if metadata:
+        pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
+            where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_pending i '
+                'WHERE i.initiator_task_id=? ' + seek + 'ORDER BY i.notification_id LIMIT 32)', args=args)
+        _require(len(pending) <= 32, 'initiator_page_bounds')
+        for row in pending:
+            pending_key(conn, metadata, source, row['notification_id'], budget)
+        return [(row['notification_id'],) for row in pending]
+    return list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
+        where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
+            'WHERE i.initiator_task_id=? ' + seek + 'AND NOT EXISTS '
+            '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+            'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
+            'ORDER BY i.notification_id LIMIT 32)', args=args, maximum=32))
+
+
+def _insert_delivery(conn: sqlite3.Connection, metadata: dict, source: str, session: str,
+                     cursor: str | None, budget: _ReadBudget) -> None:
+    # One exclusive seek. Only an empty tail wraps, on the same ledger.
+    keys = _pending_slice(conn, metadata, source, cursor, budget)
+    if cursor is not None and not keys:
+        keys = _pending_slice(conn, metadata, source, None, budget)
+    for row in keys:
+        conn.execute('INSERT INTO workflow_seq_inbox_deliveries VALUES (?,?,?)', (source, session, row[0]))
+
+
+@contextmanager
+def admission_delivery(conn: sqlite3.Connection, predecessor: TaskRecord, principal: str,
+                       session_id: str) -> Iterator[None]:
+    """Stage one page before the native claim. Only the bound SID can receive it."""
+    from runtime.workflows.sequential_source_history import retained_wait_cursor, session_mode, validate_session
+    source = predecessor.id
+    budget = _ReadBudget()
+    with _sql_budget(conn, budget):
+        metadata, narrow = session_mode(conn, budget)
+        # A Pending generation still names its historical manager session.
+        # It has no live reader. The caller matched this exact task in the writer.
+        pending = predecessor.status == 'pending'
+        _require(not pending or (predecessor.block_kind is None and predecessor.cancelled_at is None
+            and predecessor.completed_at is None), 'initiator_session_conflict')
+        audience = _audience(conn, source, principal, predecessor.current_session_id, budget,
+            current=not pending, targeted=narrow)
+        _require(type(session_id) is str and session_id and '\x00' not in session_id, 'initiator_identity_invalid')
+        _require(not _page(conn, source, session_id, budget)['notifications'], 'initiator_delivery_conflict')
+        cursor = retained_wait_cursor(conn, metadata, audience, predecessor, session_id, budget)
+        _insert_delivery(conn, metadata, source, session_id, cursor, budget)
+    # Preserve the original native claim's own meters and all of its gates.
+    yield
+    with _sql_budget(conn, budget):
+        bound = _audience(conn, source, principal, session_id, budget, current=True, targeted=narrow)
+        _require(bound == audience, 'initiator_wait_set_conflict')
+        if narrow:
+            validate_session(conn, metadata, bound['org_slug'], source, session_id, budget)
+        else:
+            _validate_write(conn, bound['org_slug'], budget, source_id=source, later_writer=True)
+        _page(conn, source, session_id, budget)
+
+
 def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principal: str,
                       session_id: str, *, cursor: str | None = None, later_writer: bool = True) -> dict:
-    """Call exactly ONCE per genuinely admitted SID, in its admission writer.
+    """Snapshot first adoption in an already bound session.
 
     Existing nonempty delivery rows replay without writes. Zero rows cannot
-    distinguish an empty snapshot from no call: S6a's single call site owns that
-    write-once contract. All later consumers MUST use delivered_page instead.
+    distinguish an empty snapshot from no call. The adopting writer owns that
+    write-once contract. Later bindings use admission_delivery and all later
+    consumers use delivered_page.
     Delivery is not consumption; unacknowledged events can reach a later SID.
     """
     budget = _ReadBudget()
@@ -302,30 +380,7 @@ def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principa
             if narrow:
                 validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
             return page
-        # Indexed ascending notification order. The bounded acquisition retains
-        # its original row/byte/SQL ledger; no unbounded page is fetched.
-        from runtime.workflows.coding_authority_history import _bounded_rows
-        if narrow:
-            from runtime.workflows.sequential_run_validation import _read_selected
-            pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
-                where='initiator_task_id=? AND notification_id IN (SELECT notification_id FROM workflow_seq_pending '
-                    'WHERE initiator_task_id=? AND (? IS NULL OR notification_id>?) ORDER BY notification_id LIMIT 32)',
-                args=(initiator_task_id, initiator_task_id, cursor, cursor))
-            keys = [(row['notification_id'],) for row in pending]
-            _require(len(keys) <= 32, 'initiator_page_bounds')
-            from runtime.workflows.sequential_source_history import pending_key
-            for (key,) in keys:
-                pending_key(conn, metadata, initiator_task_id, key, budget)
-        else:
-            keys = list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
-                where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
-                    'WHERE i.initiator_task_id=? AND (? IS NULL OR i.notification_id>?) AND NOT EXISTS '
-                    '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
-                    'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
-                    'ORDER BY i.notification_id LIMIT 32)', args=(initiator_task_id, initiator_task_id, cursor, cursor), maximum=32))
-        for row in keys:
-            conn.execute('INSERT INTO workflow_seq_inbox_deliveries VALUES (?,?,?)',
-                         (initiator_task_id, session_id, row[0]))
+        _insert_delivery(conn, metadata, initiator_task_id, session_id, cursor, budget)
         if narrow:
             validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
         else:
@@ -488,17 +543,24 @@ def _wake_body(run: dict, event: dict, compiled: Any, visits: dict[str, dict], b
             cause = edge.get('code')
     elif event['kind'] == 'cancellation_finished' and 'visit_id' in body and 'actor' not in body:
         kind, state, outcome = 'cancellation_finished', 'finished', 'cancelled'
+        if 'shutdown' in body:
+            from runtime.workflows.sequential_cancel_clock import SHUTDOWN_REASON
+            outcome, cause = 'failed', SHUTDOWN_REASON
     if kind is None:
         return None
     visit = visits.get(event['source_visit_id'] or body.get('visit_id'))
     _require(visit is not None, 'initiator_wake_visit_conflict')
     node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+    diagnostic = cause or outcome
+    if kind == 'cancellation_finished' and outcome == 'failed':
+        diagnostic = (f'{cause}. Report this blocker and continue unrelated work. Effects are unverified. '
+                      'Do not retry automatically. Wait for verified release and normal approval before conflicting use.')
     return dict(format='workflow-sequential-initiator-wake@2', notification_id=_id('wake', event['id']),
         run_id=run['id'], event_id=event['id'], event_sequence=event['sequence'],
         initiator_task_id=run['source_task_id'], initiator_agent_id=run['source_principal'],
         kind=kind, state=state, terminal_outcome=outcome, node_id=node.id, role_id=node.role,
         visit_id=visit['id'], step_task_id=visit['task_id'], result_id=event['source_result_id'],
-        cause=cause, diagnostic=cause or outcome, assignment_generation=visit['assignment_generation'],
+        cause=cause, diagnostic=diagnostic, assignment_generation=visit['assignment_generation'],
         selected_output_refs=body.get('decision', {}).get('selections', []), effect_disposition='unverified')
 
 
@@ -962,20 +1024,8 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
 
 
 def finish_cancel_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
-        run: dict, compiled: Any, authority: Any, capture: Any) -> str:
-    """Keep S4a's finish bytes intact; its member inbox FK is deferred like Held."""
+        run: dict, compiled: Any, authority: Any, capture: Any, human: HumanClose | None = None) -> str:
+    """The finish writer derives the inbox row from the actual terminal event."""
     from runtime.workflows.sequential_control import finish_cancellation_uncommitted
-    budget = _ReadBudget()
-    with _sql_budget(conn, budget):
-        visits = _rows(conn, 'workflow_seq_visits', budget, 'run_id=?', (run['id'],))
-        event = dict(id=_id('event', run['id'], str(run['event_count'] + 1)),
-            kind='cancellation_finished', sequence=run['event_count'] + 1,
-            source_visit_id=None, source_result_id=None)
-        raw = _bytes(dict(visit_id=run['active_visit_id']))
-        event.update(event_bytes=raw, event_digest=hashlib.sha256(raw).hexdigest())
-        conn.execute('PRAGMA defer_foreign_keys=ON')
-        wake_uncommitted(conn, run, event, compiled, {row['id']: row for row in visits}, budget)
-    event_id = finish_cancellation_uncommitted(conn, db, org_slug=org_slug, run_id=run['id'],
-        expected_cas=run['cas'], compiled=compiled, authority=authority, capture=capture)
-    budget.check()
-    return event_id
+    return finish_cancellation_uncommitted(conn, db, org_slug=org_slug, run_id=run['id'],
+        expected_cas=run['cas'], compiled=compiled, authority=authority, capture=capture, human=human)

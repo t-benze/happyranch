@@ -389,9 +389,12 @@ class SequentialDispatcher:
             return False
         try:
             with self._reader() as conn:
-                run, visit, _ = self._entry(conn, task_id)
+                budget = _ReadBudget()
+                run, visit, _ = self._entry(conn, task_id, budget=budget)
                 task = self.org.db.get_task(task_id)
                 if run.get('engine_version', 1) == 2:
+                    from runtime.workflows.sequential_cancel_clock import require_workspace
+                    require_workspace(conn, self.org.slug, visit['principal'], budget)
                     if visit['session_id'] is not None:
                         from runtime.workflows.sequential_jobs import ready
                         return ready(self, conn, run, visit, invocation) is not None
@@ -571,6 +574,11 @@ class SequentialDispatcher:
                 close_disposition=close_disposition, release_disposition=release_disposition)
             return
         if invocation.owner != 'sequential' or invocation.workflow_dispatcher is not self:
+            return
+        if getattr(invocation, '_cancelled_close', None) is not None:
+            if not failed:
+                from runtime.workflows.sequential_cancel_prepared import record_release
+                record_release(invocation, cleanup, native_entry, close_disposition, release_disposition)
             return
         from runtime.workflows.sequential_jobs import outer_wait
         if outer_wait(self, invocation, failed=failed, cleanup=cleanup, native_entry=native_entry,
@@ -971,8 +979,23 @@ class SequentialDispatcher:
     def heartbeat(self, task_id: str, identity: Any = None) -> None:
         pass
 
+    def check_queue_cancellation(self, invocation: Any) -> None:
+        """Read the step stamp in the preparation writer or after refused admission."""
+        from runtime.orchestrator.task_pause import CancelledBeforePreparation
+        task = invocation.task
+        with self._reader() as conn:
+            current = _native_task(conn, task.id)
+            if current['cancelled_at'] is None and current['status'] != 'cancelled':
+                return
+            owners = self._queue_live.get(task.id, {})
+            _check(len(owners) == 1 and current['cancelled_at'] is not None and current['status'] == 'cancelled'
+                   and current['assigned_agent'] == invocation.agent and current['current_session_id'] == task.current_session_id)
+            owner = next(iter(owners.values()))
+            _check(owner['invocation'] is invocation and owner['binding'] is None)
+            raise CancelledBeforePreparation('sequential_queue_cancelled')
+
     def queue_started(self, task_id: str) -> dict:
-        from runtime.orchestrator.task_pause import TaskInvocation, release_live
+        from runtime.orchestrator.task_pause import CancelledBeforePreparation, TaskInvocation, release_live
         _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
         if self._hold_pristine_history(task_id):
             owner = dict(invocation=None, binding=None, history_allowance_hold=True)
@@ -1005,7 +1028,7 @@ class SequentialDispatcher:
                 return owner
             raise
         invocation = TaskInvocation(self.org.orchestrator, task, task.assigned_agent,
-            sid, owner='sequential')
+            sid, owner='sequential', metadata={'engine_version': run.get('engine_version', 1)})
         invocation.workflow_dispatcher = self
         if job_wait is not None:
             invocation.sequential_job_wait = job_wait
@@ -1018,6 +1041,11 @@ class SequentialDispatcher:
         try:
             invocation.prepare()
         except BaseException as exc:
+            if (isinstance(exc, CancelledBeforePreparation) and run.get('engine_version', 1) == 2
+                    and not invocation.journal_entered and not invocation.reserve_entered):
+                # Keep the original unbound shell through run_step's terminal
+                # return. worker_finished owns removal after the real join.
+                return owner
             if not getattr(invocation, 'sequential_failure_retained', False):
                 self.queue_finished(task_id, owner)
             if invocation.move_reservation is not None:
@@ -1099,6 +1127,9 @@ class SequentialDispatcher:
                 live = invocation.store._live.get(invocation.identity) is invocation
             if live:
                 release_live(invocation, failed=True)
+            elif getattr(invocation, '_cancelled_release', None) is not None:
+                from runtime.workflows.sequential_cancel_prepared import queue_removed
+                queue_removed(self, task_id, owner, invocation)
 
     def bind_queue_invocation(self, invocation: Any) -> None:
         from copy import deepcopy
@@ -1139,9 +1170,17 @@ class SequentialDispatcher:
                       if owner['invocation'] is not None and owner['binding'] is not None]
             _check(len(owners) == 1)
             invocation = owners[0]['invocation']
+            from runtime.workflows.sequential_cancel_prepared import handoff
+            if task.cancelled_at is not None and handoff(self.org.orchestrator, task_id):
+                return
             _check(invocation is invocation.store._live.get(invocation.identity)
                    and invocation.task.id == task_id and fingerprint(invocation.task) == fingerprint(task))
-        _check(self.queue_admission_allowed(task_id, invocation=invocation), 'sequential_queue_unavailable')
+        if not self.queue_admission_allowed(task_id, invocation=invocation):
+            with self._reader() as conn:
+                if (_native_task(conn, task_id)['cancelled_at'] is not None
+                        and handoff(self.org.orchestrator, task_id)):
+                    return
+            raise SequentialRefusal('sequential_queue_unavailable')
         token = _invocation.set(invocation)
         failed = False
         try:
@@ -1495,17 +1534,34 @@ class SequentialDispatcher:
     def _generic_outer_settled(self, invocation: Any, run: dict, visit: dict, compiled: Any,
                                native_entry: dict, tracker_clear: bool) -> None:
         from runtime.workflows.sequential_proof import outer_proof
-        selected = outer_proof(self, invocation, native_entry, tracker_clear)
-        if selected is None:
-            return
+        from runtime.workflows.sequential_cancel_clock import observe_confirmation, prepare_clock
         from runtime.workflows.sequential_jobs import terminal_job_drain
-        terminal_job_drain(self, invocation)
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals, capture_admission
         from runtime.workflows.sequential_refusals import observe_refusals
-        with observe_refusals(self.org.db, 'proof_seam', run_id=selected[0]['id']):
+        prepare_clock()
+        selected = None
+        try:
+            # Keep other org publishers out until committed proof has been
+            # inspected in its own successor transaction. Never roll back
+            # original proof with the observation or wait here for job I/O.
+            with self.org.db._lock:
+                selected = outer_proof(self, invocation, native_entry, tracker_clear)
+                if selected is None:
+                    return
+                run, visit = selected
+                if run['progress'] == 'cancelling':
+                    observe_confirmation(self, run['id'], settlement=True)
+        except RolledBackRefusal as exc:
+            if selected is None:
+                raise  # Never contain a failure from original proof ingress.
+            report(exc, db=self.org.db, run_ids=(run['id'],))
+            return
+        finally:
+            if selected is not None:
+                terminal_job_drain(self, invocation)
+        with observe_refusals(self.org.db, 'proof_seam', run_id=run['id']):
             try:
                 # The fence may refuse, but cannot roll back either original proof.
-                run, visit = selected
                 from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
                 fence_terminal_source(self.org, run['source_task_id'], settlement=True)
                 with rollback_refusals(self.org.db, self._reader()) as conn:

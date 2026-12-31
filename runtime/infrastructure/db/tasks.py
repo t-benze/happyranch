@@ -3329,6 +3329,17 @@ class TasksMixin:
                 self._conn.rollback()
             raise
 
+    @contextmanager
+    def _snapshot_workflow_delivery_uncommitted(
+        self, predecessor: TaskRecord, agent: str, session_id: str,
+    ) -> Iterator[None]:
+        """The native claim and both delivery checks share this transaction."""
+        from runtime.workflows.sequential_initiator import admission_delivery
+        if not self._conn.in_transaction or self.get_task(predecessor.id) != predecessor:
+            raise RuntimeError("workflow delivery requires the current admission writer")
+        with admission_delivery(self._conn, predecessor, agent, session_id):
+            yield
+
     def _try_claim_for_step_uncommitted(
         self, task_id: str, expected_status: TaskStatus,
         expected_block_kind: BlockKind | None, new_count: int,

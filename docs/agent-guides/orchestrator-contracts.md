@@ -2279,6 +2279,12 @@ preemption.
 
 ## Forward-only terminal task worktrees
 
+The child hook and root batch recheck original sequential cancellation
+custody before removal. A pending shutdown or missing verified drain after
+shutdown failure retains the step worktree with
+`cancellation_cleanup_pending`. Unreadable evidence prevents removal.
+A later release cannot replay a spent terminal hook or root batch.
+
 The existing child hook remains a one-task, five-second attempt and honors maker
 `worktree-deferred:` evidence. A newly committed structural root (`parent_task_id
 IS NULL`, including workflow tasks) reaching `completed`, `failed`, `cancelled`

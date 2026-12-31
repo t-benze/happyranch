@@ -43,7 +43,7 @@ function generic(id: string, over: Partial<Seq.GenericSequentialRun>): Seq.Gener
     abi: '@2', history_label: 'current_v2', id, run_number: Number(id.slice(4)), display_id: id, definition_id: 'DEF-0002', definition: pin,
     settings_id: 'SET-0002', settings: { generation: 3, snapshot_digest: digest(3) },
     initiator_task_id: 'TASK-1100', initiator_agent_id: 'engineering_manager',
-    state: 'running', terminal_outcome: null, progress: 'executing', active_visit_id: null, hold: null,
+    state: 'running', terminal_outcome: null, progress: 'executing', active_visit_id: null, hold: null, cancellation: null,
     visits: 1, result_events: 0, stored_events: 2, recoveries: 0, tasks: [source('TASK-1100')], ...over,
   };
 }
@@ -57,11 +57,14 @@ const RUN_HELD_ASSIGNEE = generic('RUN-0003', { state: 'held', progress: null, i
   tasks: [source('TASK-1300'), visitLink('TASK-1301', 'VIS-0301')] });
 const RUN_SETTLING = generic('RUN-0004', { progress: 'result_pending_settlement', initiator_task_id: 'TASK-1300', initiator_agent_id: 'product_manager',
   tasks: [source('TASK-1300'), visitLink('TASK-1401', 'VIS-0401')] });
-const RUN_CANCELLING = generic('RUN-0005', { progress: 'cancelling', tasks: [source('TASK-1100'), visitLink('TASK-1501', 'VIS-0501')] });
+const RUN_CANCELLING = generic('RUN-0005', { progress: 'cancelling',
+  cancellation: { origin: 'founder_cancel', step_task_id: 'TASK-1501', timing_uncertain: false, reason: null, cleanup: 'pending' },
+  tasks: [source('TASK-1100'), visitLink('TASK-1501', 'VIS-0501')] });
 const RUN_COMPLETED = generic('RUN-0006', { state: 'finished', terminal_outcome: 'completed', progress: null, visits: 2, result_events: 2, stored_events: 6,
   tasks: [source('TASK-1100'), visitLink('TASK-1601', 'VIS-0601'), visitLink('TASK-1602', 'VIS-0602')] });
 const RUN_FAILED = generic('RUN-0007', { state: 'finished', terminal_outcome: 'failed', progress: null, tasks: [source('TASK-1300'), visitLink('TASK-1701', 'VIS-0701')] });
 const RUN_CANCELLED = generic('RUN-0008', { state: 'finished', terminal_outcome: 'cancelled', progress: null, visits: 1, result_events: 1, stored_events: 4,
+  cancellation: { origin: 'manager_cancel', step_task_id: 'TASK-1801', timing_uncertain: false, reason: null, cleanup: 'verified' },
   tasks: [source('TASK-1100'), visitLink('TASK-1801', 'VIS-0801')] });
 const HISTORICAL_RUN: Seq.SequentialRun = {
   run_number: 1, display_id: 'RUN-1', id: 'RUN-H001', definition_id: 'DEF-CODING-2', definition: { ...pin, identity: 'coding', version: 2, compiler: 'workflow-sequential-compiler@1',
