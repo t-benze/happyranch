@@ -31,16 +31,13 @@ export function WorkflowList(): JSX.Element {
   // can confirm the same operation, even after the sending row disappears.
   const { key, state } = useLocation();
   const active = useRef<string | null>(null);
-  const delivered = useRef(new Set<string>());
   const [notice, setNotice] = useState<{ key: string; flash: SavedFlash }>();
   useLayoutEffect(() => {
     active.current = key;
     return () => { active.current = null; };
   }, [key]);
-  const notify = useCallback((operation: string, flash: SavedFlash) => {
-    if (active.current !== key || delivered.current.has(operation)) return;
-    delivered.current.add(operation);
-    setNotice({ key, flash });
+  const notify = useCallback((flash: SavedFlash) => {
+    if (active.current === key) setNotice({ key, flash });
   }, [key]);
   const flash = notice?.key === key ? notice.flash : state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
@@ -67,7 +64,7 @@ export function WorkflowList(): JSX.Element {
     {flash?.savedUnlisted && <Banner tone="warn">{t('wfa.savedUnlisted')}</Banner>}
     {flash?.retired !== undefined && <Banner tone="ok"><span className="wrap-anywhere">{t(flash.retiredPreset ? 'wfa.retire.flashPreset' : 'wfa.retire.flash', { name: flash.retired })}</span></Banner>}
     <PendingCreates slug={slug} creates={pending.creates} />
-    <UnlistedRetires slug={slug} claims={unlisted} />
+    <UnlistedRetires key={key} slug={slug} claims={unlisted} />
     {runOriginal && <div className="mb-4"><OriginalOperation key={runOriginal.command.operation_key} slug={slug} fence={runOriginal} manualRefresh note="wfa.runs.originalNote" /></div>}
     {!loading && q.isError && <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
       {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />

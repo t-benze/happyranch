@@ -521,6 +521,12 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
  * persisted `confirmedRetirements` instead (see `usePendingSaves`).
  */
 const retiredHere = new Set<string>();
+// The sender and an original-key lookup can both verify one receipt, even
+// across list mounts. Keep the effect guard for this document like retiredHere.
+const settledRetires = new Set<string>();
+export const retireOperation = (slug: string, c: RetireClaim): string =>
+  JSON.stringify([slug, c.command.identity, c.definition, c.owner, c.key, c.digest]);
+export const retireSettled = (slug: string, c: RetireClaim): boolean => settledRetires.has(retireOperation(slug, c));
 export const wasRetired = (slug: string, definitionId: string): boolean => retiredHere.has(slug + ' ' + definitionId);
 /** Rows this page confirmed deleted are never rendered again, whatever a late list read returns. */
 export const withoutRetired = (slug: string, rows: readonly AuthorSummary[]): AuthorSummary[] => rows.filter(r => !wasRetired(slug, r.definition_id));
@@ -551,7 +557,7 @@ export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.c
   definition_digest: c.command.definition_digest, definition_id: c.definition, origin: c.command.identity.startsWith('release/') ? 'release' : 'org' });
 
 /** A list owns feedback for its rows and journal panel, even when pagination replaces either. */
-export const ListRetireNotice = createContext<((operation: string, flash: SavedFlash) => void) | null>(null);
+export const ListRetireNotice = createContext<((flash: SavedFlash) => void) | null>(null);
 
 /**
  * `adopted`: an unresolved claim read from the journal with no live row (the server already hides a
@@ -593,7 +599,17 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     return () => retireEvents.removeEventListener('settled', settled);
   }, [slug, w.identity, bind]);
 
-  const done = useCallback((operation?: string) => {
+  const done = useCallback((original?: RetireClaim) => {
+    // Each channel closes its own binding. Only the first verified receipt
+    // can restart reads, otherwise a duplicate would evict a newer dialog.
+    release();
+    bind(null);
+    if (live.current) setPhase({ kind: 'closed' });
+    if (original) {
+      const operation = retireOperation(slug, original);
+      if (settledRetires.has(operation)) return;
+      settledRetires.add(operation);
+    }
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
     // Restart even a first read that has only delivered preview rows. A
@@ -601,11 +617,8 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     retireEvents.dispatchEvent(new Event('settled'));
-    release();
-    bind(null);
-    if (live.current) setPhase({ kind: 'closed' });
     const state: SavedFlash = w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name };
-    if (notifyList && operation) notifyList(operation, state);
+    if (notifyList && original) notifyList(state);
     else if (live.current) navigate(`/orgs/${slug}/workflows`, { state });
   }, [qc, slug, w.definition_id, w.origin, name, navigate, notifyList, bind, release]);
 
@@ -687,7 +700,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     try {
       const result = await retireAuthorWorkflow(slug, { ...w, name }, covered,
         () => retireEvents.dispatchEvent(new Event('pending')));
-      if (result.receipt) { done(result.claim.key); return; }
+      if (result.receipt) { done(result.claim); return; }
       if (result.refusal) {
         // The verified release must refresh same-tab readers even if Back unmounted this dialog.
         retireEvents.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
@@ -730,7 +743,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       // A refusal can end this check while its GET is still in flight. Leave any newer flow alone.
       if (claim.current === original) busy.current = false;
     }
-    if (claim.current === original) done(original.key);
+    if (claim.current === original) done(original);
   }, [slug, w.identity, done, bind]);
 
   /** Closing is refused while a request or check is in flight. */

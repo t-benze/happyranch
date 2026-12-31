@@ -8264,7 +8264,9 @@ no API change.
   detail views in the same tab reread the journal even if the user has
   already left the dialog. A verified refusal in that document also ends
   a Check status binding to that exact request, even after the dialog
-  closes. An open Check shows the refusal. A late lookup cannot reopen
+  closes. An open Check keeps the refusal and its actions visible until
+  dismissed, even when a failed list page removed the sending row and
+  journal release removes the pending action. A late lookup cannot reopen
   the check or turn it into a confirmation. If no other claim blocks the
   workflow, Edit returns without a reload and a fresh Delete action is
   required to open a new confirmation. `base_version_stale` offers
@@ -8308,8 +8310,11 @@ no API change.
   definition ID in the journal's `confirmedRetirements` (newest first, at most
   32). This page immediately excludes the confirmed definition from rendered
   rows, cancels outstanding list reads and invalidates the organization's
-  authoring queries. A late page can't bring the row back. The originating
-  list shows “Deleted ‘name’ from this organization…” once per operation
+  authoring queries. A late page can't bring the row back. When Check
+  status and the original PUT both verify the same operation, only the
+  first receipt restarts the list. The second leaves a newer Delete
+  dialog and its claim alone. The originating list shows
+  “Deleted ‘name’ from this organization…” once per operation
   (“Removed …” for Coding), even if a page error already removed the row.
   A late reply after leaving that list neither redirects the user nor shows
   the notice elsewhere. Confirmation from an open detail view still lands

@@ -88,7 +88,7 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
           // headers makes Chrome replay the PUT at the transport layer.
           res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1024' });
           res.write('{', () => res.destroy());
-        });
+        }, () => fail(res, 409, 'base_version_stale'));
       });
     } else fail(res, 404, 'operation_not_found');
     return true;
@@ -590,6 +590,122 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     return;
   }
   const flash = row => `document.body.textContent.includes(${quote(tr('en','wfa.retire.flash',{ name: row.name }))})`;
+  const checkStatus = async (q, status) => {
+    await ready(q, `(() => {
+      const el=(${status}), r=el.getBoundingClientRect();
+      return !el.disabled && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    })()`, 'status action hit-testable');
+    await clickSrc(q, status);
+  };
+  // Hold A's original PUT across page-two failure. The journal can be
+  // inspected before the sender knows whether the request succeeded.
+  async function retirementOrder(ordering, locale, width) {
+    beginCase(`${selected}-${ordering}-${locale}-${width}`, 'verified refusal and original receipt ordering');
+    reset();
+    const start = ledger.length;
+    const duplicate = selected === 'List-recovery';
+    const refused = duplicate ? b : a;
+    const draft = { revision: hex32('local'), base: refused.version, highWater: '0000000000000002', document: documentFor('Keep this draft') };
+    const aliases = { [hex32('create')]: refused.identity };
+    const record = { format: 1, org, principal: 'founder', aliases, entries: { [refused.identity]: { draft } } };
+    pages[1] = { status: 503, hold: true };
+    const tab = await open(root, locale, width, `localStorage.setItem(${key},${quote(JSON.stringify({ journal: record, digest: sha(canonical(record)) }))})`);
+    await shown(tab, a);
+    await pending(() => held.length === 1, 'page two outstanding');
+    check('preview', await order(tab), [a, b, coding].map(w => w.definition_id));
+    const replies = new Map();
+    onWrite = (command, send, drop, stale) => replies.set(command.identity, { command, send, stale });
+    const sendDelete = async row => {
+      await remove(tab, row, button('wfa.retire.confirm', locale, '[role=dialog]'));
+      await pending(() => replies.has(row.identity), 'original PUT outstanding');
+      const claim = (await journal(tab)).entries[row.identity].pending;
+      check('fresh target read', ledger.slice(start).filter(r => r.path.endsWith('/' + row.definition_id)).length, 1);
+      check('verified target and command', [claim.definition, claim.command.base_version, claim.command.definition_digest, claim.digest],
+        [row.definition_id, row.version, row.definition_digest, sha(canonical(replies.get(row.identity).command))]);
+      return claim;
+    };
+    const original = await sendDelete(a);
+    const fallback = 'section[aria-labelledby=wf-unlisted-retires] button';
+    const status = button('wfa.retire.check', locale, '[role=dialog]');
+    if (ordering !== 'row') {
+      release();
+      await ready(tab, text('wfa.listError', locale), 'tail failed');
+      await ready(tab, visible(`document.querySelector('${fallback}')`), 'journal Check status');
+      check('evicted with one journal action', await evaluate(tab,
+        `[${links}.length, !!document.querySelector('[role=dialog]'), document.querySelectorAll('${fallback}').length]`), [0, false, 1]);
+      await clickSrc(tab, `document.querySelector('${fallback}')`);
+      await ready(tab, visible(status), 'open Check for A');
+    }
+    if (duplicate) {
+      const reply = replies.get(a.identity);
+      operation = receipt(reply.command, a);
+      pages = [page([b, coding], b.identity), page([e])];
+      await checkStatus(tab, status);
+      const notice = tr(locale, 'wfa.retire.flash', { name: a.name });
+      const notices = `[...document.querySelectorAll('main [role=status]')].filter(el=>el.checkVisibility() && el.innerText.trim()===${quote(notice)})`;
+      await ready(tab, `${notices}.length === 1`, 'one original confirmation');
+      await loaded(tab, locale);
+      check('one complete refresh', [cursors(start), await order(tab)],
+        [[null, b.identity, null, b.identity], [b, coding, e].map(w => w.definition_id)]);
+      check('A released', (await journal(tab)).entries[a.identity]?.pending ?? null, null);
+      const during = ordering === 'during-B';
+      const newer = during && await sendDelete(b);
+      const sending = button('wfa.retire.sending', locale, '[role=dialog]');
+      if (during) await ready(tab, visible(sending), 'B sending');
+      await evaluate(tab, `window.noticeA=${notices}[0]; window.dialogB=document.querySelector('[role=dialog]'); true`);
+      // Delay any unexpected list restart so even a temporary unmount is observable.
+      const before = ledger.length;
+      pages[0].hold = true;
+      reply.send(operation);
+      await ready(tab, "performance.getEntriesByType('resource').some(r=>r.name.endsWith('/retire'))", 'A PUT response received');
+      await sleep(350);
+      check('duplicate does not restart the list', [listReads(before).length, held.length], [0, 0]);
+      if (during) {
+        check('same B dialog still sending', await evaluate(tab,
+          `window.dialogB?.isConnected && window.dialogB.contains(${sending})`), true);
+        check('B exact claim intact', (await journal(tab)).entries[b.identity].pending, newer);
+      }
+      pages[0].hold = false;
+      release();
+      await loaded(tab, locale);
+      check('no duplicate notice', await evaluate(tab, `${notices}.length===1 && window.noticeA===${notices}[0]`), true);
+      if (!during) await sendDelete(b);
+    }
+
+    const claim = (await journal(tab)).entries[refused.identity].pending;
+    check('bound draft', claim.discards, draft.revision);
+    replies.get(refused.identity).stale();
+    await ready(tab, `!JSON.parse(localStorage.getItem(${key})).journal.entries[${quote(refused.identity)}]?.pending`, 'verified release');
+    // A transient DOM match before the journal reread is not visible feedback.
+    await sleep(500);
+    const settled = await journal(tab);
+    check('draft and alias preserved', [canonical(settled.entries[refused.identity]), settled.aliases], [canonical({ draft }), aliases]);
+    check('only verified retirements', settled.confirmedRetirements ?? [], duplicate ? [a.definition_id] : []);
+    const message = tr(locale, 'wfa.retire.flash', { name: refused.name });
+    check('no stale pending action or false success', await evaluate(tab,
+      `!${text('wfa.retire.pendingTag', locale)} && !(${status}) && !document.querySelector('${fallback}') && !document.body.innerText.includes(${quote(message)})`), true);
+    const back = `document.querySelector('[role=dialog] a[href="${root}"]')`;
+    const usable = await evaluate(tab, `(() => {
+      const alert=document.querySelector('[role=dialog] [role=alert]'), el=${back};
+      if (!alert?.checkVisibility() || !alert.innerText.includes(${quote(tr(locale, 'wfa.retire.stale'))})
+        || !alert.innerText.includes('base_version_stale') || el?.innerText.trim()!==${quote(tr(locale, 'wfa.backToList'))}) return false;
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    })()`);
+    check('persistent localized refusal and usable Back', usable, true);
+    if (usable) await clickSrc(tab, back);
+    check('Back dismissed refusal on the list', usable && await waitTrue(tab,
+      `location.pathname===${quote(root)} && !document.querySelector('[role=dialog]')`, 'Back'), true);
+    check('one PUT per identity', writes(start).map(r => [r.method, r.body.identity, r.body.operation_key]),
+      (duplicate ? [a, b] : [a]).map(w => ['PUT', w.identity, w === a ? original.key : claim.key]));
+    check('only requested original GET', ledger.slice(start).filter(r => r.path.endsWith('/operations'))
+      .map(r => [r.method, new URLSearchParams(r.search).get('operation_key')]), duplicate ? [['GET', original.key]] : []);
+    check('no history or settings reads', ledger.slice(start).filter(r => /\/(runs|tasks|jobs|settings)(\/|$)/.test(r.path)).length, 0);
+    check('list reads remain settled', cursors(start), duplicate ? [null, b.identity, null, b.identity] : [null, b.identity]);
+    release();
+    await closePage(tab);
+    endCase();
+  }
   if (selected === 'List-delete') {
     beginCase(selected, 'retire a verified head with a continuation outstanding');
     reset();
@@ -703,6 +819,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await closePage(tab);
       endCase();
     }
+    await retirementOrder('row', 'en', 1440);
+    for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('panel', locale, width);
     return;
   }
   if (selected === 'List-recovery') {
@@ -754,22 +872,15 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await clickSrc(q, mode === 'found' ? erase(e) : `document.querySelector('${fallback}')`);
       const status = dialog('wfa.retire.check');
       await ready(q, visible(status), 'original only');
-      const checkStatus = async () => {
-        await ready(q, `(() => {
-          const el=(${status}), r=el.getBoundingClientRect();
-          return !el.disabled && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-        })()`, 'status action hit-testable');
-        await clickSrc(q, status);
-      };
       for (const [value, message] of [[null, 'wfa.checkAbsent'], [{ ...original, request_digest: '0'.repeat(64) }, 'wfa.retire.checkError']]) {
         operation = value;
-        await checkStatus();
+        await checkStatus(q, status);
         await ready(q, text(message), message);
         check('miss or mismatch stays locked', (await journal(q)).entries[e.identity].pending.key, original.operation_key);
       }
       operation = original;
       pages = [page([a, b, coding])];
-      await checkStatus();
+      await checkStatus(q, status);
       await ready(q, flash(e), 'matching receipt settles');
       check('settled removal', (await journal(q)).confirmedRetirements.includes(e.definition_id), true);
       check('settled once and no pending claim', [(await journal(q)).confirmedRetirements.filter(id => id === e.definition_id).length,
@@ -779,6 +890,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await closePage(q);
       endCase();
     }
+    await retirementOrder('before-B', 'en', 1440);
+    for (const locale of locales) for (const width of [390, 1440]) await retirementOrder('during-B', locale, width);
     return;
   }
   if (selected === 'List-original') {
