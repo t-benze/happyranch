@@ -7727,6 +7727,32 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=a
 node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 ```
 
+### Saved workflow list
+
+The focused `--s7a=author_routes` case above uses released, no-start
+fixtures. It pairs SQLite READ observations with the locked statement
+trace, checks paginated results across storage layouts and verifies that
+the complete reader still rejects unrelated history damage. Run the full
+case as a durable job. The separate settings GET is a positive control.
+
+Use the existing workflow-setup browser runner with the ordinary local
+build and private `first_save` settings export. The list cases supply their
+own authoring responses. No run-history export is needed.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 WORKFLOW_SETUP_BROWSER_FIXTURE="$TMPDIR/setup.json" bash scripts/test-workflow-schema-load.sh --setup-admission=first_save
+node web/scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture "$TMPDIR/setup.json" --workflow-case List-held --dist ABS_LOCAL_DIST --out ABS_CASE_OUTPUT --head SOURCE_SHA
+```
+
+Run each selector separately with a new output directory. On long Linux
+paths use `--chrome-temp` with a short, exclusive private socket directory.
+Use `List-time` for the fixed two-second comparison, `List-held` for the
+independently held continuation, `List-refresh` for failures and restarts,
+`List-layout` for bilingual states and `List-actions` for row controls.
+Controlled write cases are `List-create`, `List-save`, `List-delete`,
+`List-recovery`, `List-conflict`, `List-original` and `List-floor`.
+The existing D04 read-only checks remain separate.
+
 ### Custom start and retirement
 
 Use each focused selector independently with a disposable org. The closure

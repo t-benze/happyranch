@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
-import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
+import { authorDetailQuery, readAuthorWorkflows, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
 import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type RetireClaim, type RetireCoverage, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
@@ -255,7 +255,7 @@ export async function landingFor(qc: QueryClient, slug: string, receipt: Pick<Au
     if (!(error instanceof ApiError && error.status === 404)) return { to: `/orgs/${slug}/workflows`, state: flash ? { savedUnlisted: true } : undefined };
   }
   try {
-    const list = await qc.fetchQuery({ ...authorListQuery(slug), staleTime: 0, retry: false });
+    const list = await readAuthorWorkflows(slug);
     const row = list.find(w => w.identity === receipt.identity);
     if (row) return { to: detail(row.definition_id), state: flash ? { savedNewer: true } : undefined };
   } catch { /* fall through to the list */ }
@@ -278,15 +278,14 @@ export interface SavedResult { receipt: AuthorReceipt; dirty: boolean; generatio
  * the query state at the moment a draft would be allocated.
  */
 export function useCreateAdmission(slug: string) {
-  const q = useAuthorWorkflows(slug);
+  const { q, queryKey, partial, restart } = useAuthorWorkflows(slug);
   const qc = useQueryClient();
-  const [mountedAt] = useState(() => Date.now());
-  const allowed = q.isSuccess && !q.isFetching && q.dataUpdatedAt > mountedAt;
-  const fresh = useCallback(() => {
-    const s = qc.getQueryState(authorListQuery(slug).queryKey);
-    return !!s && s.status === 'success' && s.fetchStatus === 'idle' && s.dataUpdatedAt > mountedAt;
-  }, [qc, slug, mountedAt]);
-  return { q, allowed, fresh };
+  const allowed = q.isSuccess && q.fetchStatus === 'idle';
+  const fresh = () => {
+    const s = qc.getQueryState(queryKey);
+    return !!s && s.status === 'success' && s.fetchStatus === 'idle' && !s.isInvalidated;
+  };
+  return { q, allowed, fresh, partial, restart };
 }
 
 /**
@@ -587,9 +586,9 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   const done = useCallback(() => {
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
-    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
-    // list read that started before the Delete committed can't bring the row back.
-    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
+    // Restart even a first read that has only delivered preview rows. A
+    // cache write here would count as a fresh success without exhausting the cursor.
+    void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     retireSettled.dispatchEvent(new Event('settled'));
     release();

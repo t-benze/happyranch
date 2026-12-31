@@ -1,7 +1,6 @@
 """Founder-only views of immutable original receipts and active heads."""
 from __future__ import annotations
 
-import os
 import sqlite3
 from contextlib import ExitStack
 from typing import Any, Callable
@@ -10,10 +9,10 @@ from runtime.workflows.sequential_authoring import _operation, _one, audit_recor
 from runtime.workflows.sequential_coding_evidence import _current_authority
 from runtime.workflows.sequential_engine import _engine_rows
 from runtime.workflows.sequential_history import (
-    _ReadBudget, _bytes, _json, _require, _sql_budget, read_sequential_history, read_sequential_layout,
+    _ReadBudget, _bytes, _json, _read_layout, _require, _sql_budget, read_sequential_history, read_sequential_layout,
 )
 from runtime.workflows.sequential_release import STAGED_GENERIC
-from runtime.workflows.sequential_setup_history import current_settings, read_setup_history
+from runtime.workflows.sequential_setup_history import current_settings, read_selected_pins, read_setup_history
 from runtime.workflows.sequential_views import ProjectionRefusal
 
 
@@ -52,7 +51,7 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
     link = None
     if preset:
-        # _check authenticates both literal package hashes via reserved_pin.
+        # Selected validation authenticates both literal package hashes via reserved_pin.
         # Do not read package files while holding the publisher lock.
         _require(preset.pin.definition_digest == row['definition_digest'], 'author_pin_conflict')
         result.update(origin='release', actions=['view'], node_names=[n['id'] for n in graph['nodes']],
@@ -97,53 +96,54 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     return result
 
 
-def _list_revision(conn: sqlite3.Connection, slug: str) -> tuple | None:
-    """Observe the whole pinned database, including native and retained readers."""
-    from runtime.infrastructure.workflow_schema_load import _bookend, _default_policy
+def _list(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, key: str) -> dict:
+    # Neither storage generation nor engine 1 changes the publication format.
+    # Select by literal structure only. Even choosing the Setup fallback would
+    # probe runs, retained documents and ownership on an otherwise empty org.
+    observed = _ReadBudget(deadline=budget.deadline)
+    layout, metadata = _read_layout(conn, observed, _ReadBudget(deadline=budget.deadline), budget)
+    _require(layout.authoring, 'migration_required')
+    if layout.coding:
+        from runtime.infrastructure.workflow_coding_schema import _validate_coding_dependencies
+        _validate_coding_dependencies(conn)
+    _require(not conn.execute("SELECT 1 FROM main.org_settings WHERE section='coding' LIMIT 1").fetchone(),
+             'unsupported_coding_settings')
 
-    # Compare data_version only on the very same connection. total_changes
-    # covers its own DML. The bookend also binds schema, attachments, SQLite
-    # options and limits. File stamps are extra invalidators, never the proof.
-    state = _bookend(conn)
-    if (state is None or not conn.in_transaction or not _default_policy()
-            or conn.row_factory not in (None, sqlite3.Row)):
-        return None
-    try:
-        if (conn.execute('PRAGMA main.journal_mode').fetchone()[0] != 'wal'
-                or conn.execute('SELECT 1 FROM sqlite_temp_schema LIMIT 1').fetchone()):
-            return None
-        path = conn.execute('PRAGMA database_list').fetchone()[2]
-        files = []
-        for name in (path, path + '-wal'):
-            info = os.stat(name)
-            files.append((info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
-    except (OSError, sqlite3.Error, TypeError, IndexError, ValueError):
-        return None
-    return os.getpid(), slug, state, tuple(files)
+    def check(ids: frozenset[str], *, catalog: bool = False) -> list[dict]:
+        # Preserve Setup's per-pin allowance, including two maximum-size
+        # publications on one page. All checks share this snapshot and deadline.
+        selected = read_selected_pins(conn, slug, layout, metadata, observed, _ReadBudget(deadline=budget.deadline),
+                                      definition_ids=ids, catalog=catalog, include_current=True)
+        return selected.data['workflow_seq_definitions']
+
+    rows = _heads(conn, slug, budget, key, columns=('id', 'identity'))
+    after = rows[1]['identity'] if len(rows) > 2 else None
+    rows = rows[:2]
+    if not key or not rows:
+        # An exhausted continuation still checks native keys and the schema marker.
+        catalog = check(frozenset(), catalog=not key)
+        rows.extend(row for row in catalog if (row['identity'], row['version']) in STAGED_GENERIC)
+    result = []
+    for row in rows:
+        verified = check(frozenset({row['id']}))
+        head = next(record for record in verified if record['id'] == row['id'])
+        item = _project(conn, slug, budget, head, False)
+        if item:
+            result.append(item)
+    return dict(workflows=result, next_after=after)
 
 
-def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, key: str,
-          *, cache_owner: Any = None) -> dict:
+def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, key: str) -> dict:
+    if kind == 'list':
+        return _list(conn, slug, budget, key)
     layout = read_sequential_layout(conn, deadline=budget.deadline)
     _require(layout.authoring, 'migration_required')
-    full_checked = False
 
-    def _check(ids: set[str], *, catalog: bool = False, include_current: bool = True) -> None:
-        nonlocal full_checked
+    def _check(ids: set[str], *, include_current: bool = True) -> None:
         checked = read_setup_history(conn, expected_org_slug=slug, deadline=budget.deadline,
-                                     definition_ids=frozenset(ids), catalog=catalog, include_current=include_current)
-        # The compatibility reader covers every definition in this request's pinned snapshot.
-        if checked is None and not full_checked:
-            revision = previous = None
-            if kind == 'list' and not layout.pending and cache_owner is not None:
-                revision = _list_revision(conn, slug)
-                previous = getattr(cache_owner, '_author_list_revision', None)
-                cache_owner._author_list_revision = None
-            if revision is None or revision != previous:
-                read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
-            if revision is not None and revision == _list_revision(conn, slug):
-                cache_owner._author_list_revision = revision
-            full_checked = True
+                                     definition_ids=frozenset(ids), include_current=include_current)
+        if checked is None:
+            read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
 
     if kind == 'operation':
         original = _operation(conn, slug, key, budget)
@@ -159,20 +159,7 @@ def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, k
             if result:
                 return result
         raise ProjectionRefusal('workflow_not_found', 404)
-    rows = _heads(conn, slug, budget, key)
-    after = rows[1]['identity'] if len(rows) > 2 else None
-    rows = rows[:2]
-    if not key:
-        _check(set(), catalog=True)
-        for pin in STAGED_GENERIC:
-            rows.extend(_engine_rows(conn, 'workflow_seq_definitions', budget, 'identity=? AND version=?', pin))
-    result = []
-    for row in rows:
-        _check({row['id']})
-        item = _project(conn, slug, budget, row, False)
-        if item:
-            result.append(item)
-    return dict(workflows=result, next_after=after)
+    raise ValueError('unknown_author_read')
 
 
 async def read_authoring(org: Any, kind: str, key: str, revalidate: Callable[[], None]) -> dict:
@@ -185,18 +172,11 @@ async def read_authoring(org: Any, kind: str, key: str, revalidate: Callable[[],
             for name in capture.profile_names:
                 locks.enter_context(authority._profile_coordinator.profile_read(name))
             locks.enter_context(authority._publisher_lock)
-            # A joined transaction may contain writes that later roll back
-            # without changing total_changes. Never reuse or publish from it.
-            cache_owner = None
-            if kind == 'list':
-                locks.enter_context(org.db._lock)
-                if not org.db._conn.in_transaction:
-                    cache_owner = authority
             conn = locks.enter_context(org.db.coherent_read_view())
             locks.enter_context(_sql_budget(conn, budget))
             revalidate()
             _current_authority(conn, authority, capture, budget)
-            result = _read(conn, org.slug, budget, kind, key, cache_owner=cache_owner)
+            result = _read(conn, org.slug, budget, kind, key)
             budget.reserve(96 * len(_bytes(result)) + 4096)
             _current_authority(conn, authority, capture, budget)
             revalidate()

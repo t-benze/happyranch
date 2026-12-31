@@ -24,16 +24,18 @@ export function WorkflowList(): JSX.Element {
   // Creating is founder-only: New workflow shows only after a fresh successful read of the
   // Founder-only list in this mount (useCreateAdmission). Never while loading, on cached
   // data still refreshing, or on an unreadable list.
-  const { q, allowed: canCreate } = useCreateAdmission(slug);
+  const { q, allowed: canCreate, partial, restart } = useCreateAdmission(slug);
   const pending = usePendingSaves(slug);
   const flash = useLocation().state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
   // A withdrawn preset from an older server or cached read is never offered (no row, link or edit).
-  const rows = q.isSuccess ? withoutRetired(slug, q.data).filter(w => !isWithdrawnPreset(w)) : [];
+  const loading = q.isPending || q.isFetching;
+  const visible = loading ? partial : q.isSuccess ? q.data : [];
+  const rows = withoutRetired(slug, visible).filter(w => !isWithdrawnPreset(w) && !pending.retiredDefinitions.has(w.definition_id));
   // Unresolved Deletes whose workflow isn't listed (a committed Delete hides it): recovery by the
   // persisted claim alone. While the list is loading, nothing is known yet; when it fails, all of them.
   const listed = new Set(rows.map(w => w.identity));
-  const unlisted = q.isSuccess || q.isError ? pending.retireClaims.filter(c => !listed.has(c.command.identity)) : [];
+  const unlisted = !loading ? pending.retireClaims.filter(c => !listed.has(c.command.identity)) : [];
   // An unconfirmed org workflow run setting (Allow runs from a detail view) keeps its read-only
   // original-only Check here, and a refused conflict its explicit release from a qualifying read,
   // even after that workflow is gone (THR-436 recovery, shared memory).
@@ -42,27 +44,29 @@ export function WorkflowList(): JSX.Element {
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
-      actions={canCreate && <Button onClick={() => navigate(`/orgs/${slug}/workflows/new`)}><Plus aria-hidden="true" />{t('wfa.new')}</Button>} />
+      actions={<>
+        <Button variant="outline" onClick={restart}>{t('workflows.refresh')}</Button>
+        {canCreate && <Button onClick={() => navigate(`/orgs/${slug}/workflows/new`)}><Plus aria-hidden="true" />{t('wfa.new')}</Button>}
+      </>} />
     {flash?.savedUnlisted && <Banner tone="warn">{t('wfa.savedUnlisted')}</Banner>}
     {flash?.retired !== undefined && <Banner tone="ok"><span className="wrap-anywhere">{t(flash.retiredPreset ? 'wfa.retire.flashPreset' : 'wfa.retire.flash', { name: flash.retired })}</span></Banner>}
     <PendingCreates slug={slug} creates={pending.creates} />
     <UnlistedRetires slug={slug} claims={unlisted} />
-    {runOriginal && <div className="mb-4"><OriginalOperation key={runOriginal.command.operation_key} slug={slug} fence={runOriginal} note="wfa.runs.originalNote" /></div>}
-    {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
-      : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
-        {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />
-          : <><h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
-            <p className="text-text-muted text-sm">{t('wfa.listErrorBody')}</p>
-            <p className="text-text-muted font-mono text-xs">{errorCode(q.error)}</p>
-            <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button></>}
-      </div>
-      : !rows.length ? <div className="border-border-default bg-surface-raised rounded-lg border p-6 text-center">
-        <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
-        <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
-      </div>
-      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)}
+    {runOriginal && <div className="mb-4"><OriginalOperation key={runOriginal.command.operation_key} slug={slug} fence={runOriginal} manualRefresh note="wfa.runs.originalNote" /></div>}
+    {!loading && q.isError && <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
+      {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />
+        : <><h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
+          <p className="text-text-muted text-sm">{t('wfa.listErrorBody')}</p>
+          <p className="text-text-muted font-mono text-xs">{errorCode(q.error)}</p>
+          <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button></>}
+    </div>}
+    {!loading && q.isSuccess && !rows.length && <div className="border-border-default bg-surface-raised rounded-lg border p-6 text-center">
+      <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
+      <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
+    </div>}
+    {rows.length > 0 && <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)}
         shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />)}</ul>}
-    {q.isRefetchError && <Banner tone="bad" role="alert">{t('wfa.listError')}</Banner>}
+    {loading && <p role="status" aria-busy="true" className="text-text-muted p-6 text-center">{t('wfa.listLoading')}</p>}
   </div>;
 }
 

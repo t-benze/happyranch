@@ -2,8 +2,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { WorkflowDrafts } from '../src/lib/workflowDrafts.ts';
+import { registerHooks } from 'node:module';
+import { existsSync } from 'node:fs';
 import { journalKey, oldClaimJournal, setupClaim, journalRecord } from './setup-journal-seed.mjs';
+
+// The journal imports the real transport's ThrottledError. Resolve its
+// extensionless TS dependencies before loading the journal under Node.
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('.') && context.parentURL?.endsWith('.ts')) {
+    const file = new URL(specifier + '.ts', context.parentURL);
+    if (existsSync(file)) return next(file.href, context);
+  }
+  return next(specifier, context);
+} });
+const { WorkflowDrafts } = await import('../src/lib/workflowDrafts.ts');
 
 const org = 'scratch', identity = 'org/scratch/' + '1'.repeat(32);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');

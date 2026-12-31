@@ -8,7 +8,7 @@
  * Receipts and lookup state survive navigation and locale changes;
  * current reads never replace an uncertain original or lower a known commit.
  */
-import { useEffect, useReducer } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
@@ -122,13 +122,18 @@ const NOTICE = '';
  * one operation; it never sends a PUT. Only a matching receipt releases the claim, and the
  * receipt is filed under the claim's own identity.
  */
-export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalElsewhere' }: { slug: string; fence: Fence; note?: MessageKey }): JSX.Element {
+export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalElsewhere', manualRefresh = false }: {
+  slug: string; fence: Fence; note?: MessageKey; manualRefresh?: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const actions = useSequentialSettingsActions();
   const identity = fence.command.definition.identity;
   const [memory, update] = useSetupMemory(slug, identity);
   const [, notice] = useSetupMemory(slug, NOTICE);
   const lookup = memory.lookup?.key === fence.command.operation_key ? memory.lookup.state : null;
+  // The list has no reason to read settings until the Founder asks to
+  // resolve this conflict. The panel is keyed by the original operation.
+  const [requested, setRequested] = useState(false);
   const action = fence.command.format === 'workflow-sequential-admission@1'
     ? t(fence.command.admission === 'Allowed' ? 'seqwf.setup.allow' : 'seqwf.setup.disable') : t('seqwf.setup.save');
   const workflow = t('seqwf.versionLink', { identity, version: fence.command.definition.version });
@@ -149,7 +154,9 @@ export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalEls
         {t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>
       <span className="text-text-muted text-xs">{t('seqwf.setup.checkHelp')}</span>
     </div>}
-    {fence.phase === 'conflict' && <ConflictRelease slug={slug} fence={fence} />}
+    {fence.phase === 'conflict' && (manualRefresh && !requested
+      ? <Button className="mt-3" size="sm" variant="outline" onClick={() => setRequested(true)}>{t('workflows.refresh')}</Button>
+      : <ConflictRelease slug={slug} fence={fence} />)}
   </section>;
 }
 

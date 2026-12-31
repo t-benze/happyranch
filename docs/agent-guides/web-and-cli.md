@@ -7842,6 +7842,15 @@ section.
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
+The list shows actionable rows as soon as a page arrives. It follows
+`next_after` in order, including across empty pages, until null. The loading
+message stays below the rows while more pages are coming. Only successful
+exhaustion can show an empty list or establish that a pending Delete has no
+row. A failed read hides the rows and keeps original-key recovery available
+for pending Deletes. Refresh and Retry start at page one. A repeated cursor
+fails the read. Late pages from a replaced read or a different organization
+cannot append rows or bring back a confirmed removal.
+
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
@@ -7977,7 +7986,11 @@ settings (same rule as above), which releases the lock only after the provider
 reconciles the journal; nothing is sent. While a request is being sent it says
 so. The Workflows list shows that panel for an uncertain or conflicted
 org-workflow run setting, also after its workflow was deleted, so another
-workflow is never locked until a full reload. There is no Disable here, and
+workflow is never locked until a full reload. On the list the Founder first
+chooses Refresh **in the conflict panel** to read the affected settings.
+Opening the list or refreshing its rows alone does not fetch settings.
+The same generation floor, explicit Continue and journal reconciliation
+apply. There is no Disable here, and
 Coding stays read-only.
 
 First creation (EM ruling, THR-424 round 3, binding): the authoring list route
@@ -7988,7 +8001,9 @@ veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`
 A fresh successful read that lists only a withdrawn preset still grants create
 (the list shows its empty state). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
-wait for this mount's own read to finish, and `/workflows/new` re-checks the
+wait for this mount's own read to finish through the final page, even
+when earlier rows are already usable. Removing a cached row cannot grant
+creation. The `/workflows/new` route re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
 read allocates nothing and hides New. While the read is pending both create
 routes show a "Checking whether you can create a workflow…" panel with a way
@@ -8066,9 +8081,10 @@ localStorage journal above). The editor's data access lives in
   over one.
 - A clean confirmation lands by identity. If a newer version already replaced
   the confirmed one (its `definition_id` reads 404), the editor opens the
-  identity's current version from the list with "Your save was confirmed. A
-  newer version was saved after it". If neither read resolves, it returns to
-  the list with that status. Once an earlier save confirmed, a save became
+  identity's current version only after a fresh, complete list read, with
+  "Your save was confirmed. A newer version was saved after it". A missing
+  identity or failure on any page, even after a match, returns to the list
+  with the saved-but-unlisted message. Once an earlier save confirmed, a save became
   unresolved (its reply may have committed) or a `base_version_stale` refusal
   arrived (another writer advanced the head), the edit URL's definition ID may
   be superseded, and it stays so for the rest of that editor's lifetime,

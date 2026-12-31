@@ -1,0 +1,739 @@
+/** Controlled responses for the authoring list, in the existing workflow-setup browser venue. */
+import { canonical, sha, journalKey, hex32, journalRecord, setupClaim } from './setup-journal-seed.mjs';
+
+const quote = JSON.stringify;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const api = 'workflows/sequential/authoring/v1/';
+const list = api + 'workflows';
+const links = "[...document.querySelectorAll('main a[data-row-link]')]";
+const btn = (name, scope = 'main') => `[...document.querySelectorAll('${scope} button')].find(b=>b.textContent.trim()===${quote(name)})`;
+const link = row => `document.querySelector('main a[data-row-link][href$="/${row.definition_id}"]')`;
+const documentFor = name => ({ format: 'org-workflow@1', name, nodes: [
+  { key: '0000000000000001', name: 'Write', responsibilities: 'Write a brief.', paths: [{ label: 'Ready', to: { kind: 'auto' } }] },
+  { key: '0000000000000002', name: 'Verify', responsibilities: 'Read it.', paths: [{ label: 'Done', to: { kind: 'complete' } }] },
+] });
+
+function custom(org, digit, name, version = 1, document = documentFor(name)) {
+  const identity = `org/${org}/${digit.repeat(32)}`;
+  const digest = sha([identity, version, document]);
+  return { identity, name, version, definition_id: 'seq-definition-' + sha([digest]), definition_digest: digest,
+    source_digest: sha(canonical(document)), origin: 'org', actions: ['view', 'edit', 'retire'],
+    node_names: document.nodes.map(n => n.name), node_count: document.nodes.length, path_count: document.nodes.length,
+    created_by: { kind: 'founder' } };
+}
+
+export async function runWorkflowListCases(h, { org, f, selected }) {
+  const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, beginCase, endCase, base, tr, seedLocale, ledger, cdp } = h;
+  const root = `/orgs/${org}/workflows`;
+  const key = quote(journalKey(org));
+  const a = { ...custom(org, 'a', 'Weekly report', 2), created_by: { kind: 'agent', agent_id: 's3_manager', task_id: 'TASK-701' } };
+  const b = custom(org, 'b', 'Release checklist'), d = custom(org, 'd', 'Retired'), e = custom(org, 'e', a.name);
+  const preset = f.seed.definitions.definitions.find(x => x.pin.version === 3);
+  const graph = JSON.parse(preset.definition_json);
+  const coding = { ...preset.pin, origin: 'release', definition_id: preset.id, actions: ['view', 'retire'],
+    name: graph.description, node_count: graph.nodes.length, node_names: graph.nodes.map(n => n.id),
+    path_count: graph.nodes.reduce((n, node) => n + Object.keys(node.outcomes).length, 0) };
+  const detail = (row, document = documentFor(row.name)) => row.origin === 'org'
+    ? { ...row, document, high_water: document.nodes.at(-1).key, resolved: [] } : { ...row, definition: graph };
+  const pin = row => ({ ...preset.pin, ...Object.fromEntries(['identity', 'version', 'definition_digest', 'source_digest'].map(k => [k, row[k]])) });
+  function settings(row, generation = 2) {
+    const value = f.view(generation);
+    value.snapshot.definition = pin(row);
+    value.snapshot.limits = { max_visits: 64, max_events: 4096, max_recoveries: 4 };
+    return value;
+  }
+  const page = (workflows, next_after = null) => ({ workflows, next_after });
+  const normal = () => [page([a, b, coding], b.identity), page([], d.identity), page([e])];
+  let pages, details, held, onWrite, operation;
+  function reset() {
+    f.reset();
+    pages = normal();
+    details = new Map([a, b, coding, e].map(row => [row.definition_id, detail(row)]));
+    held = [];
+    onWrite = operation = null;
+    for (const row of [a, b, e]) f.setCurrent(settings(row), org, row.identity);
+  }
+  async function pending(when, label) {
+    const deadline = Date.now() + 3000;
+    while (!when() && Date.now() < deadline) await sleep(20);
+    check(label, !!when(), true);
+  }
+  const release = () => held.splice(0).forEach(send => send());
+  f.listResponse = (req, res, path, row, slug, json, fail) => {
+    if (!path.startsWith(api)) return false;
+    if (path === list) {
+      const after = new URLSearchParams(row.search).get('after');
+      const index = after === null ? 0 : pages.findIndex(p => p.next_after === after) + 1;
+      const result = pages[index];
+      const finish = () => {
+        row.released = Date.now();
+        if (result?.status) fail(res, result.status, result.code ?? 'synthetic_failure');
+        else json(res, 200, { workflows: result?.workflows ?? [], next_after: result?.next_after ?? null });
+      };
+      if (result?.hold) held.push(finish);
+      else if (result?.delay) setTimeout(finish, result.delay);
+      else finish();
+    } else if (path.startsWith(list + '/')) {
+      const value = details.get(decodeURIComponent(path.slice(list.length + 1)));
+      if (value) json(res, 200, value);
+      else fail(res, 404, 'workflow_not_found');
+    } else if (path === api + 'operations' && operation) json(res, 200, operation);
+    else if (req.method === 'PUT' && onWrite) {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        row.body = JSON.parse(raw);
+        onWrite(row.body, body => json(res, 200, body), () => {
+          // Lose the body after headers. Closing a reused socket before
+          // headers makes Chrome replay the PUT at the transport layer.
+          res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1024' });
+          res.write('{', () => res.destroy());
+        });
+      });
+    } else fail(res, 404, 'operation_not_found');
+    return true;
+  };
+  const open = (route = root, locale = 'en', width = 1440, init = `localStorage.removeItem(${key});`) =>
+    openPage(base + route, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) + '\n' + init });
+  const nav = (p, route) => evaluate(p, `history.pushState({}, '', ${quote(route)}); window.dispatchEvent(new PopStateEvent('popstate'))`);
+  const button = (id, locale = 'en', scope) => btn(tr(locale, id), scope);
+  const visible = expression => `Boolean(${expression})`;
+  const text = (id, locale = 'en') => `document.body.textContent.includes(${quote(tr(locale, id))})`;
+  const ready = (p, expression, label) => waitTrue(p, expression, label, 4000).then(ok => check(label, ok, true));
+  const loaded = (p, locale) => ready(p, visible(button('wfa.new', locale)), 'complete grant');
+  const listReads = from => ledger.slice(from).filter(r => r.path.endsWith('/' + list));
+  const writes = from => ledger.slice(from).filter(r => r.method !== 'GET');
+  const order = p => evaluate(p, `${links}.map(l=>l.pathname.split('/').pop())`);
+  const shot = async (p, state, locale, width) => {
+    check('no horizontal overflow', await evaluate(p, 'document.documentElement.scrollWidth <= innerWidth+1'), true);
+    check('localized actions within clipping bounds', await evaluate(p, `[...document.querySelectorAll('main button,main a[data-row-link]')].every(el=>{
+      const r=el.getBoundingClientRect();
+      if (!r.width || !r.height || r.left<0 || r.right>innerWidth+1 || el.scrollWidth>el.clientWidth+1 && el.clientWidth) return false;
+      for(let parent=el.parentElement;parent;parent=parent.parentElement) {
+        if (!['hidden','clip'].includes(getComputedStyle(parent).overflowX)) continue;
+        const box=parent.getBoundingClientRect();
+        if (r.left<box.left-1 || r.right>box.right+1) return false;
+      }
+      return true;
+    })`), true);
+    await capture(p, `list-${state}-${locale}-${width}`, { state, locale, width });
+  };
+  const cursorOrder = from => check('each raw cursor once', listReads(from).map(r => new URLSearchParams(r.search).get('after')), [null, b.identity, d.identity]);
+  if (selected === 'List-time') {
+    beginCase(selected, 'cold sidebar click with fixed two-second continuation delay');
+    reset();
+    pages[1].delay = 2000;
+    const p = await open(`/orgs/${org}/tasks`);
+    const tab = `document.querySelector('a[href="${root}"]')`;
+    await ready(p, visible(tab), 'Workflows link');
+    const from = ledger.length;
+    await evaluate(p, `(${tab}).addEventListener('click', () => {
+      window.clickTime = Date.now();
+      function frame() {
+        const el = ${link(a)};
+        if (el && el.tabIndex >= 0) {
+          const r = el.getBoundingClientRect();
+          if (r.width && r.height && r.top >= 0 && r.bottom < innerHeight && document.elementFromPoint(r.left+r.width/2, r.top+r.height/2) === el) {
+            el.focus({preventScroll:true});
+            if (document.activeElement === el) { window.usableTime = Date.now(); return; }
+          }
+        }
+        requestAnimationFrame(() => setTimeout(frame, 0));
+      }
+      // Inspect after a frame, not a DOM mutation before the first paint.
+      requestAnimationFrame(() => setTimeout(frame, 0));
+    }, {once:true})`);
+    await clickSrc(p, tab);
+    await loaded(p);
+    await ready(p, 'Boolean(window.usableTime)', 'painted, focusable, hit-testable A');
+    const [click, usable] = await evaluate(p, '[window.clickTime,window.usableTime]');
+    const [first, second, last] = listReads(from);
+    const timing = { click, first: first?.released, second: second?.t, usable, release: second?.released, end: last?.released, ms: usable - click };
+    first.timing = timing;
+    console.log('TIMING', timing);
+    check('usable before page two release', usable > click && usable < second?.released, true);
+    cursorOrder(from);
+    check('final order', await order(p), [a, b, coding, e].map(w => w.definition_id));
+    check('zero writes', writes(from), []);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  const panel = `section[aria-labelledby="seqwf-setup-original"]`;
+  const route = w => root + '/w/' + w.definition_id;
+  const journal = p => evaluate(p, `JSON.parse(localStorage.getItem(${key}))?.journal`);
+  const conflict = async (mode, locale = 'en', width = 1440) => {
+    reset();
+    f.setMutation(mode);
+    const p = await open(route(a), locale, width);
+    const allow = button('wfa.runs.allow', locale);
+    await ready(p, visible(allow), 'disabled custom settings on detail');
+    await clickSrc(p, allow);
+    await ready(p, visible(button('seqwf.setup.adopt', locale)), 'real conflict on detail');
+    const claim = setupClaim(ledger.findLast(r => r.path.endsWith('/settings/admission')).body);
+    check('definite refusal releases durable send', (await journal(p)).entries[a.identity]?.pending ?? null, null);
+    pages = [page([b, coding])]; // the conflicted row is gone
+    const before = ledger.length;
+    await nav(p, root);
+    await loaded(p, locale);
+    await ready(p, visible(`document.querySelector('${panel}')`), 'conflict recovery without the row');
+    const auto = ledger.slice(before).filter(r => r.path.includes('/workflows/sequential/'));
+    console.log('AUTOMATIC', auto.map(r => r.method + ' ' + r.path + r.search));
+    check('automatic traffic limited to the list', auto.map(r => r.path.split('/sequential/')[1]), ['authoring/v1/workflows']);
+    return { p, claim };
+  };
+  if (selected === 'List-conflict') {
+    beginCase(selected, 'explicit list recovery only after a controlled detail conflict');
+    const { p, claim } = await conflict('stale');
+    const after = ledger.length;
+    const refresh = button('workflows.refresh', 'en', panel);
+    const adopt = button('seqwf.setup.adopt', 'en', panel);
+    const locked = `(${adopt})?.getAttribute('aria-disabled')==='true'`;
+    const unlocked = `(${adopt})?.getAttribute('aria-disabled')==='false'`;
+    f.setRead('hold');
+    await clickSrc(p, refresh);
+    await ready(p, locked, 'fetching keeps Continue locked');
+    const settled = `Boolean(document.querySelector('${panel} [role=status][aria-busy=false]'))`;
+    check('one held settings GET', f.heldReadCount(), 1);
+    f.releaseReads();
+    await ready(p, settled, 'rejected generation read returned');
+    await ready(p, locked, 'generation_stale rejects equality');
+    for (const [mode, value] of [['error', settings(a, 3)], ['ok', settings(b, 3)], ['ok', settings(a, 1)]]) {
+      f.setRead(mode);
+      f.setCurrent(value, org, a.identity);
+      await clickSrc(p, refresh);
+      await sleep(180);
+      check('failed, foreign or stale read cannot release', await evaluate(p, locked), true);
+    }
+    f.setCurrent(settings(a, 3), org, a.identity);
+    await clickSrc(p, refresh);
+    await ready(p, unlocked, 'newer settings enable Continue');
+    check('no automatic release', await evaluate(p, `document.querySelector('${panel}').textContent.includes(${quote(claim.key)})`), true);
+    await clickSrc(p, adopt);
+    await ready(p, `!document.querySelector('${panel}')`, 'Continue reconciles');
+    check('journal cleared', (await journal(p)).entries[a.identity]?.pending ?? null, null);
+    check('only affected identity', ledger.slice(after).filter(r => r.path.endsWith('/views/v2/settings')).map(r => r.identity), Array(5).fill(a.identity));
+    check('no resend', writes(after), []);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  const locales = ['en', 'zh-CN'];
+  const erase = row => `(${link(row)})?.closest('li').querySelector('button')`;
+  const edit = row => `(${link(row)})?.closest('li').querySelector('a[href$="/edit"]')`;
+  const noGrant = (p, locale) => evaluate(p, `!(${button('wfa.new', locale)})`);
+  const shown = (p, row) => ready(p, visible(link(row)), 'row ' + row.identity.slice(-1));
+  const refreshList = p => clickSrc(p, button('workflows.refresh'));
+  const cursors = from => listReads(from).map(r => new URLSearchParams(r.search).get('after'));
+  const target = (p, path) => ready(p, `location.pathname===${quote(path)}`, 'navigation to ' + path);
+  if (selected === 'List-held') {
+    beginCase(selected, 'manual hold, independent tab and automatic empty continuation');
+    reset();
+    pages[1].hold = true;
+    const sibling = await open(`/orgs/${org}/tasks`);
+    await ready(sibling, visible(`document.querySelector('a[href="${root}"]')`), 'sibling route');
+    await sleep(200);
+    await closePage(sibling);
+    const shell = new Set(ledger.map(r => r.method + ' ' + r.path));
+    const from = ledger.length;
+    const p = await open(root, 'en', 390);
+    await shown(p, a);
+    check('second response held', held.length, 1);
+    check('first page not a grant', await noGrant(p), true);
+    check('no false unlisted or empty state', await evaluate(p, `!(${text('wfa.listEmpty')}||${text('wfa.retire.unlistedBody')})`), true);
+    const beforeDetail = ledger.length;
+    const href = await evaluate(p, `(${link(a)}).href`);
+    check('link to exact A', href, base + route(a));
+    const tab = await openPage(href);
+    await target(tab, route(a));
+    await ready(tab, visible(button('wfa.runs.allow')), 'detail ready before list tail');
+    check('separate detail requests', ledger.slice(beforeDetail).filter(r => r.path.includes('/workflows/')).map(r => r.path.split('/sequential/')[1]),
+      ['authoring/v1/workflows/' + a.definition_id, 'views/v2/settings']);
+    await closePage(tab);
+    const afterDetail = ledger.length;
+    release();
+    await loaded(p);
+    cursorOrder(from);
+    check('unattributed automatic requests', [...ledger.slice(from, beforeDetail), ...ledger.slice(afterDetail)]
+      .filter(r => !r.path.endsWith('/'+list) && !shell.has(r.method + ' ' + r.path)), []);
+    check('ordered distinct heads', await order(p), [a, b, coding, e].map(w => w.definition_id));
+    await evaluate(p, `(${link(coding)}).focus()`);
+    for (let i = 0; i < 2; i++) {
+      for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 }, p.sessionId);
+    }
+    check('keyboard reaches final link', await evaluate(p, `document.activeElement === ${link(e)}`), true);
+    await clickSrc(p, link(e));
+    await target(p, route(e));
+    check('zero writes', writes(from), []);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  if (selected === 'List-refresh') {
+    beginCase(selected, 'new chains replace delayed tails, refusal and retry');
+    const from = ledger.length;
+    reset();
+    pages[1].hold = true;
+    const p = await open();
+    await shown(p, a);
+    const changed = custom(org, 'a', 'Revised', 3), added = custom(org, 'f', 'Added');
+    pages = [page([changed], b.identity), page([added])];
+    await refreshList(p);
+    await loaded(p);
+    release();
+    await sleep(120);
+    check('fresh chain only', await order(p), [changed.definition_id, added.definition_id]);
+    pages = normal();
+    pages[1].hold = true;
+    await refreshList(p);
+    await shown(p, a);
+    const foreign = custom('workflow-other', '1', 'Other org');
+    pages = [page([foreign])];
+    await nav(p, '/orgs/workflow-other/workflows');
+    await shown(p, foreign);
+    release();
+    await sleep(100);
+    check('org switch drops obsolete rows', await order(p), [foreign.definition_id]);
+    pages = [page([], b.identity), { ...page([e]), hold: true }];
+    await nav(p, root);
+    await pending(() => held.length === 1, 'empty first page requests tail');
+    await ready(p, text('wfa.listLoading'), 'empty first page still loading');
+    check('no premature empty result', await evaluate(p, text('wfa.listEmpty')), false);
+    release();
+    await shown(p, e);
+    for (const [name, replies] of [
+      ['first', [{ status: 503 }]], ['tail', [normal()[0], { status: 503 }]],
+      ['migration', [{ status: 409, code: 'migration_required' }]],
+      ['cycle', [normal()[0], page([], b.identity)]],
+      ...[401, 403].map(status => [String(status), [normal()[0], { status }]]),
+    ]) {
+      const start = ledger.length;
+      pages = replies;
+      await refreshList(p);
+      const retry = button(name === 'migration' ? 'wfa.checkAgain' : 'wfa.retry');
+      await ready(p, visible(retry), name + ' recovery');
+      check(name + ' hides data and actions', [await order(p), await noGrant(p)], [[], true]);
+      // The shared transport acquires a new bearer once on 401 and repeats
+      // only that GET. It must never follow the refused cursor.
+      if (name === '401') {
+        check('401 re-bootstrap and one retry of the refused page', ledger.slice(start).map(r =>
+          r.path.endsWith('/bootstrap') ? 'bootstrap' : new URLSearchParams(r.search).get('after')),
+          [null, b.identity, 'bootstrap', b.identity]);
+      } else check(name + ' stopped', cursors(start).length, replies.length);
+      pages = normal();
+      const retryFrom = ledger.length;
+      await clickSrc(p, retry);
+      await loaded(p);
+      cursorOrder(retryFrom);
+    }
+    check('zero writes', writes(from), []);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  if (selected === 'List-layout') {
+    for (const locale of locales) for (const width of [390, 1440]) {
+      beginCase(`${selected}-${locale}-${width}`, 'localized actionable list and recovery states');
+      reset();
+      const from = ledger.length;
+      pages[0].hold = true;
+      pages[1].hold = true;
+      const p = await open(root, locale, width);
+      await ready(p, text('wfa.listLoading', locale), 'localized loading');
+      await shot(p, 'loading', locale, width);
+      release();
+      await shown(p, a);
+      check('partial rows and no grant', [await order(p), await noGrant(p, locale)], [[a, b, coding].map(w => w.definition_id), true]);
+      await shot(p, 'partial', locale, width);
+      release();
+      await loaded(p, locale);
+      await shot(p, 'ready', locale, width);
+      const switchFrom = ledger.length;
+      await evaluate(p, `window.firstLink = (${link(a)}); window.firstLink.focus()`);
+      await h.crossTabSwitch(p, locale === 'en' ? 'zh-CN' : 'en', { background: true });
+      check('same authored name and focus', await evaluate(p, `document.activeElement === window.firstLink && window.firstLink === ${link(a)} && document.activeElement.textContent === ${quote(a.name)}`), true);
+      await h.crossTabSwitch(p, locale, { background: true });
+      check('no switch traffic', ledger.slice(switchFrom), []);
+      pages = [{ status: 503 }];
+      await clickSrc(p, button('workflows.refresh', locale));
+      await ready(p, text('wfa.listError', locale), 'localized error');
+      await shot(p, 'error', locale, width);
+      pages = [page([])];
+      await clickSrc(p, button('wfa.retry', locale));
+      await loaded(p, locale);
+      await ready(p, text('wfa.listEmpty', locale), 'localized empty');
+      await shot(p, 'empty', locale, width);
+      check('zero writes', writes(from), []);
+      await closePage(p);
+      endCase();
+    }
+    return;
+  }
+  const editor = "document.querySelector('#wf-name')";
+  const save = button('wfa.save');
+  async function fill(p, selector, value) {
+    await evaluate(p, `(() => {
+      const el = document.querySelector(${quote(selector)});
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, ${quote(value)});
+      el.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+  }
+  function receipt(command, row) {
+    const { operation_key, submitted_revision, base_version, identity: target } = command;
+    const saving = !!command.document;
+    return { format: 'org-workflow-receipt@1', principal: 'founder', org_slug: org, action: saving ? 'save' : 'retire',
+      target, operation_key, submitted_revision, base_version, request_digest: sha(canonical(command)), identity: row.identity,
+      version: row.version, source_digest: row.source_digest, definition_id: row.definition_id, definition_digest: row.definition_digest,
+      generation: saving ? row.version : null,
+      settings_id: saving ? 'seq-settings-' + sha([org, 'founder', 'author-save/' + sha([org, operation_key])]) : null };
+  }
+  if (selected === 'List-create') {
+    beginCase(selected, 'fresh grants per create mount and later failed refresh');
+    reset();
+    pages = [page([coding])];
+    const p = await open();
+    await loaded(p);
+    check('preset-only grant', await order(p), [coding.definition_id]);
+    const from = ledger.length;
+    pages = normal();
+    pages[1].hold = true;
+    await clickSrc(p, button('wfa.new'));
+    await pending(() => held.length, 'new waits for tail');
+    check('no draft before grant', await journal(p) ?? null, null);
+    pages[1] = { status: 503, next_after: d.identity };
+    release();
+    await ready(p, text('wfa.createUnavailable'), 'draft route needs its own successful read');
+    const draftRoute = await evaluate(p, 'location.pathname');
+    const draftKey = draftRoute.split('/').at(-1);
+    check('one allocated key', Object.keys((await journal(p)).entries), [draftKey]);
+    check('each route starts from page one', cursors(from), [null, b.identity, d.identity, null, b.identity]);
+    await nav(p, root + '/new');
+    await ready(p, text('wfa.createUnavailable'), 'failed /new');
+    check('failed read allocated nothing', Object.keys((await journal(p)).entries), [draftKey]);
+    pages = normal();
+    pages[2].hold = true;
+    await nav(p, draftRoute);
+    await pending(() => held.length, 'direct draft waits through empty page');
+    check('no premature editor', await evaluate(p, `!${editor}`), true);
+    release();
+    await ready(p, visible(editor), 'draft reopened');
+    check('same key after direct open', Object.keys((await journal(p)).entries), [draftKey]);
+    await fill(p, '#wf-name', 'My workflow');
+    await fill(p, 'input[id^=wf-node-name]', 'Review');
+    await fill(p, 'textarea[id^=wf-resp]', 'Read and decide');
+    await sleep(180);
+    await evaluate(p, `window.nameInput=${editor}; ${editor}.focus(); ${editor}.setSelectionRange(1,4)`);
+    const switchFrom = ledger.length;
+    const previous = await journal(p);
+    for (const next of ['zh-CN', 'en']) {
+      await h.crossTabSwitch(p, next, { background: true });
+      check('draft focus and selection', await evaluate(p, `[window.nameInput===${editor} && document.activeElement===${editor},${editor}.value,${editor}.selectionStart,${editor}.selectionEnd]`),
+        [true, 'My workflow', 1, 4]);
+      check('stored draft retained', await journal(p), previous);
+    }
+    check('no switch requests', ledger.slice(switchFrom), []);
+    onWrite = (command, send, drop) => {
+      const row = custom(org, 'f', command.document.name, 1, command.document);
+      operation = receipt(command, row);
+      drop();
+    };
+    await clickSrc(p, save);
+    const checkSave = button('wfa.checkSave');
+    await ready(p, visible(checkSave), 'first save is uncertain');
+    check('editing available after reply loss', await evaluate(p, `${editor}.matches(':enabled')`), true);
+    await fill(p, '#wf-name', 'Later edits');
+    pages = [{ status: 503 }];
+    await clickSrc(p, checkSave);
+    await ready(p, text('wfa.writesPaused'), 'checked receipt triggered refresh failure');
+    check('only original save lookup', ledger.slice(from).filter(r=>r.path.endsWith('/operations'))
+      .map(r=>new URLSearchParams(r.search).get('operation_key')), [operation.operation_key]);
+    await ready(p, visible(button('wfa.retry')), 'invalidation failure visible');
+    check('editor retained but saving paused', await evaluate(p, `[${editor}.value,(${save}).disabled]`), ['Later edits', true]);
+    pages = [page([])];
+    await clickSrc(p, button('wfa.retry'));
+    await ready(p, `(${save})?.disabled===false`, 'fresh read restores save');
+    check('unsaved edit kept', await evaluate(p, `${editor}.value`), 'Later edits');
+    check('one save total', writes(from).map(r => r.path.split('/').at(-1)), ['save']);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  if (selected === 'List-save') {
+    for (const mode of ['exact', 'newer', 'missing', 'error', 'early']) {
+      beginCase('List-save-' + mode, 'confirmed save landing by identity');
+      reset();
+      const from = ledger.length;
+      const p = await open(route(a) + '/edit');
+      await ready(p, visible(editor), 'editing first workflow');
+      await fill(p, '#wf-name', 'Confirmed');
+      let saved, newer;
+      onWrite = (command, send) => {
+        saved = custom(org, 'a', command.document.name, 3, command.document);
+        newer = custom(org, 'a', 'Later revision', 4);
+        const decoy = custom(org, '1', saved.name);
+        if (mode === 'exact') details.set(saved.definition_id, detail(saved, command.document));
+        details.set(newer.definition_id, detail(newer));
+        pages = [page(mode === 'early' ? [newer] : [decoy], b.identity), { ...page([], d.identity), hold: true },
+          mode === 'early' || mode === 'error' ? { status: 503 } : page(mode === 'newer' ? [newer] : [])];
+        send(receipt(command, saved));
+      };
+      await clickSrc(p, save);
+      await pending(() => saved, 'confirmed one PUT');
+      if (mode === 'exact') {
+        await target(p, route(saved));
+        await ready(p, `document.body.textContent.includes(${quote(tr('en', 'wfa.savedFlash', { name: 'Confirmed' }))})`, 'confirmed name');
+      } else {
+        await pending(() => held.length, 'held lookup');
+        await target(p, route(a) + '/edit');
+        pages[1].hold = false;
+        release();
+        if (mode === 'newer') {
+          await target(p, route(newer));
+          await ready(p, text('wfa.savedNewer'), 'newer-version notice');
+        } else {
+          await target(p, root);
+          await ready(p, text('wfa.savedUnlisted'), 'unlisted notice');
+        }
+      }
+      check('one save only', writes(from).map(r => r.path.split('/').at(-1)), ['save']);
+      await closePage(p);
+      endCase();
+    }
+    return;
+  }
+  const dialog = id => button(id, 'en', '[role=dialog]');
+  const closeDialog = async (p, id = 'wfa.retire.close') => {
+    await clickSrc(p, dialog(id));
+    await ready(p, "!document.querySelector('[role=dialog]')", 'closed');
+  };
+  const confirm = dialog('wfa.retire.confirm');
+  const remove = async (p, row) => {
+    await clickSrc(p, erase(row));
+    await ready(p, visible(confirm), 'delete confirmed target');
+    await clickSrc(p, confirm);
+  };
+  if (selected === 'List-actions') {
+    beginCase(selected, 'row and nested targets before and after exhaustion');
+    reset();
+    const from = ledger.length;
+    const draft = { ...coding, identity: 'release/happyranch/draft-review', name: 'Withdrawn', version: 1, definition_id: 'withdrawn' };
+    for (const hold of [true, false]) {
+      pages = normal();
+      pages[0].workflows.push(draft);
+      pages[1].hold = hold;
+      const p = await open();
+      await shown(p, a);
+      if (!hold) await loaded(p);
+      check('withdrawn omitted, Coding view/remove only', await evaluate(p, `[!!${link(draft)},!!(${edit(coding)}),!!(${erase(coding)})]`), [false, false, true]);
+      for (const row of [a, coding]) {
+        await clickSrc(p, erase(row));
+        await ready(p, visible(row === a ? confirm : dialog('wfa.retire.remove')), 'correct dialog');
+        await closeDialog(p, 'wfa.cancel');
+        await target(p, root);
+      }
+      for (const [src, dest] of [[`(${link(a)}).closest('li')`, route(a)], [edit(a), route(a) + '/edit'],
+        [`document.querySelector('a[href$="/tasks/TASK-701"]')`, `/orgs/${org}/tasks/TASK-701`]]) {
+        await clickSrc(p, src);
+        await target(p, dest);
+        release();
+        await nav(p, root);
+        await shown(p, a);
+        if (!hold) await loaded(p);
+      }
+      release();
+      await closePage(p);
+    }
+    const id = hex32('pending'), revision = hex32('revision'), document = documentFor('Local draft');
+    const draftEntry = { draft: { revision, base: 0, highWater: '0000000000000002', document },
+      pending: { action: 'save', key: hex32('save'), owner: hex32('tab'), target: null, revision, base: 0,
+        digest: sha('request'), source: sha(canonical(document)) } };
+    const record = { format: 1, org, principal: 'founder', aliases: {}, entries: { [id]: draftEntry } };
+    const p = await open(root, 'en', 1440, `localStorage.setItem(${key},${quote(JSON.stringify({ journal: record, digest: sha(canonical(record)) }))})`);
+    await shown(p, a);
+    await clickSrc(p, erase(a));
+    await ready(p, text('wfa.retire.locked'), 'first save veto without local draft for A');
+    await closeDialog(p);
+    await clickSrc(p, `document.querySelector('a[href$="/new/${id}"]')`);
+    await target(p, root + '/new/' + id);
+    await ready(p, visible(button('wfa.checkSave')), 'original draft status only');
+    check('zero mutations', writes(from), []);
+    await closePage(p);
+    endCase();
+    return;
+  }
+  const flash = row => `document.body.textContent.includes(${quote(tr('en','wfa.retire.flash',{ name: row.name }))})`;
+  if (selected === 'List-delete') {
+    beginCase(selected, 'retire a verified head with a continuation outstanding');
+    reset();
+    const from = ledger.length;
+    pages[1].hold = true;
+    const p = await open();
+    await shown(p, a);
+    details.set(a.definition_id, detail({ ...a, version: 3 }));
+    await clickSrc(p, erase(a));
+    await ready(p, text('wfa.retire.unavailable'), 'stale version refused');
+    check('no stale PUT', writes(from), []);
+    await closeDialog(p);
+    details.set(a.definition_id, detail(a));
+    onWrite = (command, send) => {
+      pages = [page([b, coding], b.identity), { ...page([e]), hold: true }];
+      send(receipt(command, a));
+    };
+    await remove(p, a);
+    await ready(p, flash(a), 'confirmation notice');
+    await pending(() => held.length === 2, 'new read supersedes cold tail');
+    check('no cache grant after deletion', await noGrant(p), true);
+    check('uncached detail for each open', ledger.slice(from).filter(r => r.path.endsWith('/' + a.definition_id)).length, 2);
+    pages[1].hold = false;
+    held.pop()();
+    await loaded(p);
+    release();
+    await sleep(100);
+    check('late reply cannot resurrect', await order(p), [b, coding, e].map(w => w.definition_id));
+    pages = normal(); // simulate stale replica on refresh and new document
+    await refreshList(p);
+    await loaded(p);
+    check('no resurrection on refresh', await evaluate(p, `!${link(a)}`), true);
+    await closePage(p);
+    const remount = await open(root, 'en', 1440, '');
+    await loaded(remount);
+    check('persisted removal', await evaluate(remount, `!${link(a)}`), true);
+    check('one original PUT', writes(from).map(r => r.body.identity), [a.identity]);
+    await closePage(remount);
+    endCase();
+    return;
+  }
+  if (selected === 'List-recovery') {
+    for (const mode of ['found', 'absent', 'failure']) {
+      beginCase('List-recovery-' + mode, 'one recovery surface for lost Delete');
+      reset();
+      const from = ledger.length;
+      const p = await open();
+      await loaded(p);
+      let original;
+      onWrite = (command, send, drop) => { original = receipt(command, e); drop(); };
+      await remove(p, e);
+      await ready(p, visible(dialog('wfa.retire.check')), 'uncertain after loss');
+      await closeDialog(p);
+      check('pending blocks edit', await evaluate(p, `!(${edit(e)})`), true);
+      await closePage(p);
+      pages[1].hold = true;
+      if (mode === 'absent') pages[2] = page([]);
+      if (mode === 'failure') pages[2] = { status: 503 };
+      const q = await open(root, 'en', 1440, '');
+      const fallback = 'section[aria-labelledby=wf-unlisted-retires] button';
+      await shown(q, a);
+      check('no premature unlisted action', await evaluate(q, `!document.querySelector('${fallback}')`), true);
+      release();
+      if (mode === 'failure') await ready(q, text('wfa.listError'), 'tail failed');
+      else await loaded(q);
+      check('single row or journal action', await evaluate(q, `[!!(${erase(e)}),document.querySelectorAll('${fallback}').length]`),
+        mode === 'found' ? [true, 0] : [false, 1]);
+      await clickSrc(q, mode === 'found' ? erase(e) : `document.querySelector('${fallback}')`);
+      const status = dialog('wfa.retire.check');
+      await ready(q, visible(status), 'original only');
+      const checkStatus = async () => {
+        await ready(q, `(() => {
+          const el=(${status}), r=el.getBoundingClientRect();
+          return !el.disabled && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+        })()`, 'status action hit-testable');
+        await clickSrc(q, status);
+      };
+      for (const [value, message] of [[null, 'wfa.checkAbsent'], [{ ...original, request_digest: '0'.repeat(64) }, 'wfa.retire.checkError']]) {
+        operation = value;
+        await checkStatus();
+        await ready(q, text(message), message);
+        check('miss or mismatch stays locked', (await journal(q)).entries[e.identity].pending.key, original.operation_key);
+      }
+      operation = original;
+      pages = [page([a, b, coding])];
+      await checkStatus();
+      await ready(q, flash(e), 'matching receipt settles');
+      check('settled removal', (await journal(q)).confirmedRetirements.includes(e.definition_id), true);
+      check('checks original only', ledger.slice(from).filter(r=>r.path.endsWith('/operations')).map(r=>new URLSearchParams(r.search).get('operation_key')), Array(3).fill(original.operation_key));
+      check('no resend', writes(from).length, 1);
+      await closePage(q);
+      endCase();
+    }
+    return;
+  }
+  if (selected === 'List-original') {
+    for (const locale of locales) for (const width of [390, 1440]) {
+      beginCase(`${selected}-${locale}-${width}`, 'operation conflict, peer claim and original-only lookup');
+      const { p, claim } = await conflict('key', locale, width);
+      const start = ledger.length;
+      const refresh = button('workflows.refresh', locale, panel);
+      const adopt = button('seqwf.setup.adopt', locale, panel);
+      const lookup = button('seqwf.setup.check', locale, panel);
+      await shot(p, 'refresh', locale, width);
+      await clickSrc(p, refresh);
+      await ready(p, `(${adopt})?.getAttribute('aria-disabled')==='false'`, 'operation conflict accepts equality');
+      await shot(p, 'continue', locale, width);
+      const next = setupClaim({ ...claim.command, definition: pin(b), operation_key: 'peer-after-conflict' });
+      const peer = await openPage(base + '/__w4a_blank', { background: true });
+      await evaluate(peer, `localStorage.setItem(${key}, ${quote(journalRecord(org, { claims: [next] }))})`);
+      await closePage(peer);
+      await clickSrc(p, adopt);
+      await ready(p, visible(lookup), 'newer claim survives reconciliation');
+      check('original retained', (await journal(p)).entries[b.identity].pending.key, next.key);
+      check('one explicit settings read', ledger.slice(start).filter(r=>r.path.endsWith('/views/v2/settings')).map(r=>r.identity), [a.identity]);
+      const remount = ledger.length;
+      await closePage(p);
+      const q = await open(root, locale, width, '');
+      await loaded(q, locale);
+      await ready(q, visible(lookup), 'imported original after reload');
+      check('no original or settings prefetch', ledger.slice(remount).filter(r=>r.path.includes('/sequential/') && !r.path.endsWith('/'+list)), []);
+      const switched = ledger.length;
+      await evaluate(q, `(${lookup}).focus()`);
+      await h.crossTabSwitch(q, locale === 'en' ? 'zh-CN' : 'en', { background: true });
+      await h.crossTabSwitch(q, locale, { background: true });
+      check('original control still focused', await evaluate(q, `document.activeElement === (${lookup})`), true);
+      check('no language-triggered traffic', ledger.slice(switched), []);
+      await clickSrc(q, lookup);
+      await ready(q, text('seqwf.setup.lookupAbsent', locale), 'miss keeps lock');
+      check('only original key', ledger.slice(remount).filter(r=>r.path.endsWith('/operations')).map(r=>new URLSearchParams(r.search).get('operation_key')), [next.key]);
+      check('original remains uncertain', (await journal(q)).entries[b.identity].pending.key, next.key);
+      check('no resend', writes(start), []);
+      await closePage(q);
+      endCase();
+    }
+    return;
+  }
+  if (selected === 'List-floor') {
+    for (const mode of ['key', 'stale']) {
+      beginCase(selected + '-' + mode, 'confirmed generation remains a floor across heads');
+      reset();
+      f.setCurrent(settings(a, 6), org, a.identity);
+      const p = await open(route(a));
+      const allow = button('wfa.runs.allow'), refresh = button('workflows.refresh', 'en', panel);
+      const adopt = button('seqwf.setup.adopt', 'en', panel);
+      await ready(p, visible(allow), 'initial setting');
+      await clickSrc(p, allow);
+      await ready(p, text('wfa.runs.allowedTitle'), 'committed generation 7');
+      const next = custom(org, 'a', 'Revision', 3);
+      details.set(next.definition_id, detail(next));
+      f.setCurrent(settings(next, 3), org, next.identity);
+      f.setMutation(mode);
+      await nav(p, route(next));
+      await ready(p, visible(allow), 'later head on stale replica');
+      await clickSrc(p, allow);
+      await ready(p, visible(button('seqwf.setup.adopt')), 'controlled second conflict');
+      const start = ledger.length;
+      await nav(p, root);
+      await loaded(p);
+      f.setCurrent(settings(next, 4), org, next.identity);
+      await clickSrc(p, refresh);
+      await ready(p, `(${adopt})?.getAttribute('aria-disabled')==='true' && Boolean(document.querySelector('${panel} [aria-busy=false]'))`, 'above rejected but below committed');
+      f.setCurrent(settings(next, 7), org, next.identity);
+      await clickSrc(p, refresh);
+      await ready(p, `(${adopt})?.getAttribute('aria-disabled')==='false'`, 'reaches committed floor');
+      await clickSrc(p, adopt);
+      await ready(p, `!document.querySelector('${panel}')`, 'explicit Continue');
+      check('no resend', writes(start), []);
+      await closePage(p);
+      endCase();
+    }
+    return;
+  }
+  throw new Error('Unknown list case ' + selected);
+}

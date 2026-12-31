@@ -1948,14 +1948,22 @@ retirement, losing every companion object including definitions guards
 can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
-The Founder authoring list checks the catalog on the first page and each
-selected definition with its current settings on scoped layouts. When the
-compatibility reader is required, one complete history check covers the
-catalog and all rows in that request's SQLite snapshot. Each page uses a
-fresh snapshot and the same five-second deadline.
-With the OS page cache evicted, a large org's retained-history scan can
-exceed that deadline, causing the first classic list request to return
-`sequential_history_unverified` even when later requests succeed.
+The Founder authoring list uses one locked SQLite read snapshot per page
+on every supported authoring layout, including classic and pending. It joins
+an existing transaction without ending it. The five-second deadline covers
+the page, including the authority checks before and after projection.
+The reader verifies the literal layout, native key shapes, schema marker
+and Coding settings boundary. It checks release reservations on page one
+and validates the selected head, publication and settings receipts, current
+settings, original creator and any retirement before exposing a row.
+
+No list request probes run, ownership, retained document or Coding history,
+native task or result rows, jobs or historical audit data. There is no
+history checkpoint to warm or invalidate. A cold continuation and a read
+after an unrelated commit perform the same checks. A successful page says
+nothing about the integrity of those other records. The complete reader
+still validates them. Detail, original operation, settings, startup,
+mutation and audit keep their existing validation paths.
 
 Within a complete check, native task and result lookups reuse the column
 metadata verified on that connection until sequential validation exits.
@@ -1964,20 +1972,6 @@ rowid, storage classes and byte lengths. Only a row that fits the original
 type, value, row and byte limits can supply a payload by that rowid in the
 same pinned transaction. This also applies to individual evidence lookups.
 The pending table keeps its separate keyset reader.
-
-For classic lists the org keeps one in-process record of a successful
-complete check. Only a fresh read transaction on the same SQLite connection
-and database can reuse it. Under the publisher and database locks, the reader
-checks the pinned snapshot's `data_version` for commits by other connections
-and `total_changes` for local writes. It also compares schema and connection
-settings, process and org identity, and database and WAL file identities
-and change stamps. This covers native tasks, results, audit and retained
-history as well as sequential and authoring tables. Even an unrelated write
-can force a full check. Appends, edits and truncations go through the original
-validator and refusal mapping. Missing or uncertain evidence and joined
-transactions require a full check. A joined transaction cannot publish a
-checkpoint because its writes could roll back. The list still checks
-authority and builds each page anew. No response or row data is cached.
 
 Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.
 The attached org supplies the slug and the server mints the random ID.
