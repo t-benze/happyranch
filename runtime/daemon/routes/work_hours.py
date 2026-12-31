@@ -13,26 +13,25 @@ so it has no web mirror.
 from __future__ import annotations
 
 from runtime.org_secrets.content import admit_async
-from runtime.org_secrets.output import current_snapshot, mask_rendered
+from runtime.org_secrets.output import current_snapshot, mask_db_text
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 
-import os
-import tempfile
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from runtime.daemon.auth import require_token
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.runner import enqueue_task
+from runtime.daemon.scheduled_spawn import insert_root, live_owner, occurrence_writer, recheck_owner, spawn_team
+from runtime.daemon.scheduled_transcripts import Publication, write_transcript
 from runtime.daemon.state import DaemonState
 from runtime.daemon.work_hours_scheduler import next_wake_slots
-from runtime.infrastructure.audit_logger import AuditLogger
-from runtime.models import TaskRecord, WorkHourRecord, WorkHourStatus
+from runtime.models import WorkHourRecord, WorkHourStatus
 from runtime.orchestrator.org_config import (
     OrgConfigError,
     WorkingHoursConfig,
@@ -65,7 +64,10 @@ def _wh_to_dict(wh: WorkHourRecord) -> dict:
     }
 
 
-def _write_wake_transcript(root: Path, wh: WorkHourRecord, *, summary: str, spawned_task_ids: list[str]) -> Path:
+def _write_wake_transcript(
+    root: Path, wh: WorkHourRecord, *, summary: str, spawned_task_ids: list[str],
+    pending: Publication | None = None, receipt: int = 0,
+) -> Path:
     """Write a minimal wake transcript under ``<root>/work_hours/WORKHOUR-NNN.md``.
 
     The wake produces no long transcript (its only job is to dispatch), so the
@@ -73,7 +75,6 @@ def _write_wake_transcript(root: Path, wh: WorkHourRecord, *, summary: str, spaw
     the spec lists. Atomic replace mirrors ``DreamStore.write_transcript``.
     """
     target_dir = root / "work_hours"
-    target_dir.mkdir(parents=True, exist_ok=True)
     frontmatter = {
         "work_hour_id": wh.id,
         "agent_name": wh.agent_name,
@@ -85,21 +86,8 @@ def _write_wake_transcript(root: Path, wh: WorkHourRecord, *, summary: str, spaw
         "spawned_task_count": len(spawned_task_ids),
         "spawned_task_ids": spawned_task_ids,
     }
-    body = mask_rendered([(f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}", True),
-                          (f"---\n\n{summary}\n", False)], current_snapshot(root))
-    target = target_dir / f"{wh.id}.md"
-    fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{wh.id}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(body.encode("utf-8"))
-        os.replace(tmp_name, target)
-    except DeferredTeamMove:
-        raise
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-    return target
+    return write_transcript(target_dir / f"{wh.id}.md", frontmatter, summary,
+                            pending=pending, receipt=receipt)
 
 
 @router.get("/work-hours/status")
@@ -175,8 +163,7 @@ async def spawn_work_hour(
     slug: str, work_hour_id: str, body: WorkHoursSpawnBody, org: OrgDep, request: Request,
 ) -> dict:
     state: DaemonState = request.app.state.daemon
-    registry = org.teams
-    if registry is None:
+    if org.teams is None:
         raise HTTPException(status_code=400, detail={"code": "unknown_team", "valid": []})
     if len(body.routines) > MAX_ROUTINES_PER_WAKE:
         raise HTTPException(
@@ -185,89 +172,68 @@ async def spawn_work_hour(
         )
 
     created: list[str] = []
-    partial_error: str | None = None
+    partial_error = None
     async with org.db_lock:
-        wh = org.db.work_hours.get(work_hour_id)
-        if wh is None:
-            raise HTTPException(status_code=404, detail={"code": "not_found", "work_hour_id": work_hour_id})
-        # Single-use / slot-scoped guard: only a `running` wake may spawn, so the
-        # endpoint can't be reused as a generic root-task backdoor.
-        if wh.status != WorkHourStatus.RUNNING:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "work_hour_not_running", "status": wh.status.value},
-            )
+        registry = org.teams
+        selected = _running(org, work_hour_id)
+        agent = selected.agent_name
+        team = spawn_team(org, agent)
+        owner = live_owner(org.db, "wake", work_hour_id)
+        summary, briefs = body.summary, [routine.brief for routine in body.routines]
+        await admit_async(org.root, summary, briefs)
+        await asyncio.to_thread(current_snapshot, org.root)
+        pending = Publication(org.db, org.root / "work_hours" / f"{work_hour_id}.md")
+        with occurrence_writer(org.db, pending):
+            wh = _running(org, work_hour_id)
+            if wh != selected or summary != body.summary or briefs != [routine.brief for routine in body.routines]:
+                raise HTTPException(status_code=409, detail={"code": "state_conflict"})
+            recheck_owner(org, "wake", work_hour_id, agent, team, registry, owner)
+            for brief in briefs:
+                # A caught creation failure retains the complete prefix. A
+                # failed source, receipt or writer commit aborts the entire unit.
+                org.db.execute("SAVEPOINT wake_routine")
+                try:
+                    task_id = insert_root(org.db, agent, team, brief)
+                except DeferredTeamMove:
+                    raise
+                except Exception as exc:
+                    org.db.execute("ROLLBACK TO wake_routine")
+                    org.db.execute("RELEASE wake_routine")
+                    partial_error = f"partial_spawn: {exc}"
+                    break
+                org.db.execute("RELEASE wake_routine")
+                created.append(task_id)
 
-        agent = wh.agent_name
-        # Self-team-only (structural): the spawned tasks are always created on the
-        # waking agent's own team and targeted to the waking agent as executor.
-        # There is no per-routine team selector — no cross-team path from a wake.
-        team = registry.team_for_agent(agent) or registry.team_for_manager(agent)
-        if team is None:
-            raise HTTPException(
-                status_code=409, detail={"code": "agent_team_unresolved", "agent": agent},
+            count = len(created)
+            status = WorkHourStatus.FAILED if partial_error else WorkHourStatus.COMPLETED
+            partial_error = org.db.work_hours._update_uncommitted(
+                work_hour_id, status=status, ended_at=datetime.now(timezone.utc),
+                summary=summary, spawned_task_ids=created, spawned_task_count=count,
+                transcript_path=None if partial_error else str(pending.target), error=partial_error,
             )
+            audit = org.db.insert_audit_log_uncommitted
+            if created:
+                audit(work_hour_id, agent, "work_hour_spawned", {"task_ids": created, "spawned_task_count": count})
+            if partial_error:
+                audit(work_hour_id, agent, "work_hour_failed", {"reason": mask_db_text(org.db, "partial_spawn")})
+            else:
+                receipt = audit(work_hour_id, agent, "work_hour_completed",
+                                {"spawned_task_count": count, "routine_count": wh.routine_count})
+                _write_wake_transcript(org.root, wh, summary=summary, spawned_task_ids=created,
+                                       pending=pending, receipt=receipt)
 
-        await admit_async(org.root, body.summary, [routine.brief for routine in body.routines])
-        # Validate-then-create: Pydantic has already validated the whole payload
-        # (summary non-empty, >=1 routine, each brief non-empty) before any task
-        # is born. If creation still fails partway, already-created root tasks are
-        # real work and are NOT rolled back (settled no-rollback ruling).
-        try:
-            for routine in body.routines:
-                task = org.db.insert_task(lambda: TaskRecord(
-                    id=org.db.next_task_id(),
-                    brief=routine.brief,
-                    team=team,
-                    assigned_agent=agent,
-                ), record_empty_admission=True)
-                created.append(task.id)
-        except DeferredTeamMove:
-            raise
-        except Exception as exc:  # pragma: no cover - exercised via monkeypatch in tests
-            partial_error = f"partial_spawn: {exc}"
-
-        now = datetime.now(timezone.utc)
-        if partial_error is None:
-            transcript_path = _write_wake_transcript(
-                org.root, wh, summary=body.summary, spawned_task_ids=created,
-            )
-            org.db.work_hours.update(
-                work_hour_id,
-                status=WorkHourStatus.COMPLETED,
-                ended_at=now,
-                summary=body.summary,
-                spawned_task_ids=created,
-                spawned_task_count=len(created),
-                transcript_path=str(transcript_path),
-            )
-        else:
-            org.db.work_hours.update(
-                work_hour_id,
-                status=WorkHourStatus.FAILED,
-                ended_at=now,
-                summary=body.summary,
-                spawned_task_ids=created,
-                spawned_task_count=len(created),
-                error=partial_error,
-            )
-
-    # Enqueue + audit outside the db lock. Already-created tasks are enqueued even
-    # on partial failure — they are real work that should proceed.
     for task_id in created:
         enqueue_task(state, org.slug, task_id)
-    audit = AuditLogger(org.db)
-    if created:
-        audit.log_work_hour_spawned(work_hour_id, agent, task_ids=created)
-    if partial_error is None:
-        audit.log_work_hour_completed(
-            work_hour_id, agent, spawned_task_count=len(created), routine_count=wh.routine_count,
-        )
-        return {"work_hour_id": work_hour_id, "status": "completed", "spawned_task_ids": created}
-    audit.log_work_hour_failed(work_hour_id, agent, reason="partial_spawn")
-    return {
-        "work_hour_id": work_hour_id,
-        "status": "failed",
-        "spawned_task_ids": created,
-        "error": partial_error,
-    }
+    reply = {"work_hour_id": work_hour_id, "status": status.value, "spawned_task_ids": created}
+    if partial_error:
+        reply["error"] = partial_error
+    return reply
+
+
+def _running(org: OrgDep, work_hour_id: str) -> WorkHourRecord:
+    row = org.db.work_hours.get(work_hour_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "work_hour_id": work_hour_id})
+    if row.status != WorkHourStatus.RUNNING or row.spawned_task_ids or row.spawned_task_count:
+        raise HTTPException(status_code=409, detail={"code": "work_hour_not_running", "status": row.status.value})
+    return row

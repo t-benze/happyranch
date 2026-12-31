@@ -14,6 +14,7 @@ that transitions the row.
 from __future__ import annotations
 
 from runtime.daemon.selection import select_producer
+from runtime.daemon.scheduled_spawn import occurrence_writer
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
@@ -22,15 +23,19 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from runtime.daemon.org_state import OrgState
+    from runtime.orchestrator.executors import ExecutorResult
 
 from runtime.config import Settings, settings as global_settings
 from runtime.daemon.dream_runner import _is_timeout
 from runtime.daemon.thread_runner import _build_executor_for_provider
-from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.org_secrets.output import mask_db_text
 from runtime.identities.presentation import prompt_name_context
 from runtime.identities.registry import read_name_metadata
-from runtime.models import WorkHourStatus
+from runtime.models import WorkHourRecord, WorkHourStatus
 from runtime.orchestrator.context_builder import refresh_session_instructions
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.executor_registry import get_registry
@@ -168,9 +173,13 @@ async def _run_wake(
         agent_def = None
         refusal = "invalid_agent_definition"
     now = datetime.now(timezone.utc)
-    if record.status == WorkHourStatus.PENDING:
-        store.update(work_hour_id, status=WorkHourStatus.RUNNING, started_at=now)
-    AuditLogger(org_state.db).log_work_hour_started(work_hour_id, record.agent_name)
+    with occurrence_writer(org_state.db):
+        if store.get(work_hour_id) != record:
+            return
+        if record.status == WorkHourStatus.PENDING:
+            store._update_uncommitted(work_hour_id, status=WorkHourStatus.RUNNING, started_at=now)
+            record = record.model_copy(update=dict(status=WorkHourStatus.RUNNING, started_at=now))
+        org_state.db.insert_audit_log_uncommitted(work_hour_id, record.agent_name, "work_hour_started")
 
     from runtime.orchestrator.task_selection import validate_agent_provider
     if agent_def is None and refusal is None:
@@ -183,13 +192,7 @@ async def _run_wake(
     if refusal is not None:
         # The agent file vanished between scheduling and running. Fail cleanly;
         # the unique (agent, local_date, slot) row blocks a re-attempt.
-        store.update(
-            work_hour_id, status=WorkHourStatus.FAILED,
-            ended_at=datetime.now(timezone.utc), error=refusal,
-        )
-        AuditLogger(org_state.db).log_work_hour_failed(
-            work_hour_id, record.agent_name, reason=refusal,
-        )
+        _fail_wake(org_state, record, refusal)
         return
 
     # Select one canonical snapshot: an atomic save after load_agent must not
@@ -253,15 +256,7 @@ async def _run_wake(
     except DeferredTeamMove:
         raise
     except Exception as e:
-        store.update(
-            work_hour_id, status=WorkHourStatus.FAILED,
-            ended_at=datetime.now(timezone.utc),
-            error=f"materialization_failed: {e}",
-        )
-        AuditLogger(org_state.db).log_work_hour_failed(
-            work_hour_id, record.agent_name,
-            reason=f"materialization_failed: {e}",
-        )
+        _fail_wake(org_state, record, f"materialization_failed: {e}")
         return
 
     # THR-103: fast-forward-refresh every cloned repo so the agent has
@@ -361,13 +356,7 @@ async def _run_wake(
                 f"executor {type(executor).__name__!r} does not support "
                 "contained launch (build_launch_spec missing)"
             )
-            store.update(
-                work_hour_id, status=WorkHourStatus.FAILED,
-                ended_at=datetime.now(timezone.utc), error=no_seam,
-            )
-            AuditLogger(org_state.db).log_work_hour_failed(
-                work_hour_id, record.agent_name, reason=no_seam,
-            )
+            _fail_wake(org_state, record, no_seam)
             return
         try:
             with producer_preparation_effects(_move_owner):
@@ -383,15 +372,7 @@ async def _run_wake(
         except DeferredTeamMove:
             raise
         except Exception as exc:
-            store.update(
-                work_hour_id, status=WorkHourStatus.FAILED,
-                ended_at=datetime.now(timezone.utc),
-                error=f"launch_spec_failed: {exc}",
-            )
-            AuditLogger(org_state.db).log_work_hour_failed(
-                work_hour_id, record.agent_name,
-                reason=f"launch_spec_failed: {exc}",
-            )
+            _fail_wake(org_state, record, f"launch_spec_failed: {exc}")
             return
 
         def _launch_body(running) -> LaunchResult:
@@ -474,13 +455,7 @@ async def _run_wake(
             reason = f"session {outcome.terminal_reason.value} before launch"
             if outcome.error:
                 reason = f"{reason}: {outcome.error}"
-            store.update(
-                work_hour_id, status=WorkHourStatus.FAILED,
-                ended_at=datetime.now(timezone.utc), error=reason,
-            )
-            AuditLogger(org_state.db).log_work_hour_failed(
-                work_hour_id, record.agent_name, reason=reason,
-            )
+            _fail_wake(org_state, record, reason)
             return
 
     from runtime.skills.usage import observe_skill_use
@@ -501,39 +476,33 @@ async def _run_wake(
             scope_id=work_hour_id,
         )
 
-    refreshed = store.get(work_hour_id)
-    if refreshed is None or refreshed.status == WorkHourStatus.COMPLETED:
-        # The spawn callback already drove the row to completed (or it vanished).
-        return
+    _settle_wake(org_state, record, result)
+
+
+def _fail_wake(org_state: OrgState, record: WorkHourRecord, reason: str, *,
+               timeout: bool = False, **fields: str | None) -> None:
+    store = org_state.db.work_hours
+    with occurrence_writer(org_state.db):
+        # Both failed-zero and failed-prefix callbacks are final, too.
+        if record.status != WorkHourStatus.RUNNING or store.get(record.id) != record:
+            return
+        store._update_uncommitted(
+            record.id, status=WorkHourStatus.TIMEOUT if timeout else WorkHourStatus.FAILED,
+            ended_at=datetime.now(timezone.utc), error=reason, **fields,
+        )
+        org_state.db.insert_audit_log_uncommitted(
+            record.id, record.agent_name, "work_hour_timeout" if timeout else "work_hour_failed",
+            {"reason": mask_db_text(org_state.db, reason)},
+        )
+
+
+def _settle_wake(org_state: OrgState, record: WorkHourRecord, result: ExecutorResult) -> None:
     if result.success:
-        # The session exited 0 but never called `work-hours spawn`.
-        store.update(
-            work_hour_id, status=WorkHourStatus.FAILED,
-            ended_at=datetime.now(timezone.utc),
-            session_id=getattr(result, "agent_session_id", None) or getattr(result, "session_id", None),
-            error="no_callback",
-        )
-        AuditLogger(org_state.db).log_work_hour_failed(
-            work_hour_id, record.agent_name, reason="no_callback",
-        )
-        return
-    error = str(getattr(result, "error", "") or "executor_failed")
-    if _is_timeout(result):
-        store.update(
-            work_hour_id, status=WorkHourStatus.TIMEOUT,
-            ended_at=datetime.now(timezone.utc), error=error,
-        )
-        AuditLogger(org_state.db).log_work_hour_timeout(
-            work_hour_id, record.agent_name, reason=error,
-        )
-        return
-    store.update(
-        work_hour_id, status=WorkHourStatus.FAILED,
-        ended_at=datetime.now(timezone.utc), error=error,
-    )
-    AuditLogger(org_state.db).log_work_hour_failed(
-        work_hour_id, record.agent_name, reason=error,
-    )
+        session = getattr(result, "agent_session_id", None) or getattr(result, "session_id", None)
+        _fail_wake(org_state, record, "no_callback", session_id=session)
+    else:
+        reason = str(getattr(result, "error", "") or "executor_failed")
+        _fail_wake(org_state, record, reason, timeout=_is_timeout(result))
 
 
 async def run_wake(

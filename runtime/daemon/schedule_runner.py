@@ -14,6 +14,7 @@ that transitions the row.
 from __future__ import annotations
 
 from runtime.daemon.selection import select_producer
+from runtime.daemon.scheduled_spawn import live_owner, occurrence_writer
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
@@ -21,14 +22,20 @@ from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_pr
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from runtime.daemon.org_state import OrgState
+    from runtime.infrastructure.schedule_store import ScheduleStore
+    from runtime.orchestrator.executors import ExecutorResult
+    from runtime.orchestrator.producer_move import ProducerPreparation
 
 from runtime.config import Settings, settings as global_settings
 from runtime.daemon.dream_runner import _is_timeout
 from runtime.daemon.thread_runner import _build_executor_for_provider
 from runtime.identities.presentation import prompt_name_context
 from runtime.identities.registry import read_name_metadata
-from runtime.models import ScheduleKind, ScheduleStatus
+from runtime.models import ScheduleKind, ScheduleRecord, ScheduleStatus
 from runtime.orchestrator.context_builder import refresh_session_instructions
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.executor_registry import get_registry
@@ -60,35 +67,57 @@ from runtime.orchestrator.schedule_rules import (
 )
 
 
-def _failure_transition(store, record, now: datetime, error: str) -> None:
+def _failure_transition(store: ScheduleStore, record: ScheduleRecord, now: datetime, error: str) -> None:
     """Advance repeating schedules after an attempted occurrence failed.
 
     This intentionally does not retry the claimed instant or increment
     ``fire_count``. One-shots retain their established terminal failure state.
     """
     if record.kind not in (ScheduleKind.WEEKLY, ScheduleKind.RECURRING):
-        store.update(record.id, status=ScheduleStatus.FAILED, active=0, error=error, updated_at=now)
+        store._update_uncommitted(record.id, status=ScheduleStatus.FAILED, active=0, error=error, updated_at=now)
         return
     next_fire = next_schedule_occurrence(record.kind.value, record.recurrence, after=now)
     if next_fire is None and recurrence_until_exhausted(record.recurrence):
-        store.update(record.id, status=ScheduleStatus.FIRED, active=0, end_reason="date_ended", error=error, updated_at=now)
+        store._update_uncommitted(record.id, status=ScheduleStatus.FIRED, active=0, end_reason="date_ended", error=error, updated_at=now)
     elif (
         next_fire is not None and record.expires_at is not None
         and record.indefinite != 1 and next_fire > record.expires_at
     ):
-        store.update(record.id, status=ScheduleStatus.EXPIRED, active=0, error=error, updated_at=now)
+        store._update_uncommitted(record.id, status=ScheduleStatus.EXPIRED, active=0, error=error, updated_at=now)
     elif next_fire is None:
-        store.update(record.id, status=ScheduleStatus.FAILED, active=0, error="recurrence_no_candidate", updated_at=now)
+        store._update_uncommitted(record.id, status=ScheduleStatus.FAILED, active=0, error="recurrence_no_candidate", updated_at=now)
     else:
-        store.update(record.id, status=ScheduleStatus.ARMED, active=1, fire_at=next_fire, error=error, updated_at=now)
+        store._update_uncommitted(record.id, status=ScheduleStatus.ARMED, active=1, fire_at=next_fire, error=error, updated_at=now)
 
 
-def _timeout_transition(store, record, now: datetime, error: str) -> None:
-    """Keep one-shot timeout semantics while repeating schedules continue."""
-    if record.kind == ScheduleKind.ONE_SHOT:
-        store.update(record.id, status=ScheduleStatus.TIMEOUT, active=0, error=error, updated_at=now)
-        return
-    _failure_transition(store, record, now, error)
+def _fail_schedule(
+    org_state: OrgState, record: ScheduleRecord, error: str, *,
+    owner: ProducerPreparation | None, timeout: bool = False,
+) -> None:
+    store = org_state.db.schedules
+    with occurrence_writer(org_state.db):
+        # A renewal begun while ARMED can land after claim. Match the native
+        # occurrence and owner, then use the protected row for recurrence.
+        current = store.get(record.id)
+        if (
+            current is None or current.status != ScheduleStatus.FIRING
+            or record.status != ScheduleStatus.FIRING
+            or current.fire_at != record.fire_at or current.fire_count != record.fire_count
+            or current.agent_name != record.agent_name or current.team != record.team
+            or current.session_id != record.session_id
+            or live_owner(org_state.db, "schedule", record.id) is not owner
+        ):
+            return
+        if owner is not None:
+            owner.admission.revalidate_uncommitted(owner)
+        now = datetime.now(timezone.utc)
+        if timeout and current.kind == ScheduleKind.ONE_SHOT:
+            store._update_uncommitted(current.id, status=ScheduleStatus.TIMEOUT, active=0, error=error, updated_at=now)
+        else:
+            _failure_transition(store, current, now, error)
+        org_state.db.insert_audit_log_uncommitted(
+            current.id, current.agent_name, "schedule_timeout" if timeout else "schedule_failed", {"reason": error},
+        )
 
 
 def build_schedule_prompt(
@@ -195,7 +224,6 @@ async def _run_schedule(
     except AgentParseError:
         agent_def = None
         refusal = "invalid_agent_definition"
-    now = datetime.now(timezone.utc)
 
     # Audit: schedule_fired (the firing lifecycle started)
     org_state.db.insert_audit_log(
@@ -204,9 +232,6 @@ async def _run_schedule(
         action="schedule_fired",
         payload={"kind": record.kind.value},
     )
-
-    # Write schedule_fired audit via direct insert (mirrors Phase 2 approach,
-    # not editing CRITICAL AuditLogger).
 
     from runtime.orchestrator.task_selection import validate_agent_provider
     if agent_def is None and refusal is None:
@@ -217,13 +242,7 @@ async def _run_schedule(
         except ValueError:
             refusal = "invalid_model_provider"
     if refusal is not None:
-        _failure_transition(store, record, now, refusal)
-        org_state.db.insert_audit_log(
-            task_id=schedule_id,
-            agent=record.agent_name,
-            action="schedule_failed",
-            payload={"reason": refusal},
-        )
+        _fail_schedule(org_state, record, refusal, owner=_move_owner)
         return
 
     # Select one canonical snapshot: an atomic save after load_agent must not
@@ -292,13 +311,7 @@ async def _run_schedule(
     except DeferredTeamMove:
         raise
     except Exception as e:
-        _failure_transition(store, record, now, f"materialization_failed: {e}")
-        org_state.db.insert_audit_log(
-            task_id=schedule_id,
-            agent=record.agent_name,
-            action="schedule_failed",
-            payload={"reason": f"materialization_failed: {e}"},
-        )
+        _fail_schedule(org_state, record, f"materialization_failed: {e}", owner=_move_owner)
         return
 
     # THR-103: fast-forward-refresh every cloned repo so the agent has
@@ -404,16 +417,7 @@ async def _run_schedule(
         except DeferredTeamMove:
             raise
         except Exception as exc:
-            _failure_transition(
-                store, record, datetime.now(timezone.utc),
-                f"launch_spec_failed: {exc}",
-            )
-            org_state.db.insert_audit_log(
-                task_id=schedule_id,
-                agent=record.agent_name,
-                action="schedule_failed",
-                payload={"reason": f"launch_spec_failed: {exc}"},
-            )
+            _fail_schedule(org_state, record, f"launch_spec_failed: {exc}", owner=_move_owner)
             return
     if launch_spec is None:
         from runtime.platform.session_backend import LaunchSpec as _LaunchSpec
@@ -509,43 +513,15 @@ async def _run_schedule(
             scope_id=schedule_id,
         )
 
-    refreshed = store.get(schedule_id)
-    if refreshed is None:
-        return
-    if refreshed.status in (ScheduleStatus.FIRED, ScheduleStatus.ARMED, ScheduleStatus.EXPIRED):
-        # The spawn callback already drove the row to its terminal/re-armed
-        # state. Nothing to do.
-        return
-    if refreshed.status == ScheduleStatus.FAILED:
-        # The spawn callback already failed the row.
-        return
-    if result.success:
-        # The session exited 0 but never called `schedules spawn`.
-        _failure_transition(store, record, datetime.now(timezone.utc), "no_callback")
-        org_state.db.insert_audit_log(
-            task_id=schedule_id,
-            agent=record.agent_name,
-            action="schedule_failed",
-            payload={"reason": "no_callback"},
-        )
-        return
-    error = str(getattr(result, "error", "") or "executor_failed")
-    if _is_timeout(result):
-        _timeout_transition(store, record, datetime.now(timezone.utc), error)
-        org_state.db.insert_audit_log(
-            task_id=schedule_id,
-            agent=record.agent_name,
-            action="schedule_timeout",
-            payload={"reason": error},
-        )
-        return
-    _failure_transition(store, record, datetime.now(timezone.utc), error)
-    org_state.db.insert_audit_log(
-        task_id=schedule_id,
-        agent=record.agent_name,
-        action="schedule_failed",
-        payload={"reason": error},
-    )
+    _settle_schedule(org_state, record, result, owner=_move_owner)
+
+
+def _settle_schedule(
+    org_state: OrgState, record: ScheduleRecord, result: ExecutorResult, *,
+    owner: ProducerPreparation | None,
+) -> None:
+    reason = "no_callback" if result.success else str(getattr(result, "error", "") or "executor_failed")
+    _fail_schedule(org_state, record, reason, owner=owner, timeout=not result.success and _is_timeout(result))
 
 
 async def run_schedule(
