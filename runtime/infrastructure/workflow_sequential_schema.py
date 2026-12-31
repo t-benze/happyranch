@@ -517,6 +517,40 @@ WHEN NEW.rowid=-1 BEGIN SELECT RAISE(ABORT,'sequential rowid reserved'); END;
 """ + _author_guards()
 
 
-def author_layout(names: set) -> bool:
-    # Any other residue mismatches even the old reference.
-    return bool(names.intersection(AUTHOR_TABLES) or 'workflow_seq_definitions_no_replace' in names)
+# Only the versions table differs. Both references use the same literal
+# operation, retirement, index and collision guards. No observed SQL enters here.
+_TARGET_VERSIONS = f"""CREATE TABLE workflow_seq_author_versions (
+  {_AUTHOR_OWNER}
+  identity TEXT NOT NULL CHECK(identity='org/'||org_slug||'/'||substr(identity,-32)
+    AND substr(identity,-32) NOT GLOB '*[^a-f0-9]*'),
+  version INTEGER NOT NULL CHECK(version>0),
+  base_version INTEGER NOT NULL CHECK(base_version=version-1),
+  definition_id TEXT NOT NULL UNIQUE REFERENCES workflow_seq_definitions(id),
+  settings_id TEXT NOT NULL UNIQUE REFERENCES workflow_seq_settings(id),
+  high_water TEXT NOT NULL CHECK(length(high_water)=16 AND high_water NOT GLOB '*[^a-f0-9]*'),
+  author_format TEXT NOT NULL CHECK(author_format='org-workflow@1'),
+  compiler_revision INTEGER NOT NULL CHECK(compiler_revision=1),
+  document_bytes BLOB NOT NULL CHECK(length(document_bytes) BETWEEN 1 AND 98304),
+  document_digest TEXT NOT NULL CHECK(length(document_digest)=64 AND document_digest NOT GLOB '*[^a-f0-9]*'),
+  publication_revision INTEGER NOT NULL CHECK(publication_revision IN (1,2)),
+  CHECK(principal='founder' OR publication_revision=2 OR version=1),
+  PRIMARY KEY(org_slug,identity,version), CHECK(rowid!=-1),
+  {_AUTHOR_LINK}
+) STRICT;
+"""
+AUTHOR_TARGET_DDL = (AUTHOR_DDL[:AUTHOR_DDL.index('CREATE TABLE workflow_seq_author_versions')]
+                     + _TARGET_VERSIONS + AUTHOR_DDL[AUTHOR_DDL.index('CREATE INDEX workflow_seq_author_head'):])
+
+
+def author_layout(names: set[str], tables: tuple) -> int:
+    """Select a candidate only. The caller must compare the entire structure."""
+    if not (names.intersection(AUTHOR_TABLES) or 'workflow_seq_definitions_no_replace' in names):
+        return 0
+    for table, columns, _ in tables:
+        if table == 'workflow_seq_author_versions' and any(c[1] == 'publication_revision' for c in columns):
+            return 2
+    return 1
+
+
+def author_reference(variant: int) -> str:
+    return {1: AUTHOR_DDL, 2: AUTHOR_TARGET_DDL}[variant]
