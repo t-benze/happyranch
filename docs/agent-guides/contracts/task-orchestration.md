@@ -107,8 +107,8 @@ becomes both the note and the sole `reason` in the escalation receipt in one
 transaction. The ordinary decision audit can already exist on retry.
 Structured escalations keep their result and session fields. For an accepted
 ordinary recovery park or root escalation, the disposition writer commits
-the completion receipt and ledger consumption together. Inline return must
-leave that receipt to the writer. An abort leaves the callback accepted for
+any new completion receipt and ledger consumption together. Inline return
+leaves that receipt to the writer. An abort leaves the callback accepted for
 retry. Startup and periodic recovery use the same writer for a structured
 escalation, an omitted-decision diagnostic or a genuine job wait. On a
 flagged task the periodic sweep requires the current task, agent, session
@@ -116,13 +116,24 @@ and result ID to match the accepted ledger entry. A broken binding or a
 different result cannot trigger ordinary effects or clear the flag. A
 replacement session keeps its own marker. The Continue fence stays in force
 until recovery consumes the callback.
+
+If the dispatch read fails for an accepted job wait, that attempt stops
+before recording a report, parking, notifying observers or checking readiness. The
+callback and any periodic flag remain available for normal recovery. A
+classified result still follows its existing dispatch and refusal rules.
+
 A v2 manager's accepted job wait can have an admitted attempt without a
 finalized continuation. Its one full completion carries the authenticated
-`_result_row_id` and `_result_session_id` inside the park transaction,
-including on retry. Unbound reports keep their existing shape. A typed
-policy refusal remains a separate disposition. Only the winner can notify
-after commit. A linked thread uses the winning audit ID and the
-corresponding root result, even if a later result arrives before delivery.
+`_result_row_id` and `_result_session_id`. An older writer could commit it
+before the park. Under the same ownership checks the park transaction
+reuses a single exact [prior report](../../specs/2026-05-28-task-blocked-by-job-design.md)
+and preserves it across rollback. Unbound reports keep their existing
+shape and give no evidence for reuse. A typed policy refusal remains a
+separate disposition.
+
+Only the winner can notify after commit. A linked thread uses the winning
+audit ID and the corresponding root result, even if a later result arrives
+before delivery.
 The local thread writer checks the episode, agent, session, original dispatch
 and open dispatcher membership before appending. It commits the SYSTEM message,
 any cap extension, invocation and receipts together. A prior resolution or

@@ -22,23 +22,29 @@ successor uniqueness and postcommit publication. A missed revisit publication
 can be rediscovered. A cancelled predecessor stays terminal.
 
 Park and diagnostic batches include the accepted recovery completion and
-consumption marker. A separate `post` starts with the linked escalation
+consumption marker. A failed park selection spends only that reader's
+attempt. A second reader can still win. The `parkWithReport` initial state
+assumes one verified pre-upgrade report. Abort preserves that prefix and
+the winning transaction stages only the remaining effects.
+A separate `post` starts with the linked escalation
 already committed. Continue, a new episode, changed owner or dispatch,
 or archival can win before this local writer. A winning post stages the
 cap extension, message, invocation and receipt before queue publication.
 Revisit also covers lost ownership of a terminal predecessor.
 
 TLC 2.19, Java 21.0.13.1, one worker, seed 1 and fingerprint 0 completed
-with exit 0. All ten invariants held over 46,074 generated states, 8,986
+with exit 0. All ten invariants held over 46,679 generated states, 9,174
 distinct states, depth 19. The model abstracts one interference, one
 three-node cancellation walk and one eligible relative. It treats owner
 proofs and custody as inputs. `RecoveryReceipt` assumes that inline return,
 startup and the periodic reaper have selected the same accepted callback.
 `Links` treats a validated, drained native initiator like any other eligible
 owner and excludes an unclassified terminal. The model abstracts both
-selectors. Sets represent presence only, so duplicate completion rows
-would collapse into one element. The dispatcher fixture compares bound
-and unbound manager receipts on inline return, periodic retry and startup.
+selectors. `RecoveryReceipt` rejects staging a completion already in the
+prefix. Sets still collapse repeated writes within a batch and cannot count
+SQL rows or authenticate their contents. The dispatcher fixture compares
+bound and unbound receipts on inline return, periodic retry and startup,
+including raw audit identity, multiplicity and ambiguous history.
 The revisit fixture pairs legacy and drained ownership across eligible
 statuses. The fixtures also check SQL NULL reconstruction and roster
 ordering. The model does not verify Python, SQLite, scheduling

@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
@@ -1424,10 +1424,66 @@ def assert_recovery_park(org: OrgState, agent: str, sid: str, summary: str, boun
     assert not audit(org, "task_resumed_from_jobs") and org.orchestrator._queue._queue.empty()
 
 
+@contextmanager
+def fail_wait_selection(org: OrgState) -> Iterator[None]:
+    """Fail one classification. A second reader would really see no finalized lineage."""
+    from runtime.orchestrator import run_step
+
+    db, orch = org.db, org.orchestrator
+    classify = db.authority_policy_v2_completion_dispatch_context
+    reads = []
+
+    def transient(**kwargs: Any) -> Any:
+        if kwargs["result_row_id"] is None:  # Admission's omission check precedes the result.
+            return classify(**kwargs)
+        reads.append(kwargs)
+        if len(reads) == 1:
+            raise sqlite3.OperationalError("interrupted selection")
+        return classify(**kwargs)
+
+    with (patch.object(db, "authority_policy_v2_completion_dispatch_context", transient),
+          patch.object(orch, "_reconcile_completion", wraps=orch._reconcile_completion) as observer,
+          patch.object(run_step, "_maybe_resume_blocked_task", wraps=run_step._maybe_resume_blocked_task) as wake):
+        yield
+    row, = db.get_task_results(PREDECESSOR)
+    accepted = db.get_accepted_task_completion_recovery_result(task_id=PREDECESSOR, agent="manager")
+    assert accepted is not None and accepted["id"] == row["id"]
+    assert db.get_job_status("A") == "running"
+    assert (len(audit(org, "completion_report")), len(audit(org, "task_blocked_on_jobs")),
+            observer.call_count, wake.call_count) == (0, 0, 0, 0)
+    assert reads == [dict(root_task_id=PREDECESSOR, result_row_id=row["id"])]
+    task = db.get_task(PREDECESSOR)
+    assert task.status == TaskStatus.IN_PROGRESS and task.block_kind is task.blocked_on_job_ids is None
+    assert not audit(org, "task_resumed_from_jobs") and orch._queue._queue.empty()
+
+
+def wait_report_rows(db: Any) -> list[tuple]:
+    return [tuple(r) for r in db.fetch_all_readonly(
+        "SELECT * FROM audit_log WHERE task_id=? AND action='completion_report' ORDER BY id", (PREDECESSOR,))]
+
+
+def previous_wait_report(org: OrgState) -> tuple:
+    # The old inline producer committed this independently, before entering the park writer.
+    db, orch = org.db, org.orchestrator
+    row, = db.get_task_results(PREDECESSOR)
+    sid = row["session_id"]
+    assert_recovery_attempt(org, sid, True)
+    report = orch._read_completion_from_db(PREDECESSOR, "manager", sid)
+    orch._log_step_result(PREDECESSOR, ExecutorResult(True, 1, sid), report, result_row_id=row["id"])
+    event, = audit(org, "completion_report")
+    assert event["payload"] == dict(report.model_dump(), _result_row_id=row["id"], _result_session_id=sid)
+    assert db.get_accepted_task_completion_recovery_result(task_id=PREDECESSOR, agent="manager")["id"] == row["id"]
+    assert db.get_job_status("A") == "running" and not audit(org, "task_blocked_on_jobs")
+    prefix, = wait_report_rows(db)
+    return prefix
+
+
 @pytest.mark.parametrize("kind,agent,bound", [
     *(pytest.param(k, "worker", False, id=k) for k in
       ("structured", "diagnostic", "park", "diagnostic_abort", "park_abort")),
     *((k, "manager", bound) for k in ("park_inline", "park", "park_abort") for bound in (False, True)),
+    ("park_read", "manager", False), ("park_read", "manager", True), ("park_prefix_abort", "manager", True),
+    ("park_ambiguous_abort", "manager", True),
 ])
 async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, agent: str, bound: bool) -> None:
     from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
@@ -1452,9 +1508,16 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, a
         assert_recovery_attempt(org, sid, bound)
         accepted.append(sid)
 
-    if kind.endswith("_abort"):
+    prefix = None
+    interrupted = kind.endswith("_abort") or kind == "park_read"
+    if kind == "park_read":
+        with fail_wait_selection(org):
+            await launch_step(org, agent, send, recover=True, bound=bound, original_job=original_job)
+    elif kind.endswith("_abort"):
         with interrupt_write(org.db, action):
             await launch_step(org, agent, send, recover=True, bound=bound, original_job=original_job)
+        if kind in ("park_prefix_abort", "park_ambiguous_abort"):
+            prefix = previous_wait_report(org)
     else:
         inline = kind == "park_inline"
         sid, notices = await launch_step(org, agent, send, rc=0 if inline else 1, recover=True, stale=not inline,
@@ -1462,7 +1525,7 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, a
         assert accepted == [sid] and len(notices) == int(not park)
     sid, = accepted
     assert org.orchestrator._queue._queue.empty()
-    if park and not kind.endswith("_abort"):
+    if park and not interrupted:
         assert_recovery_park(org, agent, sid, body["output_summary"], bound)
     org = restart_queue(org, client)
     row, = org.db.get_task_results(PREDECESSOR)
@@ -1475,11 +1538,31 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, a
     async def startup() -> None:
         await asyncio.to_thread(_sweep_on_startup, org.db, org.orchestrator._queue, org.slug, org.orchestrator)
 
-    if kind.endswith("_abort"):
+    if interrupted:
         assert org.db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_accepted"
         task = org.db.get_task(PREDECESSOR)
         assert task.status == TaskStatus.IN_PROGRESS and task.block_kind is task.blocked_on_job_ids is None
-        assert audit(org, action) == audit(org, "completion_report") == []
+        assert not audit(org, action)
+        if prefix:
+            assert wait_report_rows(org.db) == [prefix]
+            if kind == "park_ambiguous_abort":
+                org.orchestrator._log_step_result(PREDECESSOR, ExecutorResult(True, 1, sid), report,
+                                                   result_row_id=row["id"])
+                assert len(wait_report_rows(org.db)) == 2
+                before = interruption_rows(org.db)
+                await startup()
+                assert interruption_rows(org.db) == before and org.orchestrator._queue._queue.empty()
+                return
+            before = interruption_rows(org.db)
+            with interrupt_write(org.db, action):
+                await startup()
+            assert interruption_rows(org.db) == before and org.orchestrator._queue._queue.empty()
+        else:
+            assert not audit(org, "completion_report")
+        if kind == "park_read":
+            with fail_wait_selection(org):
+                await startup()
+            assert org.db.get_task_results(PREDECESSOR) == [row]
         with patch.object(org.orchestrator, "notify_escalated") as notify:
             if agent == "manager":
                 await startup()
@@ -1490,9 +1573,12 @@ async def test_recovery_callback_after_error(org_client: OrgClient, kind: str, a
     ledger = org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries")
     assert ledger["state"] == "callback_consumed"
     assert ledger["accepted_result_id"] == row["id"] and ledger["accepted_result_session_id"] == sid
+    if prefix:
+        assert wait_report_rows(org.db) == [prefix]
     assert len(audit(org, action)) == len(audit(org, "completion_report")) == 1
     task = org.db.get_task(PREDECESSOR)
     if park:
+        assert org.db.get_task_results(PREDECESSOR) == [row]
         assert_recovery_park(org, agent, sid, body["output_summary"], bound)
     else:
         assert task.status == TaskStatus.ESCALATED and task.note == audit(org, action)[0]["payload"]["reason"]
@@ -2308,6 +2394,7 @@ async def test_historical_projection_limits(org_client: OrgClient) -> None:
     *(pytest.param(k, "worker", False, id=k) for k in
       ("absent", "accepted", "structured", "diagnostic", "park", "mismatch", "missing_result", "stale", "late")),
     ("park", "manager", False), ("park", "manager", True), ("late", "manager", True),
+    ("park_read", "manager", False), ("park_read", "manager", True), ("park_prefix", "manager", True),
 ])
 async def test_zombie_recovery_arbitration(
     org_client: OrgClient, continue_api: ContinueAPI, kind: str, agent: str, bound: bool,
@@ -2316,7 +2403,7 @@ async def test_zombie_recovery_arbitration(
     org, client = org_client
     db = org.db
     now = datetime.now(timezone.utc)
-    park = kind in ("park", "stale", "late")
+    park = kind in ("park", "stale", "late", "park_read", "park_prefix")
     action = "task_blocked_on_jobs" if park else "escalation"
     body = escalation() if kind in ("accepted", "structured") else dict(output_summary="Current recovery diagnostic")
     if kind in ("absent", "accepted"):
@@ -2397,7 +2484,21 @@ async def test_zombie_recovery_arbitration(
             unconsumed()
             assert before == [interruption_rows(db)] and not notice.called
             return
+        prefix = None
+        if kind == "park_read":
+            before = interruption_rows(db)
+            with fail_wait_selection(org):
+                await sweep(7)
+            assert interruption_rows(db) == before
+        if kind == "park_prefix":
+            prefix = previous_wait_report(org)
+            before = interruption_rows(db)
+            with interrupt_write(db, action):
+                await sweep(7)
+            assert interruption_rows(db) == before and org.orchestrator._queue._queue.empty()
         await sweep(7)
+        if prefix:
+            assert wait_report_rows(db) == [prefix]
         if park:
             assert_recovery_park(org, agent, sid, body["output_summary"], bound)
         await sweep(8)
@@ -2437,6 +2538,10 @@ async def test_zombie_recovery_arbitration(
         await asyncio.to_thread(_sweep_on_startup, org.db, org.orchestrator._queue, org.slug, org.orchestrator)
     assert not replay.called and org.orchestrator._queue._queue.empty()
     assert org.db.get_task(PREDECESSOR) == task and audit(org, action) == [event]
+    if prefix:
+        assert wait_report_rows(org.db) == [prefix]
+    if park:
+        assert org.db.get_task_results(PREDECESSOR) == [row]
     assert audit(org, "completion_report") == [completion]
     assert org.db.fetch_one_readonly("SELECT * FROM task_completion_recoveries") == ledger
     if not park:

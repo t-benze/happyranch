@@ -3,19 +3,23 @@ EXTENDS Naturals, FiniteSets
 
 \* Two consumers saw the same input. Revisit requests use two aliases of P.
 \* The writer can lose a staged prefix, including the entire proposed change.
-Kinds == {"park", "resume", "spent", "diagnostic", "cancel", "point", "revisit", "post"}
-Claim == {"park", "resume", "spent", "diagnostic"}
-Recovery == {"park", "diagnostic"}
+Park == {"park", "parkWithReport"}
+Recovery == Park \cup {"diagnostic"}
+Claim == Recovery \cup {"resume", "spent"}
+Kinds == Claim \cup {"cancel", "point", "revisit", "post"}
 Actors == {"a", "b"}
 VARIABLES kind, change, owner, tried, draft, rows, receipts, published, lost,
           winner, failed, recovered
 vars == <<kind, change, owner, tried, draft, rows, receipts, published, lost,
           winner, failed, recovered>>
 
+\* Only the old writer could leave one verified report before the park.
+Prefix == IF kind = "parkWithReport" THEN {"completion"} ELSE {}
+
 Init ==
     /\ kind \in Kinds /\ change = "same"
     /\ owner = "-" /\ tried = {} /\ draft = {}
-    /\ rows = {} /\ receipts = {} /\ published = {} /\ lost = {}
+    /\ rows = Prefix /\ receipts = Prefix /\ published = {} /\ lost = {}
     /\ winner = "-" /\ failed = {} /\ recovered = {}
 
 \* External facts are frozen at writer entry. C replaces the old A+B wait.
@@ -50,10 +54,16 @@ Batch(a) ==
                 [] change = "familyResolved" -> {"P"}
                 [] OTHER -> {"P", "relative"})
       [] kind = "post" -> {"message", "cap", "invocation", "enqueueAudit"}
-      [] kind = "park" -> {"parkAB", "completion", "consumed"}
+      [] kind \in Park -> {"parkAB", "completion", "consumed"}
       [] kind = "resume" -> {"clearKind", "clearAB", "step", "binding", "outcomes"}
       [] kind = "spent" -> IF change = "uncertain" THEN {"step"} ELSE {"step", "clearAB"}
       [] OTHER -> {"escalatedB", "reasonB", "completion", "consumed"}
+
+\* A failed dispatch read ends this attempt. The other reader can retry.
+ReadFailure(a) ==
+    /\ kind \in Park /\ owner = "-" /\ winner = "-" /\ a \notin tried
+    /\ tried' = tried \cup {a} /\ failed' = failed \cup {a}
+    /\ UNCHANGED <<kind, change, owner, draft, rows, receipts, published, lost, winner, recovered>>
 
 Begin(a) ==
     /\ owner = "-" /\ a \notin tried
@@ -62,7 +72,7 @@ Begin(a) ==
     /\ UNCHANGED <<kind, change, draft, rows, receipts, published, lost,
                    winner, failed, recovered>>
 
-Writes(a) == {"row", "receipt"} \X Batch(a)
+Writes(a) == {"row", "receipt"} \X (Batch(a) \ Prefix)
 Stage ==
     /\ owner # "-" /\ draft # Writes(owner)
     /\ \E part \in Writes(owner) \ draft :
@@ -94,13 +104,13 @@ Rediscover ==
     /\ recovered' = rows \cap Actors
     /\ UNCHANGED <<kind, change, owner, tried, draft, rows, receipts, published, lost, winner, failed>>
 
-Next == Interfere \/ (\E a \in Actors : Begin(a)) \/ Stage \/ Abort \/ Commit
+Next == Interfere \/ (\E a \in Actors : ReadFailure(a) \/ Begin(a)) \/ Stage \/ Abort \/ Commit
         \/ Deliver \/ Rediscover \/ UNCHANGED vars
 
-Atomic == rows = receipts /\ (rows = {} <=> winner = "-")
+Atomic == rows = receipts /\ (rows = Prefix <=> winner = "-")
           /\ (winner # "-" => rows = Batch(winner))
-Rollback == winner \notin failed /\ (owner # "-" => rows = {} /\ published = {})
-CurrentClaim == kind \in Claim /\ rows # {} => change \in {"same", "uncertain"}
+Rollback == winner \notin failed /\ (owner # "-" => rows = Prefix /\ published = {})
+CurrentClaim == kind \in Claim /\ rows # Prefix => change \in {"same", "uncertain"}
 Clear == "clearAB" \in rows => kind = "resume" \/ (kind = "spent" /\ change = "same")
 Cut == kind \in {"cancel", "point"} =>
        /\ "behind" \notin rows
@@ -113,7 +123,8 @@ Links == kind = "revisit" /\ rows # {} =>
          /\ ("P" \in rows <=> change # "cancel")
          /\ ("relative" \in rows <=> change = "same")
 RecoveryReceipt == kind \in Recovery =>
-    /\ ("completion" \in receipts <=> "consumed" \in rows)
+    /\ ("completion" \in receipts <=> "completion" \in Prefix \/ "consumed" \in rows)
+    /\ \A part \in draft : part[2] \notin Prefix
     /\ ("consumed" \in rows <=> "parkAB" \in rows \/ "escalatedB" \in rows)
 CurrentPost == kind = "post" /\ rows # {} =>
     /\ change = "same"

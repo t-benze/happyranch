@@ -4863,9 +4863,9 @@ class TasksMixin:
 
         ``AuditLogger`` and ``update_task`` normally commit independently.
         That is correct for ordinary reports, but an accepted recovery callback
-        needs one durable receipt boundary: completion audit, parked carrier,
-        blocked audit, and ledger consumption either all persist or all roll
-        back.  Queue delivery remains deliberately outside this transaction;
+        needs one durable receipt boundary. A pre-upgrade completion audit
+        may already be durable. All remaining writes commit or roll back
+        together. Queue delivery remains deliberately outside this transaction;
         startup can reconstruct it from the parked carrier.
         """
         try:
@@ -4885,9 +4885,25 @@ class TasksMixin:
             if recovery is None or task is None:
                 self._conn.rollback()
                 return False
-            self.insert_audit_log_uncommitted(
-                task_id, agent, "completion_report", completion_payload,
-            )
+            # The former inline logger committed json.dumps(report + attribution)
+            # before parking. Compare its complete wire bytes, including JSON
+            # types. A plain report or a policy refusal cannot identify this wait.
+            prior = 0
+            if (type(completion_payload.get("_result_row_id")) is int
+                    and completion_payload["_result_row_id"] == result_row_id
+                    and completion_payload.get("_result_session_id") == session_id):
+                prior = self._conn.execute(
+                    """SELECT COUNT(*) FROM audit_log INDEXED BY idx_audit_log_task_id
+                       WHERE task_id=? AND agent=? AND action='completion_report' AND payload=?""",
+                    (task_id, agent, json.dumps(completion_payload)),
+                ).fetchone()[0]
+                if prior > 1:
+                    self._conn.rollback()
+                    return False  # Ambiguous history cannot establish a single receipt.
+            if not prior:
+                self.insert_audit_log_uncommitted(
+                    task_id, agent, "completion_report", completion_payload,
+                )
             self._conn.execute(
                 """UPDATE tasks SET status=?, block_kind=?, blocked_on_job_ids=?, note=?
                    WHERE id=?""",

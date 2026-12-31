@@ -2444,10 +2444,11 @@ class _CompletionConsumerHeld(str):
 
     status = "housekeeping_pending"
     task_disposition = None
-    reason = "caller_transaction_owned"
 
-    def __new__(cls):
-        return super().__new__(cls, "lost_owner")
+    def __new__(cls, reason: str = "caller_transaction_owned") -> _CompletionConsumerHeld:
+        held = super().__new__(cls, "lost_owner")
+        held.reason = reason
+        return held
 
 
 def _completion_consumer_entry_held(db) -> _CompletionConsumerHeld | None:
@@ -2508,7 +2509,12 @@ def _consume_accepted_completion_recovery(
             )
         except BaseException:
             raise primary
-        _recovery_kind = "foreign"
+        _recovery_kind = None
+
+    if _recovery_kind is None and report.status == "blocked" and report.waiting_on_job_ids:
+        # No dispatch decision. A second read in the common consumer could
+        # park outside the accepted-result transaction and leave it replayable.
+        return _CompletionConsumerHeld("recovery_classification_failed")
 
     # Only the inline producer logged attributed waits on non-park paths.
     # Startup and periodic re-entry must not synthesize that publication.

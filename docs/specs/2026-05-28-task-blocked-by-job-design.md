@@ -15,11 +15,22 @@ the step with one ordered IDs/outcomes/trigger receipt. Installed Pause
 commits the new SID and journal together. The separate direct path clears
 the previous SID before binding. Duplicate hints grant no second claim.
 
-For an accepted ordinary recovery wait, the park writer also commits the
-completion report and consumes the recovery ledger. Inline exit leaves
-the sole full receipt to that writer even for a policy-bound manager.
-The writer receives the same authenticated result and session attribution
-on retry. Rollback leaves the callback accepted with neither receipt.
+For an accepted ordinary recovery wait, an unreadable dispatch classification
+ends that attempt without recording a report or entering another consumer. The ledger
+stays accepted. Inline exit leaves the full report to the park writer even
+for a policy-bound manager. Fresh writes commit the report, park and ledger
+consumption together. Rollback leaves neither new receipt.
+
+Before upgrade the inline logger could already have committed the full
+attributed report. After checking the current owner and accepted result
+under the writer lock, match the task, agent, `completion_report` action
+and the former logger's exact JSON bytes, including both authenticated
+result and session IDs. A single match keeps its ID and bytes through
+another abort or a successful park. Multiple exact matches leave the
+callback pending. Other sessions, partial matches and typed refusals
+cannot substitute. Unbound reports lack that proof and follow the fresh
+write path. No historical row is edited.
+
 A flagged dead session with a matching recovery result
 uses this same writer on the periodic sweep. Startup then sees the consumed
 receipt and checks job readiness without parking the task a second time.
