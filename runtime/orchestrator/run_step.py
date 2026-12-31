@@ -1510,11 +1510,11 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
         import json as _json
         try:
             job_ids = _json.loads(task.blocked_on_job_ids or "[]")
-        except _json.JSONDecodeError:
+        except (ValueError, TypeError, RecursionError):
             logger.debug("run_step %s: blocked_on_job_ids unparseable", task_id)
             return
-        if not job_ids:
-            logger.debug("run_step %s: blocked_on_job_ids empty", task_id)
+        if not isinstance(job_ids, list) or not job_ids or not all(isinstance(j, str) for j in job_ids):
+            logger.debug("run_step %s: invalid blocking jobs", task_id)
             return
         _TERMINAL_JOB_STATES = {"completed", "failed", "rejected"}
         for jid in job_ids:
@@ -1611,7 +1611,7 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
                 task_id,
                 expected_status=task.status,
                 expected_block_kind=task.block_kind,
-                new_count=next_count,
+                new_count=next_count, expected=task, metadata=metadata_dict,
             )
         if not claimed:
             logger.debug(
@@ -1625,27 +1625,6 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
             # dequeue admits/launches nothing and never rewrites the stale item.
             _request_pending_v2_publication(orch, task_id)
             return
-
-        # Spec §5.2: write task_resumed_from_jobs audit row immediately after the
-        # CAS wins on an in_progress(blocked_on_job) → in_progress(NULL) transition. The
-        # prompt-build at step 4 reads this row to inject BLOCKED-JOBS-RESULTS.
-        if (task.status in _PARKED_CARRIER_STATUSES
-                and task.block_kind == BlockKind.BLOCKED_ON_JOB):
-            import json as _json
-            try:
-                job_ids = _json.loads(task.blocked_on_job_ids or "[]")
-            except _json.JSONDecodeError:
-                job_ids = []
-            job_outcomes = {jid: (db.get_job_status(jid) or "unknown")
-                            for jid in job_ids}
-            md = metadata or {}
-            orch._audit.log_task_resumed_from_jobs(
-                task_id=task_id,
-                blocking_job_ids=job_ids,
-                trigger=md.get("trigger", "unknown"),
-                triggering_job_id=md.get("triggering_job_id"),
-                job_outcomes=job_outcomes,
-            )
 
         # Join only after all children have reached a terminal outcome.
         from runtime.orchestrator.workflow_continuation import fanout_join_ready
@@ -2622,6 +2601,12 @@ def _consume_accepted_completion_recovery(
         _recovery_decision.get("action") if isinstance(_recovery_decision, dict)
         else getattr(_recovery_decision, "action", None)
     )
+    # An omitted decision can parse to an escalation too. Its completion
+    # receipt belongs to the same recovery writer as the diagnostic.
+    if (current.parent_task_id is None and current.task_type == "task"
+            and report.status == "completed" and _recovery_decision is None
+            and orch._parse_next_step(report).action == "escalate"):
+        _recovery_action = "escalate"
     # A successful authority CONTINUE_SAME_ROOT changes the root to PENDING
     # before this recovery receipt is settled.  Re-entry after a crash must
     # recognize only the committed exact causal continuation, rather than
@@ -3290,11 +3275,6 @@ def _consume_completion_report_body(
             ):
                 logger.info("run_step %s: job parking lost decision claim", task_id)
                 return
-            orch._audit.log_task_blocked_on_jobs(
-                task_id=task_id, agent=agent,
-                blocking_job_ids=deduped,
-                output_summary_excerpt=(report.output_summary or "")[:200],
-            )
             # Immediate predicate check (caller B). Spec §5.6: runs HERE, after
             # the agent session has already been cleared by submit_completion.
             # No session race.
@@ -3329,9 +3309,15 @@ def _consume_completion_report_body(
         # same report row but historically did not both propagate
         # ``recovery_reentry``; never append a second decision audit for the
         # already-recorded step.
-        with db._lock if decision.escalation is not None else nullcontext():
-            if decision.escalation is not None and not db._retry_claim_matches(expected_claim):
+        root_escalation = decision.action == "escalate" and is_root(task)
+        with db._lock if root_escalation or decision.escalation is not None else nullcontext():
+            if (root_escalation or decision.escalation is not None) and not db._retry_claim_matches(expected_claim):
                 return
+            if root_escalation:
+                accepted = db.get_callback_result_row(task_id, agent, task.current_session_id)
+                if (accepted is None or accepted["id"] != result_row_id
+                        or accepted["output_summary"] != report.output_summary or report.agent != agent):
+                    return
             if db.has_orchestration_step_audit(
                 task_id=task_id, step_number=next_count,
             ):
@@ -3521,14 +3507,12 @@ def _consume_completion_report_body(
         # Atomic CAS: transition to ESCALATED only if not cancelled
         # or terminal. Closes the post-_is_already_terminal race (Codex P2 on
         # PR #34) by serializing against /cancel via the Database RLock.
-        # If False: founder cancellation landed between Guard B's re-fetch and
-        # here. Drop the escalate silently — the founder's terminal state wins.
+        # A lost owner or a duplicate must not deliver a new notice.
         recovery_escalation = recovery_owner is not None
-        # Only structured decisions supply the immutable result claim.
-        # Recovery still requires the separate accepted callback receipt.
-        escalate_kwargs: dict = {"reason": reason}
-        if decision.escalation is not None:
-            escalate_kwargs["escalation_claim"] = expected_claim
+        # Bind diagnostic and structured reports alike. Only a structured
+        # receipt carries result_id, which selects the structured projection.
+        escalate_kwargs: dict = {"reason": reason, "escalation_claim": expected_claim,
+                                 "structured": decision.escalation is not None}
         if recovery_escalation:
             escalate_kwargs.update(
                 recovery_owner=recovery_owner,
@@ -3539,21 +3523,28 @@ def _consume_completion_report_body(
                 },
                 recovery_settled_at=datetime.now(timezone.utc).isoformat(),
             )
-        if not db.try_escalate(task_id, **escalate_kwargs):
-            logger.debug(
-                "run_step %s: cancelled between re-check and escalate, dropping",
-                task_id,
-            )
+        episode = db.try_escalate(task_id, **escalate_kwargs)
+        if episode is None:
+            logger.debug("run_step %s: escalation claim lost", task_id)
             return
-        # Recovery and structured requests already committed their causal
-        # audit with the disposition. Preserve the historical writer otherwise.
-        if not recovery_escalation and decision.escalation is None:
-            orch._audit.log_escalation(task_id, agent, reason)
+
+        def still_current() -> bool:
+            root, latest = db.get_continue_snapshot(task_id)
+            return (root is not None and root.status == TaskStatus.ESCALATED and latest == episode
+                    and root.assigned_agent == agent and root.current_session_id == task.current_session_id)
+
+        if not still_current():
+            return
         orch.notify_escalated(
             task_id=task_id, agent=agent, reason=reason,
             last_summary=getattr(report, "output_summary", "") or "",
         )
-        _maybe_post_thread_escalation(orch, task_id, reason=reason)
+        # Retain the accepted diagnostic result without changing the wire
+        # receipt. Structured projections use their existing bounded reader.
+        _maybe_post_thread_escalation(
+            orch, task_id, reason=reason, current_owner=still_current,
+            proof=(episode, accepted) if decision.escalation is None else None,
+        )
         # parent stays in_progress(delegated) until this task reaches a terminal.
         return
 
@@ -6284,6 +6275,8 @@ def _maybe_post_thread_escalation(
             or cause.get("reason_code") in ("invalid_escalation", "unreadable_completion")):
         latest_result = proof[1] if proof and projection.primary else None
         reason = projection.primary or projection.secondary or reason
+    elif proof is not None:
+        latest_result = proof[1]
     else:
         results = db.get_task_results(task_id)
         latest_result = results[-1] if results else None

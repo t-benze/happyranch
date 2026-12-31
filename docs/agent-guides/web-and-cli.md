@@ -4872,7 +4872,10 @@ committed writer sends existing root notifications/thread surfacing with the
 original reason/summary; replay/pending never repeats them. Nonroot escalation
 continues to fail to its parent without a founder notification.
 
-A resumed task can retain `blocked_on_job_ids` as history. Terminal status alone
+After an ordinary job-resume claim, recall `blocked_on_job_ids` and detail
+`blocked_on_jobs` are both null. The receipt retains IDs and outcomes. Recall
+can still expose old stored IDs until an eligible claim proves the wait was
+spent. Reads and startup leave those bytes alone. Terminal status alone
 permits the existing resume bridge, but authority eligibility separately requires
 complete original producer/submission/Pause/native custody; a preflight terminal
 before original native finish remains fenced. No callback field, UI/API shape,

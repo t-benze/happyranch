@@ -1533,7 +1533,9 @@ async def test_real_wait_then_ordinary_resume(org_client: OrgClient) -> None:
 
     def finish(sid: str) -> None:
         task = org.db.get_task(PREDECESSOR)
-        assert task.block_kind is None and json.loads(task.blocked_on_job_ids) == jobs
+        assert task.block_kind is None and task.blocked_on_job_ids is None
+        assert org.db.execute("SELECT block_kind IS NULL AND blocked_on_job_ids IS NULL FROM tasks WHERE id=?",
+                              (PREDECESSOR,)).fetchone()[0] == 1
         response = callback(client, loop, None, org.slug, "worker", sid,
                             output_summary="Finished", decision=dict(action="done", summary="Finished"))
         assert response.status_code == 200
@@ -2914,3 +2916,938 @@ async def test_continue_c08_ingress(continue_api: ContinueAPI):
     assert [tid for tid, _ in api.attempts] == [successor]
     assert list(api.queue._queue._queue) == [(org.slug, successor, None)]
     assert org.db.get_pending_invocation(token) is not None
+
+
+def interruption_rows(db: Any) -> dict:
+    """Another connection sees only complete ordinary actions."""
+    with closing(sqlite3.connect(db.path, timeout=2)) as conn:
+        conn.execute("BEGIN").close()
+        return {name: conn.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall()
+                for name in ("tasks", "task_results", "audit_log", "workflow_task_ownership",
+                             "task_completion_recoveries", "jobs")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone()}
+
+
+@contextmanager
+def interrupt_write(db: Any, action: str, *, commit: bool = False, condition: str = "1",
+                    boundary: str = "BEFORE INSERT ON audit_log"):
+    """Use a real abort or a deferred FK violation checked only by COMMIT."""
+    visible = []
+    original = db.insert_audit_log_uncommitted
+
+    def observe(task_id, agent, action, payload=None, **kwargs):
+        visible.append((action, interruption_rows(db)))
+        return original(task_id, agent, action, payload, **kwargs)
+
+    assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    db.execute("CREATE TEMP TABLE absent(id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TEMP TABLE denial(id REFERENCES absent(id) DEFERRABLE INITIALLY DEFERRED)")
+    fail = "INSERT INTO denial VALUES (1)" if commit else "SELECT RAISE(ABORT,'interrupt action')"
+    predicate = f"NEW.action='{action}' AND ({condition})" if action else condition
+    db.execute(f"CREATE TEMP TRIGGER interrupt {boundary} WHEN {predicate} BEGIN {fail}; END")
+    try:
+        with patch.object(db, "insert_audit_log_uncommitted", observe):
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY" if commit else "interrupt action"):
+                yield visible
+        assert not db.in_transaction
+    finally:
+        if not db.in_transaction:
+            db.execute("DROP TRIGGER interrupt")
+            db.execute("DROP TABLE denial")
+            db.execute("DROP TABLE absent")
+
+
+def restart_queue(org: OrgState, client: httpx.AsyncClient) -> OrgState:
+    fresh = reopen(org, client)
+    ContinueAPI(fresh, client)
+    return fresh
+
+
+
+def add_job(db: Any, jid: str, owner: str = "worker", task: str = PREDECESSOR) -> None:
+    db.insert_job(JobRecord(id=jid, task_id=task, agent_name=owner, title="Synthetic",
+        rationale="Wait", script_text="true", interpreter="bash", status=JobStatus.RUNNING,
+        created_at=datetime.now(timezone.utc).isoformat()))
+
+
+def terminate_job(db: Any, jid: str, status: JobStatus = JobStatus.COMPLETED) -> None:
+    db.transition_job_to_terminal(jid, status=status, exit_code=0 if status == JobStatus.COMPLETED else 1,
+        finished_at=datetime.now(timezone.utc).isoformat(), duration_ms=1, stdout_head=None, stderr_head=None)
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "recovery", "commit", "replaced", "cancel", "ledger"])
+async def test_park_atomic(org_client: OrgClient, kind: str) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report, _consume_accepted_completion_recovery
+    org, client = org_client
+    active_root(org)
+    db = org.db
+    ids = ["JOB-1", "JOB-2"]
+    for jid in ids:
+        add_job(db, jid)
+    db.insert_task(TaskRecord(id="other", brief="Other", status="completed"))
+    add_job(db, "foreign", task="other")
+    recovery = kind in ("recovery", "ledger")
+    if recovery:
+        publish_recovery(org, claim_recovery(org))
+    sid = "recovery" if recovery else "original"
+    summary = "Wait " * 52
+    body = dict(status="blocked", output_summary=summary)
+    for waits, status in [([], 400), (["foreign"], 400), (["absent"], 404), (ids[::-1]+ids[1:], 200)]:
+        result = await submit(client, sid, dict(body, waiting_on_job_ids=waits))
+        assert result.status_code == status, result.text
+    row, = db.get_task_results(PREDECESSOR)
+    assert row["waiting_on_job_ids"] == ids
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", sid)
+
+    def consume() -> None:
+        args = org.orchestrator, PREDECESSOR, report
+        if recovery:
+            _consume_accepted_completion_recovery(*args, agent="worker", session_id=sid, result_row_id=row["id"])
+        else:
+            _consume_completion_report(*args, result_row_id=row["id"])
+
+    if kind in ("replaced", "cancel"):
+        original = db.try_park_on_jobs
+        def race(*args, **kw):
+            db.update_task(PREDECESSOR, **({"current_session_id": "replacement"} if kind == "replaced"
+                else {"status": "cancelled", "cancelled_at": OLD.isoformat()}))
+            return original(*args, **kw)
+        with patch.object(db, "try_park_on_jobs", race):
+            consume()
+        assert not db.get_task(PREDECESSOR).blocked_on_job_ids and not audit(org, "task_blocked_on_jobs")
+        return
+    before = interruption_rows(db)
+    with interrupt_write(db, "" if kind == "ledger" else "task_blocked_on_jobs",
+                         boundary="BEFORE UPDATE ON task_completion_recoveries" if kind == "ledger"
+                         else "BEFORE INSERT ON audit_log", commit=kind == "commit") as seen:
+        consume()
+    assert interruption_rows(db) == before and seen and all(state == before for _, state in seen)
+    assert org.orchestrator._queue._queue.empty()
+    org = restart_queue(org, client)
+    db = org.db
+    assert interruption_rows(db) == before
+    consume()
+    parked = db.get_task(PREDECESSOR)
+    assert (parked.status.value, parked.block_kind.value, parked.blocked_on_job_ids, parked.note) == (
+        "in_progress", "blocked_on_job", json.dumps(ids), summary)
+    event, = audit(org, "task_blocked_on_jobs")
+    assert (event["agent"], event["payload"]) == ("worker", dict(agent="worker", blocking_job_ids=ids,
+                                                               output_summary_excerpt=summary[:200]))
+    recall = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}/recall")).json()
+    detail = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()
+    assert recall["blocked_on_job_ids"] == ids
+    assert [(j["job_id"], j["status"]) for j in detail["blocked_on_jobs"]] == [(j, "running") for j in ids]
+    if recovery:
+        assert db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_consumed"
+        consume()
+        assert len(audit(org, "completion_report")) == len(audit(org, "task_blocked_on_jobs")) == 1
+
+
+@pytest.mark.parametrize("kind", ["audit", "commit", "duplicate", "wrong", "sid", "cancel"])
+async def test_current_diagnostic(org_client: OrgClient, kind: str) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    db = org.db
+    active_root(org)
+    assert (await submit(client, "original", escalation())).status_code == 200
+    first, = db.get_task_results(PREDECESSOR)
+    _consume_completion_report(org.orchestrator, PREDECESSOR,
+        org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", "original"), result_row_id=first["id"])
+    assert (await client.post(RESOLVE, json=continued("New evidence"))).status_code == 200
+    summary = "  B omitted\n" + "evidence " * 28
+    preview = summary.strip().replace("\n", " ")[:200]
+    reason = ("Task owner omitted the `decision` field and its `output_summary` is not JSON. "
+              "The completion payload must include a `decision` object (delegate/done/escalate/fanout). "
+              f"Preview: {preview!r}")
+    loop = asyncio.get_running_loop()
+
+    def send(sid: str) -> None:
+        response = callback(client, loop, None, org.slug, "worker", sid, output_summary=summary)
+        assert response.status_code == 200
+
+    with patch("runtime.orchestrator.run_step._consume_completion_report") as pending:
+        sid, notices = await launch_step(org, "worker", send)
+    assert pending.called and not notices
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", sid)
+    _, row = db.get_task_results(PREDECESSOR)
+
+    def consume() -> None:
+        _consume_completion_report(org.orchestrator, PREDECESSOR, report,
+                                   result_row_id=first["id"] if kind == "wrong" else row["id"])
+    if kind in ("wrong", "sid", "cancel"):
+        if kind == "sid":
+            db.update_task(PREDECESSOR, current_session_id="fresh")
+        elif kind == "cancel":
+            assert (await client.post(f"{PREFIX}/tasks/{PREDECESSOR}/cancel", json={})).status_code == 200
+        before = db.get_task(PREDECESSOR)
+        with patch.object(org.orchestrator, "notify_escalated") as notify:
+            consume()
+        assert not notify.called and db.get_task(PREDECESSOR) == before and len(audit(org, "escalation")) == 1
+        return
+    before = db.get_task(PREDECESSOR)
+    if kind in ("audit", "commit"):
+        with patch.object(org.orchestrator, "notify_escalated") as notify:
+            with interrupt_write(db, "escalation", commit=kind == "commit") as seen:
+                consume()
+        assert not notify.called and db.get_task(PREDECESSOR) == before
+        assert seen and seen[-1][1]["tasks"] == interruption_rows(db)["tasks"]
+        org = restart_queue(org, client)
+        db = org.db
+        assert db.get_task(PREDECESSOR) == before and db.get_task_results(PREDECESSOR) == [first, row]
+        assert len(audit(org, "escalation")) == 1
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        consume()
+        current = db.get_task(PREDECESSOR)
+        consume()
+        assert db.get_task(PREDECESSOR) == current
+        notify.assert_called_once_with(task_id=PREDECESSOR, agent="worker", reason=reason, last_summary=summary)
+    assert current.status == TaskStatus.ESCALATED and current.note == reason and current.block_kind is None
+    assert current.updated_at > before.updated_at
+    old, latest = audit(org, "escalation")
+    assert latest["id"] > old["id"] and latest["agent"] == "worker" and latest["payload"] == {"reason": reason}
+    for suffix in ("", "/recall"):
+        view = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}{suffix}")).json()
+        assert (view if suffix else view["task"])["status"] == "escalated"
+        projection = view["escalation_reason"]
+        assert projection["primary"] == reason
+        assert projection["decision_requested"] is projection["recommendation"] is None
+    fresh = restart_queue(org, client)
+    await asyncio.to_thread(_sweep_on_startup, fresh.db, fresh.orchestrator._queue, fresh.slug, fresh.orchestrator)
+    assert fresh.db.get_task(PREDECESSOR) == current and len(audit(fresh, "escalation")) == 2
+
+
+@contextmanager
+def ordinary_claim_fixture(org: OrgState, tmp_path: Path, installed: bool):
+    from runtime.infrastructure.database import Database
+    from runtime.infrastructure.workflow_schema import initialize_complete_org_schema
+    from runtime.infrastructure.workflow_task_ownership import install_task_ownership
+    from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+    from runtime.infrastructure.thread_message_operations import install_send_schema
+    from runtime.infrastructure.team_move_store import install_team_move_schema
+    from runtime.orchestrator.orchestrator import Orchestrator
+    if installed:
+        yield org.orchestrator
+        return
+    with closing(Database(tmp_path / "direct.db")) as db:
+        initialize_complete_org_schema(db, expected_org_slug=org.slug, layout="J")
+        install_task_ownership(db, org_slug=org.slug)
+        install_team_move_schema(db, org_slug=org.slug)
+        install_thread_file_schema(db)
+        install_send_schema(db)
+        assert getattr(db, "_task_pause_store", None) is None
+        orch = Orchestrator(db, org.orchestrator._settings, org.orchestrator._paths, org.slug, org.teams)
+        orch.attach_queue(TaskQueue())
+        orch.attach_sessions(org.sessions)
+        with patch.object(org, "db", db), patch.object(org, "orchestrator", orch):
+            yield orch
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["direct", "pause"])
+@pytest.mark.parametrize("gap", ["audit", "commit", "identity", "finish"])
+async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bool, gap: str) -> None:
+    from runtime.orchestrator.task_pause import TaskInvocation, DeferredRootPause, release_live
+    from runtime.orchestrator.team_move import DeferredTeamMove
+    from runtime.orchestrator.run_step import _blocked_jobs_resume_header_if_applicable
+    org, client = org_client
+    with ordinary_claim_fixture(org, tmp_path, installed) as orch:
+        db = org.db
+        ids = ["JOB-1", "JOB-2"]
+        active_root(org)
+        for jid in ids:
+            add_job(db, jid)
+        assert (await submit(client, "original", dict(status="blocked", output_summary="Hold",
+                                                     waiting_on_job_ids=ids))).status_code == 200
+        from runtime.orchestrator.run_step import _consume_completion_report
+        _consume_completion_report(orch, PREDECESSOR, orch._read_completion_from_db(PREDECESSOR, "worker", "original"),
+                                    result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
+        terminate_job(db, ids[0])
+        parked = db.get_task(PREDECESSOR)
+        assert json.loads(parked.blocked_on_job_ids) == ids
+        with patch.object(orch, "_run_agent") as early:
+            await asyncio.to_thread(run_step_impl, orch, PREDECESSOR)
+        assert not early.called and db.get_task(PREDECESSOR) == parked
+        terminate_job(db, ids[1], JobStatus.FAILED)
+        metadata = {"trigger": "job_terminal", "triggering_job_id": ids[1]}
+        if gap == "identity":
+            for changes in [dict(orchestration_step_count=8), dict(current_session_id="later"),
+                            dict(assigned_agent="manager"), dict(cancelled_at=OLD.isoformat()),
+                            dict(blocked_on_job_ids='["JOB-3"]')]:
+                before = db.get_task(PREDECESSOR)
+                if installed:
+                    contender = TaskInvocation(orch, before, "worker", "loser", metadata=metadata)
+                    contender.prepare()
+                    try:
+                        db.update_task(PREDECESSOR, **changes)
+                        with pytest.raises((DeferredRootPause, DeferredTeamMove)):
+                            contender.commit()
+                        assert not contender.admitted
+                    finally:
+                        release_live(contender)
+                else:
+                    claim = db.try_claim_for_step
+                    def late(*args, **kw):
+                        db.update_task(PREDECESSOR, **changes)
+                        return claim(*args, **kw)
+                    with (patch.object(db, "try_claim_for_step", late),
+                          patch.object(orch, "_run_agent", side_effect=AssertionError("stale launch")) as stale):
+                        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+                    assert not stale.called
+                assert not audit(org, "task_resumed_from_jobs")
+                assert db.get_task(PREDECESSOR).block_kind == "blocked_on_job"
+                db.update_task(PREDECESSOR, **{k: getattr(before, k) for k in changes})
+        if gap in ("audit", "commit"):
+            if installed:
+                invocation = TaskInvocation(orch, parked, "worker", "winner", metadata=metadata)
+                invocation.prepare()
+            try:
+                before = interruption_rows(db)
+                with interrupt_write(db, "task_resumed_from_jobs", commit=gap == "commit") as seen:
+                    if installed:
+                        invocation.commit()
+                    else:
+                        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+                assert seen and all(rows == before for _, rows in seen)
+                assert interruption_rows(db) == before and db.get_task(PREDECESSOR) == parked
+            finally:
+                if installed:
+                    release_live(invocation)
+
+        loop = asyncio.get_running_loop()
+        launched = []
+        def done(sid: str) -> None:
+            current = db.get_task(PREDECESSOR)
+            assert current.block_kind is None and current.blocked_on_job_ids is None
+            assert current.orchestration_step_count == 2 and current.current_session_id == sid
+            header = _blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR)
+            assert header.count("BLOCKED-JOBS-RESULTS") == 1 and all(j in header for j in ids)
+            assert "completed" in header and "failed" in header
+            event, = audit(org, "task_resumed_from_jobs")
+            assert event["agent"] == "orchestrator" and event["payload"] == dict(
+                blocking_job_ids=ids, job_outcomes={"JOB-1": "completed", "JOB-2": "failed"}, **metadata)
+            with ExitStack() as readers:
+                if not installed:
+                    # Detail requires installed Pause. Read the committed direct
+                    # claim on a separate upgraded copy, never detach a store.
+                    from runtime.infrastructure.database import Database
+                    from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
+                    path = tmp_path / "readers.db"
+                    with closing(sqlite3.connect(db.path)) as source, closing(sqlite3.connect(path)) as copy:
+                        source.backup(copy)
+                    reader = readers.enter_context(closing(Database(path)))
+                    install_pause_schema(reader, org_slug=org.slug)
+                    reader._task_pause_store = TaskPauseStore(reader, org.slug)
+                    readers.enter_context(patch.object(org, "db", reader))
+                for key, suffix in [("blocked_on_jobs", ""), ("blocked_on_job_ids", "/recall")]:
+                    response = asyncio.run_coroutine_threadsafe(
+                        client.get(f"{PREFIX}/tasks/{PREDECESSOR}{suffix}"), loop).result(10)
+                    assert response.json()[key] is None
+            assert callback(client, loop, None, org.slug, "worker", sid, decision={"action": "done"},
+                            output_summary="Done").status_code == 200
+            launched.append(sid)
+
+        def direct(task_id, agent, prompt, *, runtime_session_id):
+            assert prompt.count("BLOCKED-JOBS-RESULTS") == 1
+            assert db.get_task(task_id).current_session_id is None
+            db.update_task(task_id, current_session_id=runtime_session_id)
+            org.sessions.set_active(task_id, agent, runtime_session_id, org_slug=org.slug)
+            done(runtime_session_id)
+            return (ExecutorResult(success=True, returncode=0, duration_seconds=1, session_id=runtime_session_id),
+                    orch._read_completion_from_db(task_id, agent, runtime_session_id))
+        if installed:
+            await launch_step(org, "worker", done, metadata=metadata)
+        else:
+            with patch.object(orch, "_run_agent", direct):
+                await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+        assert db.get_task(PREDECESSOR).status == TaskStatus.COMPLETED
+        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+        assert len(launched) == len(audit(org, "task_resumed_from_jobs")) == 1
+        assert len(db.get_task_results(PREDECESSOR)) == 2
+        assert _blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR) is None
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_v1_job_veto(org_client: OrgClient, tmp_path: Path, late: bool) -> None:
+    from runtime.orchestrator.authority import _eligible_fences, StrictFakeAuthorityEvaluator
+    from runtime.orchestrator.orchestrator import completion_report_from_result_row
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, _ = org_client
+    with ordinary_claim_fixture(org, tmp_path, False) as orch:
+        db = org.db
+        orch._authority_evaluator = StrictFakeAuthorityEvaluator()
+        db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="keeper", team="engineering", brief="Review",
+            current_session_id="original", status=TaskStatus.IN_PROGRESS, orchestration_step_count=1))
+        org.sessions.set_active(PREDECESSOR, "keeper", "original", org_slug=org.slug)
+        task = db.get_task(PREDECESSOR)
+        reason = "routine same-root follow-through of the already-completed slice"
+        db.insert_task_result(PREDECESSOR, "keeper", "original", "Summary", 90,
+                              decision_json=json.dumps(dict(action="escalate", reason=reason, escalation="historical extra")))
+        row, = db.get_task_results(PREDECESSOR)
+        report = completion_report_from_result_row(PREDECESSOR, row)
+        assert _eligible_fences(orch, task, "keeper")["active_work"].passed
+        for field in ("active_chain", "active_fanout", "blocked_on_job_ids"):
+            control = task.model_copy(update={field: '["JOB-1"]'})
+            assert not _eligible_fences(orch, control, "keeper")["active_work"].passed
+        if not late:
+            add_job(db, "JOB-1", "keeper")
+            assert not _eligible_fences(orch, task, "keeper")["active_work"].passed
+            terminate_job(db, "JOB-1")
+            orch._audit.log_task_resumed_from_jobs(PREDECESSOR, ["JOB-1"], "unknown", None, {"JOB-1": "completed"})
+            assert not _eligible_fences(orch, task, "keeper")["active_work"].passed
+        writer = db.commit_authority_continue_same_root
+        def arrive(**kwargs):
+            add_job(db, "JOB-2", "keeper")
+            return writer(**kwargs)
+        with patch.object(db, "commit_authority_continue_same_root", side_effect=arrive) as final:
+            await asyncio.to_thread(_consume_completion_report, orch, PREDECESSOR, report, result_row_id=row["id"])
+        assert final.call_count == int(late), audit(org, "authority_hook")
+        assert db.get_task(PREDECESSOR).status == TaskStatus.ESCALATED
+        assert db.get_active_authority_continue_envelope(PREDECESSOR) is None
+
+
+def discover_source(org: OrgState, sid: str) -> dict:
+    from runtime.workflows.sequential_start_discovery import read_start_source_v2
+    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+    budget = _ReadBudget()
+    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+        return read_start_source_v2(conn, org, task_id=PREDECESSOR, principal="manager",
+                                    session_id=sid, budget=budget)
+
+
+def job_custody(db: Any) -> bool:
+    with db.coherent_read_view():
+        task = db.execute("SELECT * FROM tasks WHERE id=?", (PREDECESSOR,)).fetchone()
+        return db._retained_v2_mechanical_eligibility_uncommitted(task, max_revise_rounds=1) is None
+
+
+async def preflight_job(org: OrgState, client: httpx.AsyncClient, index: int) -> str:
+    """Remove only the private cwd between authentic submission and automatic preflight."""
+    from runtime.daemon.routes import jobs
+    from runtime.orchestrator.producer_move import ProducerPreparation
+    cwd = org.root / "workspaces" / "manager" / f"empty-{index}"
+    cwd.mkdir()
+    run = jobs._run_job_core
+    finish = ProducerPreparation.finish
+    split = []
+
+    async def missing(*args, **kw):
+        cwd.rename(cwd.with_suffix(".moved"))
+        return await run(*args, **kw)
+
+    def settling(owner, **kw):
+        split.append(job_custody(org.db))
+        return finish(owner, **kw)
+
+    with patch.object(jobs, "_run_job_core", missing), patch.object(ProducerPreparation, "finish", settling):
+        response = await client.post(f"{PREFIX}/jobs/submit", json=dict(task_id=PREDECESSOR,
+            session_id="original", title="Synthetic", script="true", interpreter="bash", cwd_hint=cwd.name))
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "cwd_missing" and detail["status"] == "failed"
+    assert split == [False] and job_custody(org.db)
+    return detail["job_id"]
+
+
+@pytest.mark.parametrize("historical", [False, True])
+async def test_spent_wait_and_supersession(org_client: OrgClient, historical: bool) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report, _blocked_jobs_resume_header_if_applicable
+    from runtime.workflows.sequential_views import ProjectionRefusal
+    from runtime.orchestrator.authority import _eligible_fences
+    from scripts.test_task_pause_resume import queued
+    org, client = org_client
+    active_root(org, agent="manager")
+    db, orch = org.db, org.orchestrator
+    orch._audit.log_session_start(PREDECESSOR, "manager", str(org.root / "workspaces/manager"),
+                                  session_id="original", invocation_purpose="manager_decision")
+    ids = [await preflight_job(org, client, index) for index in (1, 2)]
+    result = await submit(client, "original", dict(output_summary="Waiting", status="blocked",
+                                                   waiting_on_job_ids=ids), agent="manager")
+    assert result.status_code == 200, result.text
+    report = orch._read_completion_from_db(PREDECESSOR, "manager", "original")
+    _consume_completion_report(orch, PREDECESSOR, report, result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
+    item, = queued(org)
+    assert item[2] == {"trigger": "block_submit", "triggering_job_id": None}
+    loop = asyncio.get_running_loop()
+    if historical:
+        def diagnostic(sid: str) -> None:
+            orch._audit.log_session_start(PREDECESSOR, "manager", str(org.root / "workspaces/manager"),
+                                          session_id=sid, invocation_purpose="manager_decision")
+            # Restore only the old writer's retained bytes on this synthetic history.
+            db.update_task(PREDECESSOR, blocked_on_job_ids=json.dumps(ids))
+            assert callback(client, loop, None, org.slug, "manager", sid, output_summary="No action").is_success
+        resumed, _ = await launch_step(org, "manager", diagnostic, metadata=item[2])
+        assert db.get_task(PREDECESSOR).current_session_id == resumed
+        assert (await client.post(RESOLVE, json=continued("Retry"))).status_code == 200
+        queued(org)
+        for _ in range(2):
+            await asyncio.to_thread(_sweep_on_startup, db, org.orchestrator._queue, org.slug, orch)
+            assert db.get_task(PREDECESSOR).blocked_on_job_ids == json.dumps(ids)
+            queued(org)
+        check_uncertain_waits(org, ids)
+        from runtime.orchestrator.task_pause import TaskInvocation, release_live
+        contender = TaskInvocation(orch, db.get_task(PREDECESSOR), "manager", "abort")
+        contender.prepare()
+        try:
+            before = interruption_rows(db)
+            with interrupt_write(db, "", commit=True, boundary="AFTER UPDATE ON tasks",
+                                 condition="NEW.blocked_on_job_ids IS NULL AND OLD.blocked_on_job_ids IS NOT NULL"):
+                contender.commit()
+            assert not contender.admitted and interruption_rows(db) == before
+        finally:
+            release_live(contender)
+    old_jobs = interruption_rows(db)["jobs"]
+    def supersede_manager(sid: str) -> None:
+        task = db.get_task(PREDECESSOR)
+        assert task.blocked_on_job_ids is None and task.block_kind is None
+        assert not _eligible_fences(orch, task, "manager")["active_work"].passed
+        assert job_custody(db)
+        assert (_blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR) is None) == historical
+        assert discover_source(org, sid)["id"] == PREDECESSOR
+        with pytest.raises(ProjectionRefusal) as denied:
+            discover_source(org, "original")
+        assert (denied.value.status, denied.value.code) == (403, "sequential_task_session_required")
+        attestation = dict(recovery_reason="New evidence", policy_product_intent_unchanged=True,
+            no_budget_or_external_commitment=True, no_permission_or_cross_team_change=True,
+            no_schema_auth_security_privacy_or_data_access_change=True, no_unresolved_founder_gate=True)
+        reply = callback(client, loop, None, org.slug, "manager", sid, output_summary="Replacement",
+            decision=dict(action="supersede", successor_brief="New plan", rationale="Split", attestation=attestation))
+        assert reply.status_code == 200, reply.text
+
+    sid, _ = await launch_step(org, "manager", supersede_manager, metadata=None if historical else item[2])
+    successor, = db.execute("SELECT * FROM manager_supersessions").fetchall()
+    new = successor["successor_task_id"]
+    assert db.get_task(PREDECESSOR).status == TaskStatus.SUPERSEDED
+    assert db.get_task(new).status == TaskStatus.PENDING and db.get_task(new).assigned_agent == "manager"
+    assert successor["original_root_task_id"] == successor["predecessor_task_id"] == PREDECESSOR
+    assert (successor["actor_agent"], successor["actor_session_id"]) == ("manager", sid)
+    for owner, other in ((PREDECESSOR, new), (new, PREDECESSOR)):
+        event, = [r for r in db.get_audit_logs(owner) if r["action"] == "manager_supersession"]
+        assert event["agent"] == "manager" and event["payload"]["counterpart_task_id"] == other
+        assert event["payload"]["actor_session_id"] == sid
+    assert len(audit(org, "task_resumed_from_jobs")) == 1 and interruption_rows(db)["jobs"] == old_jobs
+    assert queued(org) == [(org.slug, new, None)]
+    row = db.get_task_results(PREDECESSOR)[-1]
+    _consume_completion_report(orch, PREDECESSOR, orch._read_completion_from_db(PREDECESSOR, "manager", sid),
+                               result_row_id=row["id"])
+    assert not queued(org) and len(audit(org, "manager_supersession")) == 1
+    assert db.execute("SELECT count(*) FROM workflow_seq_runs").fetchone()[0] == 0
+
+
+def check_uncertain_waits(org: OrgState, ids: list[str]) -> None:
+    from runtime.workflows.sequential_views import ProjectionRefusal
+    db = org.db
+    original = interruption_rows(db)
+    # Supply inconsistent historical evidence only inside a rolled-back savepoint.
+    # Every example admits the ordinary step with the bytes still present.
+    cases = {
+        "wrong blocked session": "UPDATE task_results SET session_id='earlier' WHERE status='blocked'",
+        "wrong resumed session": "UPDATE task_results SET session_id='other' WHERE status='completed'",
+        "owner": "UPDATE audit_log SET agent='worker' WHERE action='task_blocked_on_jobs'",
+        "actor": "UPDATE audit_log SET agent='worker' WHERE action='task_resumed_from_jobs'",
+        "missing": "DELETE FROM audit_log WHERE action='task_resumed_from_jobs'",
+        "excerpt": "UPDATE task_results SET output_summary='other' WHERE status='blocked'",
+        "outcomes": """UPDATE audit_log SET payload=json_set(payload,'$.job_outcomes',json('{}'))
+                      WHERE action='task_resumed_from_jobs'""",
+        "replay": """INSERT INTO audit_log(task_id,agent,action,payload,timestamp)
+                     SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE action='task_resumed_from_jobs'""",
+        "new wait": """INSERT INTO audit_log(task_id,agent,action,payload,timestamp)
+                      SELECT task_id,agent,action,payload,timestamp FROM audit_log WHERE action='task_blocked_on_jobs'""",
+        "missing native finish": """DELETE FROM audit_log WHERE action='producer_move_lifecycle'
+                                  AND json_extract(payload,'$.producer_settled')=1""",
+        "wrong origin": """UPDATE audit_log SET payload=json_set(payload,'$.submit_session_id','replaced')
+                           WHERE action='job_submitted'""",
+        "foreign": "UPDATE jobs SET agent_name='worker'",
+        "live": "UPDATE jobs SET status='running'",
+        "different result": """UPDATE task_results SET waiting_on_job_ids='["JOB-3"]' WHERE status='blocked'""",
+    }
+    with db.thread_continuation_transaction():
+        from runtime.infrastructure.producer_admission import ProducerAdmissionStore
+        from runtime.infrastructure.thread_admission import ThreadAttempt
+        store = ProducerAdmissionStore(db, org.slug)
+        key = ("job", ids[0], ids[0])
+        db.execute("SAVEPOINT attempts")
+        state = store.history_uncommitted()[key]
+        earlier = ThreadAttempt(attempt_id="old", boundary=state.boundary, phase="initial", ordinal=0,
+                                possible_launch=True, launched=True, settled=True, quiescent=False)
+        newer = earlier.model_copy(update={"attempt_id": "fresh", "quiescent": True})
+        for attempts in ((earlier,), (earlier, newer)):
+            store.save_uncommitted(state.model_copy(update={"attempts": attempts, "retry_initialized": True}))
+        assert store.history_uncommitted()[key].attempts == (earlier, newer)
+        assert not job_custody(db)
+        db.update_task_uncommitted(PREDECESSOR, blocked_on_job_ids=None)
+        assert not job_custody(db)
+        db.execute("ROLLBACK TO attempts")
+        db.execute("RELEASE attempts")
+        assert job_custody(db)
+        bad = ["[", "[]", json.dumps(ids[::-1]), json.dumps(ids * 2), json.dumps(ids, separators=(",", ":"))]
+        for label, sql in [*cases.items(), *((raw, "") for raw in bad)]:
+            db.execute("SAVEPOINT damage")
+            if sql:
+                db.execute(sql)
+            else:
+                db.update_task_uncommitted(PREDECESSOR, blocked_on_job_ids=label)
+            task = db.get_task(PREDECESSOR)
+            assert db._try_claim_for_step_uncommitted(PREDECESSOR, task.status, task.block_kind,
+                task.orchestration_step_count + 1, expected=task, metadata=None)
+            claimed = db.get_task(PREDECESSOR)
+            assert claimed.blocked_on_job_ids == task.blocked_on_job_ids, label
+            with pytest.raises(ProjectionRefusal):
+                discover_source(org, claimed.current_session_id)
+            if label in {"missing native finish", "wrong origin", "live"}:
+                db.update_task_uncommitted(PREDECESSOR, blocked_on_job_ids=None)
+                assert not job_custody(db), label
+            db.execute("ROLLBACK TO damage")
+            db.execute("RELEASE damage")
+    assert interruption_rows(db) == original
+
+
+@pytest.mark.parametrize("boundary", [
+    "claim_v2_candidate", "audit_v2_candidate_claim", "evaluate_v2_candidate",
+    "audit_v2_candidate_evaluation", "consume_v2_candidate", "audit_v2_candidate_consumption",
+    "get_authenticated_v2_consumed_evaluation", "finalize_v2_continuation", "settled",
+])
+async def test_v2_omitted_job_at_boundary(org_client: OrgClient, boundary: str) -> None:
+    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    db = org.db
+    active_root(org, agent="manager")
+    jid = await preflight_job(org, client, 0)
+    body = dict(escalation(), manager_self_evaluation=bind_policy(org, "original"))
+    assert (await submit(client, "original", body, agent="manager")).status_code == 200
+    result, = db.get_task_results(PREDECESSOR)
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "manager", "original")
+    db.log_escalation_completion_once(report, result["id"])
+    assert db.get_task(PREDECESSOR).blocked_on_job_ids is None and job_custody(db)
+    reached = []
+    with ExitStack() as stack:
+        if boundary != "settled":
+            stage = getattr(AuthorityPolicyStore, boundary)
+            def arrival(store, **kw):
+                reached.append(boundary)
+                assert not db.in_transaction
+                add_job(db, "JOB-omitted", "manager")
+                return stage(store, **kw)
+            stack.enter_context(patch.object(AuthorityPolicyStore, boundary, arrival))
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, PREDECESSOR,
+                                report, result_row_id=result["id"])
+    attempt = db.get_authority_policy_v2_attempt_for_result(result["id"])
+    assert db.get_job(jid).reason == "spawn_failed"
+    if boundary == "settled":
+        assert attempt.finalization_state == "continued" and db.get_task(PREDECESSOR).status == TaskStatus.PENDING
+        assert org.orchestrator._queue._queue.get_nowait()[2]["authority_v2_generation"]
+    else:
+        assert reached == [boundary] and attempt.finalization_state != "continued"
+        assert db.get_task(PREDECESSOR).status != TaskStatus.PENDING
+        assert not db.execute("SELECT 1 FROM authority_policy_v2_root_dispatch").fetchall()
+        assert org.orchestrator._queue._queue.empty() and not job_custody(db)
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["pause", "direct"])
+async def test_second_wait_wins(org_client: OrgClient, tmp_path: Path, installed: bool) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report, _blocked_jobs_resume_header_if_applicable
+    from runtime.orchestrator.task_pause import TaskInvocation, DeferredRootPause, release_live
+    from runtime.orchestrator.team_move import DeferredTeamMove
+    org, client = org_client
+    loop = asyncio.get_running_loop()
+    with ordinary_claim_fixture(org, tmp_path, installed) as orch:
+        db = org.db
+        active_root(org)
+        for job in ("A", "B", "C"):
+            add_job(db, job)
+        assert (await submit(client, "original", dict(status="blocked", output_summary="A and B",
+                                                     waiting_on_job_ids=["A", "B"]))).is_success
+        _consume_completion_report(orch, PREDECESSOR, orch._read_completion_from_db(PREDECESSOR, "worker", "original"),
+                                   result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
+        terminate_job(db, "A")
+        terminate_job(db, "B", JobStatus.FAILED)
+        old = db.get_task(PREDECESSOR)
+        stale = TaskInvocation(orch, old, "worker", "loser")
+        launches = []
+        def send(sid: str) -> None:
+            current = db.get_task(PREDECESSOR)
+            assert current.blocked_on_job_ids is current.block_kind is None
+            header = _blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR)
+            if not launches:
+                assert "on A, B." in header and "on C." not in header
+                body = dict(status="blocked", output_summary="Now C", waiting_on_job_ids=["C"])
+            else:
+                assert "on C." in header and "on A, B." not in header
+                body = dict(output_summary="Finished", decision=dict(action="done"))
+            launches.append(sid)
+            assert callback(client, loop, None, org.slug, "worker", sid, **body).is_success
+
+        def direct(tid, agent, prompt, *, runtime_session_id):
+            assert prompt.count("BLOCKED-JOBS-RESULTS") == 1
+            db.update_task(tid, current_session_id=runtime_session_id)
+            org.sessions.set_active(tid, agent, runtime_session_id, org_slug=org.slug)
+            send(runtime_session_id)
+            return (ExecutorResult(success=True, returncode=0, duration_seconds=1, session_id=runtime_session_id),
+                    orch._read_completion_from_db(tid, agent, runtime_session_id))
+
+        async def advance(meta):
+            if installed:
+                await launch_step(org, "worker", send, metadata=meta)
+            else:
+                with patch.object(orch, "_run_agent", direct):
+                    await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, meta)
+        # Loser holds only its candidate, no writer or preparation reservation.
+        meta = {"trigger": "job_terminal", "triggering_job_id": "B"}
+        await advance(meta)
+        newer = db.get_task(PREDECESSOR)
+        assert newer.current_session_id == launches[0] and newer.blocked_on_job_ids == '["C"]'
+        if installed:
+            stale.prepare()
+            try:
+                with pytest.raises((DeferredRootPause, DeferredTeamMove)):
+                    stale.commit()
+            finally:
+                release_live(stale)
+        else:
+            assert not db.try_claim_for_step(PREDECESSOR, old.status, old.block_kind, 2,
+                                             expected=old, metadata=meta)
+        with patch.object(orch, "_run_agent") as early:
+            await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, meta)
+        assert not early.called and db.get_task(PREDECESSOR) == newer
+        assert len(audit(org, "task_resumed_from_jobs")) == 1
+        assert (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}/recall")).json()["blocked_on_job_ids"] == ["C"]
+        if installed:
+            detail = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()
+            assert detail["blocked_on_jobs"] == [dict(job_id="C", status="running")]
+        terminate_job(db, "C")
+        await advance(None)
+        assert db.get_task(PREDECESSOR).status == TaskStatus.COMPLETED
+        assert len(set(launches)) == 2 and len(db.get_task_results(PREDECESSOR)) == 3
+        _, last = audit(org, "task_resumed_from_jobs")
+        assert last["payload"] == dict(blocking_job_ids=["C"], job_outcomes={"C": "completed"},
+                                      trigger="unknown", triggering_job_id=None)
+
+
+@pytest.mark.parametrize("after_commit", ["unchanged", "new_episode", "other_result", "unlinked"])
+async def test_diagnostic_thread_identity(org_client: OrgClient, after_commit: str) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    org, client = org_client
+    active_root(org, dispatched_from_thread_id=THREAD)
+    db = org.db
+    if after_commit != "unlinked":
+        org.orchestrator._audit.log_thread_dispatch(THREAD, task_id=PREDECESSOR,
+                                                   dispatcher="keeper", target_agent="worker", team="retiring")
+    assert (await submit(client, "original", dict(output_summary="Current trigger B"))).is_success
+    row, = db.get_task_results(PREDECESSOR)
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", "original")
+    notices = []
+
+    def notify(**kw):
+        assert not db.in_transaction and not db._lock._is_owned()
+        assert interruption_rows(db)["audit_log"][-1][3] == "escalation"
+        notices.append(kw)
+        if after_commit == "other_result":
+            db.insert_task_result(PREDECESSOR, "worker", "other", "Unrelated result", 90)
+        if after_commit == "new_episode":
+            db.update_task(PREDECESSOR, current_session_id="new", note="New episode")
+            org.orchestrator._audit.log_escalation(PREDECESSOR, "worker", "New episode")
+
+    with patch.object(org.orchestrator, "notify_escalated", notify):
+        await asyncio.to_thread(_consume_completion_report, org.orchestrator, PREDECESSOR,
+                                report, result_row_id=row["id"])
+    assert len(notices) == 1
+    posts = [m.system_payload for m in db.list_thread_messages(THREAD)
+             if m.system_payload and m.system_payload.get("kind_tag") == "task_escalated"]
+    if after_commit in {"new_episode", "unlinked"}:
+        assert not posts
+    else:
+        post, = posts
+        assert post["causal_escalation_audit_id"] == audit(org, "escalation")[0]["id"]
+        assert post["causal_terminal_result"] == dict(task_id=PREDECESSOR, result_id=row["id"],
+            terminal_status="completed", verdict=None, output_summary="Current trigger B", created_at=row["created_at"])
+        await assert_event(org, PREDECESSOR, "task_escalated", "escalated", "keeper")
+
+
+@pytest.mark.parametrize("gap", ["escalation", "ledger", "commit"])
+async def test_recovery_child_reason(org_client: OrgClient, gap: str) -> None:
+    from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
+    org, client = org_client
+    active_root(org)
+    db = org.db
+    for tid, verdict, stamp in [("TASK-101", "FAIL", OLD), ("TASK-102", "REQUEST_CHANGES", OLD + timedelta(days=1))]:
+        db.insert_task(TaskRecord(id=tid, parent_task_id=PREDECESSOR, brief="Review", task_type="subtask",
+            assigned_agent="other", status=TaskStatus.COMPLETED, completed_at=stamp))
+        db.insert_task_result(tid, "other", tid, "Review evidence", 90, verdict=verdict)
+    publish_recovery(org, claim_recovery(org))
+    child = db.get_task("TASK-102")
+    reason = f"{child.id} returned REQUEST_CHANGES at {child.completed_at.isoformat()}"
+    body = escalation()
+    body["decision"]["escalation"]["trigger"] = reason
+    response = await submit(client, "recovery", body)
+    assert response.status_code == 200, response.text
+    row, = db.get_task_results(PREDECESSOR)
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", "recovery")
+
+    async def consume() -> None:
+        await asyncio.to_thread(_consume_accepted_completion_recovery, org.orchestrator, PREDECESSOR, report,
+                                agent="worker", session_id="recovery", result_row_id=row["id"])
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        with interrupt_write(db, "" if gap == "ledger" else "escalation", commit=gap == "commit",
+                boundary="BEFORE UPDATE ON task_completion_recoveries" if gap == "ledger"
+                else "BEFORE INSERT ON audit_log"):
+            await consume()
+        assert not notice.called
+    org = restart_queue(org, client)
+    db = org.db
+    assert not audit(org, "escalation") and not audit(org, "completion_report")
+    assert db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_accepted"
+    with patch.object(org.orchestrator, "notify_escalated") as notice:
+        await consume()
+        await consume()
+        assert notice.call_count == 1 and reason in notice.call_args.kwargs["reason"]
+    event, = audit(org, "escalation")
+    assert event["payload"]["result_id"] == row["id"] and event["payload"]["session_id"] == "recovery"
+    assert reason in event["payload"]["reason"] and "TASK-101" not in event["payload"]["reason"]
+    assert len(audit(org, "completion_report")) == 1
+    assert db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_consumed"
+    projection = (await client.get(f"{PREFIX}/tasks/{PREDECESSOR}")).json()["escalation_reason"]
+    assert projection["decision_requested"] == body["decision"]["escalation"]["decision_requested"]
+    assert projection["recommendation"] == body["decision"]["escalation"]["recommendation"]
+
+
+@pytest.mark.parametrize("cut", ["pause", "unbound", "bound", "result"])
+async def test_resume_prelaunch_cut(org_client: OrgClient, tmp_path: Path, cut: str) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    from runtime.orchestrator.task_pause import TaskInvocation, release_live
+    from runtime.infrastructure.database import Database
+    from runtime.orchestrator.orchestrator import Orchestrator
+    org, client = org_client
+    installed = cut == "pause"
+    with ordinary_claim_fixture(org, tmp_path, installed) as orch:
+        db = org.db
+        active_root(org)
+        add_job(db, "job")
+        assert (await submit(client, "original", dict(status="blocked", output_summary="Wait",
+                                                       waiting_on_job_ids=["job"]))).is_success
+        _consume_completion_report(orch, PREDECESSOR, orch._read_completion_from_db(PREDECESSOR, "worker", "original"),
+                                   result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
+        terminate_job(db, "job")
+        task = db.get_task(PREDECESSOR)
+        if installed:
+            invocation = TaskInvocation(orch, task, "worker", "next")
+            invocation.prepare()
+            assert invocation.commit()
+        else:
+            assert db.try_claim_for_step(PREDECESSOR, task.status, task.block_kind, 2, expected=task)
+            if cut != "unbound":
+                db.update_task(PREDECESSOR, current_session_id="next")
+            if cut == "result":
+                org.sessions.set_active(PREDECESSOR, "worker", "next", org_slug=org.slug)
+                assert (await submit(client, "next", dict(output_summary="Done", decision=dict(action="done")))).is_success
+        path = tmp_path / "committed.db"
+        with closing(sqlite3.connect(db.path)) as src, closing(sqlite3.connect(path)) as dst:
+            src.backup(dst)
+        if installed:
+            invocation.direct_terminal()
+            release_live(invocation)
+        with closing(Database(path)) as saved:
+            from runtime.infrastructure.workflow_task_ownership import install_task_ownership
+            install_task_ownership(saved, org_slug=org.slug)
+            if installed:
+                from runtime.infrastructure.task_pause_controls import TaskPauseStore
+                saved._task_pause_store = TaskPauseStore(saved, org.slug)
+                with saved.coherent_read_view():
+                    entry, = saved._task_pause_store.row_uncommitted(PREDECESSOR)["journal"]["entries"]
+                assert entry["session_id"] == "next" and entry["phase"] == "possible_launch"
+                assert entry["context"]["audit_ids"] == [audit(org, "task_resumed_from_jobs")[0]["id"]]
+            fresh = Orchestrator(saved, orch._settings, orch._paths, org.slug, org.teams)
+            queue = TaskQueue()
+            fresh.attach_queue(queue)
+            claimed = saved.get_task(PREDECESSOR)
+            assert claimed.status == TaskStatus.IN_PROGRESS and claimed.orchestration_step_count == 2
+            assert claimed.block_kind is claimed.blocked_on_job_ids is None
+            assert claimed.current_session_id == (None if cut == "unbound" else "next")
+            with patch.object(fresh, "_run_agent") as launch:
+                for _ in range(2):
+                    await asyncio.to_thread(_sweep_on_startup, saved, queue, org.slug, fresh)
+            assert not launch.called and queue._queue.empty()
+            current = saved.get_task(PREDECESSOR)
+            assert current.status == {"pause": TaskStatus.IN_PROGRESS, "result": TaskStatus.COMPLETED}.get(
+                cut, TaskStatus.FAILED)
+            assert current.block_kind is current.blocked_on_job_ids is None and current.orchestration_step_count == 2
+            events = [e["action"] for e in saved.get_audit_logs(PREDECESSOR)]
+            assert events.count("task_resumed_from_jobs") == events.count("task_blocked_on_jobs") == 1
+            assert events.count("orchestration_step") == int(cut == "result")
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_resume_offline(org_client: OrgClient, held: bool) -> None:
+    from runtime.orchestrator.run_step import _consume_completion_report
+    from scripts.test_task_pause_resume import queued
+    org, client = org_client
+    active_root(org)
+    db = org.db
+    add_job(db, "A")
+    db.insert_job(JobRecord(id="B", task_id=PREDECESSOR, agent_name="worker", title="Late",
+                            rationale="Historical", script_text="true", interpreter="bash",
+                            status=JobStatus.PENDING, created_at=datetime.now(timezone.utc).isoformat()))
+    assert (await submit(client, "original", dict(status="blocked", output_summary="A and B",
+                                                   waiting_on_job_ids=["B", "A"]))).is_success
+    _consume_completion_report(org.orchestrator, PREDECESSOR,
+        org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", "original"),
+        result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
+    parked = db.get_task(PREDECESSOR)
+    terminate_job(db, "A")
+    async def sweep():
+        await asyncio.to_thread(_sweep_on_startup, org.db, org.orchestrator._queue, org.slug, org.orchestrator)
+    org = restart_queue(org, client)
+    await sweep()
+    assert org.db.get_task(PREDECESSOR) == parked and not queued(org)
+    if held:
+        assert (await client.post(f"{PREFIX}/tasks/{PREDECESSOR}/pause", json={"expected_generation": 0})).is_success
+    org.db.transition_job_to_rejected("B", reviewer="founder", reason="Stop",
+                                      reviewed_at=datetime.now(timezone.utc).isoformat())
+    org = restart_queue(org, client)
+    if held:
+        with patch.object(org.orchestrator, "_run_agent") as early:
+            await asyncio.to_thread(run_step_impl, org.orchestrator, PREDECESSOR)
+        assert not early.called and org.db.get_task(PREDECESSOR) == parked
+        assert not audit(org, "task_resumed_from_jobs")
+        assert (await client.post(f"{PREFIX}/tasks/{PREDECESSOR}/resume", json={"expected_generation": 1})).is_success
+    else:
+        await sweep()
+        await sweep()
+    item, = queued(org)
+    if not held:
+        assert item == (org.slug, PREDECESSOR, None)
+    loop = asyncio.get_running_loop()
+    def finish(sid: str):
+        current = org.db.get_task(PREDECESSOR)
+        assert current.blocked_on_job_ids is current.block_kind is None
+        assert callback(client, loop, None, org.slug, "worker", sid,
+                        decision=dict(action="done"), output_summary="Done").is_success
+    await launch_step(org, "worker", finish, metadata=item[2])
+    event, = audit(org, "task_resumed_from_jobs")
+    assert event["payload"] == dict(blocking_job_ids=["A", "B"], job_outcomes={"A": "completed", "B": "rejected"},
+        trigger=(item[2] or {}).get("trigger", "unknown"), triggering_job_id=None)
+    assert org.db.get_task(PREDECESSOR).status == TaskStatus.COMPLETED
+
+
+async def test_recovery_omission_receipt(org_client: OrgClient) -> None:
+    from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
+    org, client = org_client
+    active_root(org)
+    publish_recovery(org, claim_recovery(org))
+    response = await submit(client, "recovery", dict(output_summary="Current recovery diagnostic"))
+    assert response.is_success, response.text
+    row, = org.db.get_task_results(PREDECESSOR)
+    report = org.orchestrator._read_completion_from_db(PREDECESSOR, "worker", "recovery")
+    def consume() -> None:
+        _consume_accepted_completion_recovery(org.orchestrator, PREDECESSOR, report, agent="worker",
+                                              session_id="recovery", result_row_id=row["id"])
+    with interrupt_write(org.db, "escalation"):
+        consume()
+    org = restart_queue(org, client)
+    assert audit(org, "completion_report") == audit(org, "escalation") == []
+    with patch.object(org.orchestrator, "notify_escalated") as notify:
+        consume()
+        consume()
+        assert notify.call_count == 1
+    assert len(audit(org, "completion_report")) == 1
+    event, = audit(org, "escalation")
+    assert set(event["payload"]) == {"reason"} and "Current recovery diagnostic" in event["payload"]["reason"]
+    assert org.db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_consumed"

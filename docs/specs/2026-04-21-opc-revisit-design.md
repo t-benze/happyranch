@@ -1,6 +1,9 @@
 # `opc revisit` — Founder-Initiated Task Revival
 
-**Status:** Design approved (revised after adversarial review), pending implementation plan
+**Current implementation (THR-461).** The [revisit contract](../agent-guides/features-and-invariants.md#revisit)
+supersedes the historical eligibility and persistence details below. The
+writer rechecks the admitted inputs, ancestry and live successors, then
+commits successor, links, eligible closures and receipts together.
 **Author:** Founder + Claude Opus
 **Date:** 2026-04-21
 **Supersedes:** — (new feature)

@@ -2766,6 +2766,56 @@ def _collect_eligible_revisit_family(
     return eligible
 
 
+def _revisit_inputs(org: OrgState, task_id: str, selection_changes: dict | None) -> tuple:
+    """Resolve the same request before async admission and under the final writer."""
+    from runtime.infrastructure.database import LineageTooDeep
+    flagged = org.db.get_task(task_id)
+    if flagged is None:
+        raise HTTPException(status_code=404, detail=f"task {task_id} not found")
+
+    assert_origin_unheld(org, task_id)
+    # Walk to the predecessor root. Defensive bound guards against corrupt cycles.
+    try:
+        chain = org.db.walk_ancestors(task_id, max_hops=20)
+    except LineageTooDeep as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "lineage_too_deep", "reason": str(exc)},
+        )
+    if not chain:
+        raise HTTPException(status_code=404, detail=f"task {task_id} not found")
+    predecessor = chain[-1]  # root is last; chain is [flagged, ..., root]
+
+    prior_status = _classify_predecessor_status(predecessor)
+    if prior_status is None and _eligible_supersede_block_kind(org, predecessor) == "delegated":
+        prior_status = "blocked-delegated"
+    if prior_status is None:
+        from runtime.models import BlockKind as _BK
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "cannot_revisit",
+                "reason": f"predecessor {predecessor.id} is {predecessor.status.value}",
+                "predecessor_root_task_id": predecessor.id,
+                "predecessor_status": predecessor.status.value,
+                "block_kind": (
+                    predecessor.block_kind.value
+                    if isinstance(predecessor.block_kind, _BK) else None
+                ),
+            },
+        )
+
+    cascade = [t.id for t in reversed(chain)]
+    changes = selection_changes or {}
+    assigned = predecessor.assigned_agent or org.teams.executable_manager_for_team(predecessor.team)
+    selection = _validated_task_overrides(
+        org, assigned, changes.get("model", predecessor.model_override),
+        changes.get("reasoning_effort", predecessor.reasoning_effort_override),
+        "founder" if selection_changes is not None else predecessor.override_source,
+    )
+    return predecessor, cascade, prior_status, assigned, selection
+
+
 async def revisit_from_notification(
     org,
     state,
@@ -2792,87 +2842,32 @@ async def revisit_from_notification(
     root_tail_failed = False
     try:
         from runtime.infrastructure.audit_logger import AuditLogger
-        from runtime.infrastructure.database import LineageTooDeep
         from runtime.infrastructure.db.tasks import RevisitSuccessorLive
 
-        flagged = org.db.get_task(task_id)
-        if flagged is None:
-            raise HTTPException(status_code=404, detail=f"task {task_id} not found")
-
-        assert_origin_unheld(org, task_id)
-        # Walk to the predecessor root. Defensive bound guards against corrupt cycles.
-        try:
-            chain = org.db.walk_ancestors(task_id, max_hops=20)
-        except LineageTooDeep as exc:
-            raise HTTPException(
-                status_code=500,
-                detail={"code": "lineage_too_deep", "reason": str(exc)},
-            )
-        if not chain:
-            raise HTTPException(status_code=404, detail=f"task {task_id} not found")
-        predecessor = chain[-1]  # root is last; chain is [flagged, ..., root]
-
-        prior_status = _classify_predecessor_status(predecessor)
-        # Gap-B (THR-018 §3): an in_progress(delegated) predecessor is revisit-eligible
-        # only when ALL its children are terminal. Superseding it must never
-        # abandon — or cascade-SIGTERM — a live sibling, so a delegated parent with
-        # any in-flight child stays ineligible (falls into the 409 below). The
-        # all-terminal gate is the safety boundary for the non-cascading close.
-        if (
-            prior_status is None
-            and predecessor.status == TaskStatus.IN_PROGRESS
-            and predecessor.block_kind == BlockKind.DELEGATED
-            and _delegated_children_all_terminal(org, predecessor.id)
-        ):
-            prior_status = "blocked-delegated"
-        if prior_status is None:
-            from runtime.models import BlockKind as _BK
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "cannot_revisit",
-                    "reason": f"predecessor {predecessor.id} is {predecessor.status.value}",
-                    "predecessor_root_task_id": predecessor.id,
-                    "predecessor_status": predecessor.status.value,
-                    "block_kind": (
-                        predecessor.block_kind.value
-                        if isinstance(predecessor.block_kind, _BK) else None
-                    ),
-                },
-            )
-
-        # cascade: [predecessor_root, ..., flagged]. chain is [flagged, ..., root],
-        # so reverse it. When flagged == root, this is a single-element list.
-        cascade = [t.id for t in reversed(chain)]
-
-        new_timeout = (
-            session_timeout_seconds
-            if session_timeout_seconds is not None
-            else predecessor.session_timeout_seconds
-        )
+        observed, path, _, owner, admitted = _revisit_inputs(org, task_id, selection_changes)
+        await admit_async(org.root, founder_note, observed.brief, admitted.get("model_override"))
+        captured = _RootWorktreeTransitions()
+        closed = []
         async with org.db_lock:
-            with origin_guard(org, task_id):
-                changes = selection_changes or {}
-                selection = _validated_task_overrides(
-                    org, predecessor.assigned_agent or org.teams.executable_manager_for_team(predecessor.team),
-                    changes.get("model", predecessor.model_override),
-                    changes.get("reasoning_effort", predecessor.reasoning_effort_override),
-                    "founder" if selection_changes is not None else predecessor.override_source,
-                )
-                await admit_async(org.root, founder_note, predecessor.brief, selection.get('model_override'))
-                # Track family tasks closed during the db lock so tail handling
-                # (parent-wake, thread-followup) can be applied after release.
-                family_closed: list[str] = []
+            with origin_guard(org, task_id), org.db.thread_continuation_transaction():
+                predecessor, cascade, prior_status, assigned, selection = _revisit_inputs(
+                    org, task_id, selection_changes)
+                if (cascade != path or assigned != owner or selection != admitted
+                        or predecessor.assigned_agent != observed.assigned_agent
+                        or predecessor.team != observed.team or predecessor.brief != observed.brief):
+                    raise HTTPException(status_code=409, detail={
+                        "code": "cannot_revisit", "reason": "Revisit inputs changed during admission",
+                        "predecessor_root_task_id": predecessor.id, "predecessor_status": predecessor.status.value,
+                        "block_kind": predecessor.block_kind.value if predecessor.block_kind else None,
+                    })
+                new_id = org.db.next_task_id()
                 try:
-                    new_task = org.db.insert_revisit_task(lambda: TaskRecord(
-                        id=org.db.next_task_id(),
-                        brief=predecessor.brief,
-                        team=predecessor.team,
-                        assigned_agent=predecessor.assigned_agent,
-                        status=TaskStatus.PENDING,
-                        parent_task_id=None,
-                        revisit_of_task_id=predecessor.id,
-                        session_timeout_seconds=new_timeout, **selection,
+                    org.db.insert_revisit_task_uncommitted(TaskRecord(
+                        id=new_id, brief=predecessor.brief, team=predecessor.team,
+                        assigned_agent=predecessor.assigned_agent, status=TaskStatus.PENDING,
+                        parent_task_id=None, revisit_of_task_id=predecessor.id,
+                        session_timeout_seconds=(session_timeout_seconds if session_timeout_seconds is not None
+                                                 else predecessor.session_timeout_seconds), **selection,
                     ))
                 except RevisitSuccessorLive as exc:
                     raise HTTPException(status_code=409, detail={
@@ -2882,83 +2877,26 @@ async def revisit_from_notification(
                         "existing_successor_task_id": exc.task_id,
                         "existing_successor_status": exc.status,
                     }) from exc
-                new_id = new_task.id
                 audit = AuditLogger(org.db)
                 audit.log_revisit_of(
-                    task_id=new_id,
-                    predecessor_root=predecessor.id,
-                    flagged=task_id,
-                    cascade=cascade,
-                    prior_status=prior_status,
-                    founder_note=founder_note,
-                    actor=actor,
-                    overrides=selection,
+                    task_id=new_id, predecessor_root=predecessor.id, flagged=task_id, cascade=cascade,
+                    prior_status=prior_status, founder_note=founder_note, actor=actor, overrides=selection,
+                    uncommitted=True,
                 )
-                audit.log_revisit_spawned(
-                    predecessor_task_id=predecessor.id, new_root=new_id,
-                )
-                # §3(a) forcing function: an escalated or in_progress(delegated) predecessor is
-                # auto-resolved to the terminal SUPERSEDED — block_kind
-                # cleared, audit citing the new continuation root (the maker-checker
-                # evidence). It is NOT re-enqueued (that would spawn a wasted manager
-                # session); parent-wake is preserved below. Distinct from the founder's
-                # manual `resolve-escalation continue`, which intentionally re-runs work.
+                audit.log_revisit_spawned(predecessor_task_id=predecessor.id, new_root=new_id, uncommitted=True)
                 if prior_status in ("blocked-escalated", "blocked-delegated"):
-                    prior_block_kind = (
-                        "escalated" if prior_status == "blocked-escalated" else "delegated"
-                    )
-                    _supersede_predecessor_locked(
-                        org, audit,
-                        predecessor_id=predecessor.id,
-                        successor_root=new_id,
-                        prior_block_kind=prior_block_kind,
-                        actor=actor,
-                        note_suffix=founder_note,
-                        root_transitions=root_transitions,
-                    )
-                    # THR-046 msg127: broader revisit-family closure — also supersede
-                    # eligible sibling/ancestor revisits in the same revisit family.
-                    for family_task in _collect_eligible_revisit_family(
-                        org,
-                        explicit_predecessor_id=predecessor.id,
-                        successor_root=new_id,
-                    ):
-                        family_block_kind = _eligible_supersede_block_kind(org, family_task)
-                        _supersede_predecessor_locked(
-                            org, audit,
-                            predecessor_id=family_task.id,
-                            successor_root=new_id,
-                            prior_block_kind=family_block_kind,
-                            actor=actor,
-                            note_suffix=founder_note,
-                            root_transitions=root_transitions,
-                        )
-                        family_closed.append(family_task.id)
+                    closed.append(predecessor.id)
+                    closed.extend(_close_predecessor_family_and_run_tail(
+                        org, audit, predecessor=predecessor, successor_root=new_id,
+                        pred_block_kind=prior_status.removeprefix("blocked-"), actor=actor,
+                        note_suffix=founder_note, root_transitions=captured, uncommitted=True,
+                    ))
+            # Only committed captures can reach the cleanup in finally.
+            root_transitions = captured
 
         await joined_thread(enqueue_task, state, org.slug, new_id)
-
-        # Preserve parent-wake: the superseded predecessor just reached a terminal,
-        # so a delegated parent (if any) must learn its branch is done. Mirrors the
-        # cancel path in resolve_escalation_in_process; runs outside the db_lock.
-        # The superseded task itself is NEVER re-enqueued (no queue.put_nowait).
-        if prior_status in ("blocked-escalated", "blocked-delegated"):
-            from runtime.orchestrator.run_step import (
-                _enqueue_parent_if_waiting,
-                _maybe_post_thread_followup,
-            )
-            _enqueue_parent_if_waiting(org.orchestrator, predecessor.id)
-            _maybe_post_thread_followup(
-                org.orchestrator, predecessor.id,
-                status=TaskStatus.SUPERSEDED, auto_revisit_spawned=False,
-            )
-            # Same tail for each family sibling closed — parent-wake and
-            # thread-followup where applicable (thread-dispatch path pattern).
-            for family_task_id in family_closed:
-                _enqueue_parent_if_waiting(org.orchestrator, family_task_id)
-                _maybe_post_thread_followup(
-                    org.orchestrator, family_task_id,
-                    status=TaskStatus.SUPERSEDED, auto_revisit_spawned=False,
-                )
+        if closed:
+            _run_superseded_task_tail(org, closed)
 
         return RevisitResult(
             new_root_id=new_id,
@@ -3034,7 +2972,7 @@ async def cancel_task(
     Order of operations matters. We stamp the DB row *before* sending SIGTERM
     so that run_step's post-Popen classifier — which re-enters with a
     subprocess rc=-15 looking like a normal failure — observes
-    ``status=FAILED`` and ``cancelled_at != NULL`` and short-circuits instead
+    ``status=CANCELLED`` and ``cancelled_at != NULL`` and short-circuits instead
     of overwriting the founder's note with "agent session failed (rc=-15)".
 
     The corresponding idempotence guards in ``_complete`` / ``_fail`` are the
@@ -3068,7 +3006,6 @@ async def cancel_task(
         prior_statuses: dict[str, TaskStatus] = {}
         prior_block_kinds: dict[str, BlockKind | None] = {}
 
-        now = datetime.now(timezone.utc).isoformat()
         rationale = body.rationale.strip()
         actor = (body.actor or "").strip() or "founder"
         note = f"cancelled by {actor}: {rationale}" if rationale else f"cancelled by {actor}"
@@ -3119,49 +3056,54 @@ async def cancel_task(
             root_tail_failed |= cancellation['teardown_incomplete']
         else:
             async with org.db_lock:
-                from runtime.workflows.sequential_cancel import guard_ordinary_ancestor
-                try:
-                    guard_ordinary_ancestor(org, task_id)
-                except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
-                    raise HTTPException(status_code=409, detail=detail) from None
-                cancellation = None
-                # Rediscover ordinary membership after the actual lock wait too.
-                to_cancel, prior_statuses, prior_block_kinds = [], {}, {}
-                stack, visited = [task_id], set()
-                while stack:
-                    tid = stack.pop()
-                    if tid in visited:
-                        continue
-                    visited.add(tid)
-                    t = org.db.get_task(tid)
-                    if t is None or t.status in _TERMINAL_TASK_STATUSES:
-                        if tid == task_id:
-                            raise HTTPException(status_code=409, detail={'code': 'task_already_terminal'})
-                        continue
-                    to_cancel.append(tid)
-                    prior_statuses[tid], prior_block_kinds[tid] = t.status, t.block_kind
-                    if body.cascade:
-                        stack.extend(org.db.get_children(tid))
-                for tid in to_cancel:
-                    with _capture_root_worktree_transition(org.orchestrator, tid, 'cancel_task', root_transitions):
-                        org.db.update_task(tid, status=TaskStatus.CANCELLED, block_kind=None,
-                            note=note, cancelled_at=now, completed_at=now)
-                    audit.log_task_cancelled(task_id=tid, rationale=rationale, cascade=body.cascade, actor=actor)
-                    from runtime.orchestrator.task_pause import prepared_cancel_controls
-                    controls_by_agent = dict(org.sessions.iter_task_cancel_controls(tid))
-                    controls_by_agent.update(prepared_cancel_controls(org.db, tid))
-                    for agent, control in controls_by_agent.items():
-                        controls_to_invoke.append((tid, agent, control))
-                    # THR-207: a wired session's PID is diagnostic/restart evidence
-                    # only — cancellation goes through the opaque control above, never
-                    # a bare PID signal. A defensive SIGTERM remains ONLY for a
-                    # (task, agent) that has a pid but NO registered control
-                    # (non-wired/legacy sessions — impossible in production because
-                    # the control is registered before launch).
-                    for agent, pid in org.sessions.iter_task_pids(tid):
-                        if agent not in controls_by_agent:
-                            pids_without_control.append((tid, agent, pid))
+                captured = _RootWorktreeTransitions()
+                with org.db.task_transition_transaction():
+                    from runtime.workflows.sequential_cancel import guard_ordinary_ancestor
+                    try:
+                        guard_ordinary_ancestor(org, task_id)
+                    except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+                        detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
+                        raise HTTPException(status_code=409, detail=detail) from None
+                    cancellation = None
+                    # Rediscover ordinary membership after the actual lock wait too.
+                    to_cancel, prior_statuses, prior_block_kinds = [], {}, {}
+                    stack, visited = [task_id], set()
+                    while stack:
+                        tid = stack.pop()
+                        if tid in visited:
+                            continue
+                        visited.add(tid)
+                        t = org.db.get_task(tid)
+                        if t is None or t.status in _TERMINAL_TASK_STATUSES:
+                            if tid == task_id:
+                                raise HTTPException(status_code=409, detail={'code': 'task_already_terminal'})
+                            continue
+                        to_cancel.append(tid)
+                        prior_statuses[tid], prior_block_kinds[tid] = t.status, t.block_kind
+                        if body.cascade:
+                            stack.extend(org.db.get_children(tid))
+                    now = datetime.now(timezone.utc).isoformat()
+                    for tid in to_cancel:
+                        with _capture_root_worktree_transition(org.orchestrator, tid, 'cancel_task', captured):
+                            org.db.update_task_uncommitted(tid, status=TaskStatus.CANCELLED, block_kind=None,
+                                note=note, cancelled_at=now, completed_at=now)
+                        audit.log_task_cancelled(task_id=tid, rationale=rationale, cascade=body.cascade,
+                                                 actor=actor, uncommitted=True)
+                        from runtime.orchestrator.task_pause import prepared_cancel_controls
+                        controls_by_agent = dict(org.sessions.iter_task_cancel_controls(tid))
+                        controls_by_agent.update(prepared_cancel_controls(org.db, tid))
+                        for agent, control in controls_by_agent.items():
+                            controls_to_invoke.append((tid, agent, control))
+                        # THR-207: a wired session's PID is diagnostic/restart evidence
+                        # only — cancellation goes through the opaque control above, never
+                        # a bare PID signal. A defensive SIGTERM remains ONLY for a
+                        # (task, agent) that has a pid but NO registered control
+                        # (non-wired/legacy sessions — impossible in production because
+                        # the control is registered before launch).
+                        for agent, pid in org.sessions.iter_task_pids(tid):
+                            if agent not in controls_by_agent:
+                                pids_without_control.append((tid, agent, pid))
+                root_transitions = captured
 
         # Notify only the parent above the committed cancellation batch, outside
         # DB locks. Workflow owners can include ancestors of the requested node

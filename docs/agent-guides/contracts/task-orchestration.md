@@ -88,7 +88,37 @@ After release the winner calls the attached publisher once. If interrupted
 after commit and before publication, startup can rediscover the pending
 task. The ordinary claim still arbitrates duplicate deliveries.
 
+## Ordinary interruptions (THR-461)
+
+The consumer checks a current result against the task, owner, step and session.
+Job parking and its `task_blocked_on_jobs` receipt commit together. A winning
+all-terminal resume clears both wait fields to SQL NULL in the claim writer.
+Its `task_resumed_from_jobs` receipt keeps the ordered IDs, terminal outcomes
+and queue trigger. Pause admission includes the new binding and journal.
+Direct admission drops the previous SID before its later bind so restart
+cannot consume the old blocking result as a new decision. See the
+[wait and history contract](../../specs/2026-05-28-task-blocked-by-job-design.md).
+
+For a root report with an omitted decision, the parser's current diagnostic
+becomes both the note and the sole `reason` in the escalation receipt in one
+transaction. The ordinary decision audit can already exist on retry.
+Structured escalations keep their result and session fields. Accepted recovery
+also commits its completion receipt and ledger consumption. Only the winner
+can notify after commit. A linked thread uses the winning audit ID and the
+corresponding root result, even if a later result arrives before delivery.
+A replacement episode suppresses the stale post. Recovery promises no replay
+of external notices.
+
 ## Founder cancellation and delegated parent wake
+
+Ordinary cancellation rechecks ownership and selects the batch inside
+`BEGIN IMMEDIATE`. A cascade stops at a terminal node, even if it has open
+descendants. Point cancellation selects only the target. The writer commits
+each selected row's cancellation and completion stamps, cleared block kind,
+note and `task_cancelled` receipt together across the entire batch. A stop
+does not consume a job wait. Process controls, parent wake, thread delivery,
+events, job stops and worktree cleanup follow release. Rollback discards
+captured cleanup work. Mixed and selected owners keep their separate routes.
 
 After the founder task-cancel route commits, it calls the existing parent-wake
 helper once for the topmost newly cancelled node, outside DB locks. Workflow

@@ -81,7 +81,7 @@ pilot. Neither path is enabled with the current guard. This is finite model
 evidence, not proof of the Python implementation or deployment.
 
 Path inspection: HTTP `/tasks/{id}/revisit` and CLI reach
-`revisit_from_notification` -> `TasksMixin.insert_revisit_task`; its indexed
+`revisit_from_notification` -> `TasksMixin.insert_revisit_task_uncommitted` (current name); its indexed
 recursive query traverses terminal predecessors and checks all statuses outside
 completed/failed/cancelled/superseded. Thread dispatch(`resolves`) and escalation
 supersession allocate unlinked roots with separate blocked-predecessor/replay

@@ -10,6 +10,24 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Ordinary interruptions (THR-461)
+
+Run [the pinned TLC command](#run-tlc) with `-config ordinary-interruptions.cfg OrdinaryInterruptions`
+and a new scratch metadir. Two contenders can lose ownership or see a later
+wait, competing stop, child, hold, generation or live transitive successor.
+The writer stages row and receipt components separately. Abort can discard
+any prefix including all proposed writes. The invariants check visibility,
+rollback, claim identity, wait clearing, terminal cuts, family links,
+successor uniqueness and postcommit publication. A missed revisit publication
+can be rediscovered. A cancelled predecessor stays terminal.
+
+TLC 2.19, Java 21.0.13.1, one worker, seed 1 and fingerprint 0 completed
+with exit 0. All eight invariants held over 40,815 generated states, 7,818
+distinct states, depth 19. The model abstracts one interference, one
+three-node cancellation walk and one eligible relative. It treats owner
+proofs and custody as inputs. It does not verify Python, SQLite, scheduling
+fairness, real process containment or guaranteed external delivery.
+
 ## Fresh ordinary completions
 
 Manual review aid (THR-463). Rerun both checks after changing the three guards,
@@ -433,7 +451,7 @@ are crash-atomic.
 | `Crash`, `Boot` | Environmental host/daemon loss; `runtime/daemon/__main__.py:_sweep_on_startup`; `runtime/orchestrator/task_pause.py:restore_pause_preparations` |
 | `Recover` | Startup Branch 1; `runtime/daemon/zombie_reaper.py:_sweep_org_zombies`; `runtime/orchestrator/task_pause.py:ordinary_unknown_owner`, `_ordinary_unknown_entries`, `OrdinaryUnknownOwner.process_dead`, `writer`, `settle`, `pause_deferred_owner` |
 | `LegacyRevisit` | Historical `_maybe_spawn_auto_revisit` in `runtime/orchestrator/run_step.py`, called after startup child failure; absent from current source (removed in PR #515) |
-| `Revisit` | `runtime/daemon/routes/tasks.py:revisit_from_notification`, `_classify_predecessor_status`, `_supersede_predecessor_locked`, `_collect_eligible_revisit_family`; `runtime/infrastructure/db/tasks.py:insert_revisit_task` checks transitive live successors and inserts in one SQLite write transaction |
+| `Revisit` | `runtime/daemon/routes/tasks.py:revisit_from_notification`, `_classify_predecessor_status`, `_supersede_predecessor_locked`, `_collect_eligible_revisit_family`; `runtime/infrastructure/db/tasks.py:insert_revisit_task_uncommitted` checks transitive live successors and inserts in one SQLite write transaction |
 | `Rerun` | `runtime/daemon/routes/tasks.py:resolve_escalation_in_process` (`continue`); uses the same nonterminal ID |
 | `ManagerSupersede` | `runtime/orchestrator/run_step.py:_consume_completion_report_body`; `runtime/infrastructure/db/tasks.py:try_manager_supersede`, `_has_live_manager_supersession_family_work_uncommitted` |
 | `Cancel` | `runtime/daemon/routes/tasks.py:cancel_task`; leaf-first abstraction of the terminal cancellation path |

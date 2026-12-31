@@ -935,40 +935,27 @@ class TasksMixin:
         return dict(successors=related, jobs=[dict(row) for row in jobs],
                     recoveries=[dict(row) for row in recoveries], intents=intents)
 
-    @_task_move_admission
-    @_synchronized
-    def insert_revisit_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
-        """Admit one founder root revisit in the same write transaction as its insert.
-
-        UNION deduplicates even corrupt cycles; both recursive edges use the
-        existing idx_tasks_revisit_of. Terminal intermediates remain traversable.
-        The connection lock also excludes in-process orchestrator writers.
-        """
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            task = task() if callable(task) else task
-            if task.parent_task_id is not None or task.revisit_of_task_id is None:
-                raise ValueError("founder revisit requires a root with a predecessor")
-            live = self._conn.execute(
-                """WITH RECURSIVE successors(id) AS (
-                       SELECT id FROM tasks WHERE revisit_of_task_id = ?
-                       UNION
-                       SELECT t.id FROM tasks t JOIN successors s
-                         ON t.revisit_of_task_id = s.id
-                   )
-                   SELECT id, status FROM tasks WHERE id IN successors AND id != ?
-                     AND status NOT IN ('completed', 'failed', 'cancelled', 'superseded')
-                   LIMIT 1""",
-                (task.revisit_of_task_id, task.revisit_of_task_id),
-            ).fetchone()
-            if live is not None:
-                raise RevisitSuccessorLive(live["id"], live["status"])
-            self._insert_task_uncommitted(task)
-            self._conn.commit()
-            return task
-        except BaseException:
-            self._conn.rollback()
-            raise
+    def insert_revisit_task_uncommitted(self, task: TaskRecord) -> None:
+        """Check live successors, including through terminal intermediates, in the link writer."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("revisit requires an owned writer")
+        if task.parent_task_id is not None or task.revisit_of_task_id is None:
+            raise ValueError("founder revisit requires a root with a predecessor")
+        live = self.execute(
+            """WITH RECURSIVE successors(id) AS (
+                   SELECT id FROM tasks WHERE revisit_of_task_id = ?
+                   UNION
+                   SELECT t.id FROM tasks t JOIN successors s
+                     ON t.revisit_of_task_id = s.id
+               )
+               SELECT id, status FROM tasks WHERE id IN successors AND id != ?
+                 AND status NOT IN ('completed', 'failed', 'cancelled', 'superseded')
+               LIMIT 1""",
+            (task.revisit_of_task_id, task.revisit_of_task_id),
+        ).fetchone()
+        if live is not None:
+            raise RevisitSuccessorLive(live["id"], live["status"])
+        self._insert_task_uncommitted(task)
 
     @_task_move_admission
     @_synchronized
@@ -2301,7 +2288,7 @@ class TasksMixin:
             updates["updated_at"] = datetime.now(timezone.utc).isoformat()
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             values = list(updates.values()) + [task_id]
-            self._conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+            self.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
 
     @_synchronized
     def update_task_active_chain(self, task_id: str, active_chain: str | None) -> None:
@@ -2700,24 +2687,26 @@ class TasksMixin:
         note: str | None,
     ) -> bool:
         """Park only the same uncancelled decision owner; a lost claim is inert."""
-        with self._task_owner_mutation(expected_claim.task_id):
-            if not self._retry_claim_matches(expected_claim):
+        from runtime.infrastructure.audit_logger import AuditLogger
+
+        with self.task_transition_transaction():
+            self._guard_coding_task_mutation_uncommitted(expected_claim.task_id)
+            if not self._retry_claim_matches(expected_claim) or expected_claim.result_row_id is None:
                 return False
-            cursor = self._conn.execute(
-                """UPDATE tasks SET status = ?, block_kind = ?,
-                       blocked_on_job_ids = ?, note = ?, updated_at = ?
-                   WHERE id = ? AND status = ? AND block_kind IS ?
-                       AND cancelled_at IS NULL""",
-                (
-                    TaskStatus.IN_PROGRESS.value, BlockKind.BLOCKED_ON_JOB.value,
-                    blocked_on_job_ids, note, datetime.now(timezone.utc).isoformat(),
-                    expected_claim.task_id, expected_claim.status.value,
-                    expected_claim.block_kind,
-                ),
-            )
-            if cursor.rowcount != 1:
+            result = self.get_callback_result_row(
+                expected_claim.task_id, expected_claim.assigned_agent, expected_claim.current_session_id)
+            ids = json.loads(blocked_on_job_ids)
+            if (result is None or result["id"] != expected_claim.result_row_id or result["status"] != "blocked"
+                    or result["output_summary"] != note or not ids
+                    or json.loads(result["waiting_on_job_ids"] or "[]") != ids
+                    or any(self.execute("SELECT 1 FROM jobs WHERE id=? AND task_id=? AND agent_name=?",
+                                        (jid, expected_claim.task_id, expected_claim.assigned_agent)).fetchone() is None
+                           for jid in ids)):
                 return False
-            self._conn.commit()
+            self.update_task_uncommitted(expected_claim.task_id, block_kind=BlockKind.BLOCKED_ON_JOB,
+                                         blocked_on_job_ids=blocked_on_job_ids, note=note)
+            AuditLogger(self).log_task_blocked_on_jobs(
+                expected_claim.task_id, expected_claim.assigned_agent, ids, (note or "")[:200], uncommitted=True)
             return True
 
     @_synchronized
@@ -3284,14 +3273,14 @@ class TasksMixin:
         task_id: str,
         expected_status: TaskStatus,
         expected_block_kind: BlockKind | None,
-        new_count: int,
+        new_count: int, *, expected: TaskRecord | None = None, metadata: dict | None = None,
     ) -> bool:
         """Atomic compare-and-swap for the run_step entry transition.
 
         Transitions the row to status=in_progress, clears block_kind/note, and
-        sets orchestration_step_count=new_count, but ONLY if the row currently
-        matches (expected_status, expected_block_kind). Returns True iff the
-        transition occurred.
+        sets orchestration_step_count=new_count under the writer. A waiting
+        task also requires its observed owner, step, session, exact ID bytes
+        and terminal jobs. Its wait and resume audit change together.
 
         Why this exists: two workers can pop the same task_id (e.g. a multi-
         child fan-in double-enqueued the parent). Without this CAS, both pass
@@ -3308,62 +3297,161 @@ class TasksMixin:
         it authenticates the exact metadata token G.  Roots with no pending
         pointer keep their unchanged ordinary behavior.
         """
-        began = not self._conn.in_transaction
-        if began:
-            self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self.task_transition_transaction():
             pause = getattr(self, "_task_pause_store", None)
             if pause is not None:
                 pause.held_uncommitted(task_id)
-            claimed = self._try_claim_for_step_uncommitted(
-                task_id, expected_status, expected_block_kind, new_count,
+            return self._try_claim_for_step_uncommitted(
+                task_id, expected_status, expected_block_kind, new_count, expected=expected, metadata=metadata,
             )
-            if claimed is None:
-                if began:
-                    self._conn.rollback()
-                return False
-            self._conn.commit()
-            return claimed
-        except BaseException:
-            if began:
-                self._conn.rollback()
-            raise
 
     def _try_claim_for_step_uncommitted(
         self, task_id: str, expected_status: TaskStatus,
-        expected_block_kind: BlockKind | None, new_count: int,
-    ) -> bool | None:
-        """Compose the original CAS in the caller's admission transaction."""
+        expected_block_kind: BlockKind | None, new_count: int, *,
+        expected: TaskRecord | None, metadata: dict | None, audit_ids: list[int] | None = None,
+    ) -> bool:
+        """Join the admission writer. A prepared or direct loser spends no wait."""
         if not self._conn.in_transaction:
             raise RuntimeError("task admission requires a writer transaction")
         self._guard_coding_task_mutation_uncommitted(task_id)
-        now = datetime.now(timezone.utc).isoformat()
-        pending_generation = self._conn.execute(
+        if self.execute(
             """SELECT 1 FROM authority_policy_v2_root_dispatch
-                WHERE root_task_id=? AND state='pending'""",
-            (task_id,),
-        ).fetchone()
-        if pending_generation is not None:
-            return None
-        if expected_block_kind is None:
-            cursor = self._conn.execute(
-                """UPDATE tasks
-                   SET status = ?, block_kind = NULL, note = NULL,
-                       orchestration_step_count = ?, updated_at = ?
-                   WHERE id = ? AND status = ? AND block_kind IS NULL""",
-                (TaskStatus.IN_PROGRESS.value, new_count, now,
-                 task_id, expected_status.value),
+               WHERE root_task_id=? AND state='pending'""", (task_id,),
+        ).fetchone() is not None:
+            return False
+        current = self.get_task(task_id)
+        if (current is None or current.cancelled_at is not None or current.status != expected_status
+                or current.block_kind != expected_block_kind or current.orchestration_step_count + 1 != new_count
+                or (expected is not None and (expected.id != task_id or expected.status != current.status
+                    or expected.block_kind != current.block_kind or expected.cancelled_at is not None
+                    or expected.assigned_agent != current.assigned_agent or expected.team != current.team
+                    or expected.parent_task_id != current.parent_task_id or expected.task_type != current.task_type
+                    or expected.current_session_id != current.current_session_id
+                    or expected.orchestration_step_count != current.orchestration_step_count
+                    or expected.blocked_on_job_ids != current.blocked_on_job_ids))):
+            return False
+        changes = {}
+        outcomes = {}
+        if current.block_kind == BlockKind.BLOCKED_ON_JOB:
+            if (expected is None or current.status != TaskStatus.IN_PROGRESS or not current.assigned_agent
+                    or not current.current_session_id):
+                return False
+            try:
+                ids = json.loads(current.blocked_on_job_ids or "[]")
+            except (TypeError, ValueError, RecursionError):
+                return False
+            if (not isinstance(ids, list) or not ids or any(not isinstance(j, str) or not j for j in ids)
+                    or ids != sorted(set(ids))):
+                return False
+            for jid in ids:
+                job = self.execute("SELECT task_id,agent_name,status FROM jobs WHERE id=?", (jid,)).fetchone()
+                if (job is None or job["task_id"] != task_id or job["agent_name"] != current.assigned_agent
+                        or job["status"] not in {"completed", "failed", "rejected"}):
+                    return False
+                outcomes[jid] = job["status"]
+            # Legacy launch binds later. Never replay the previous blocking
+            # callback as the new step if the process stops before that bind.
+            changes.update(blocked_on_job_ids=None, current_session_id=None)
+        elif (expected is not None and current.blocked_on_job_ids
+              and self._spent_job_wait_uncommitted(current)):
+            changes["blocked_on_job_ids"] = None
+        self.update_task_uncommitted(task_id, status=TaskStatus.IN_PROGRESS, block_kind=None,
+                                     note=None, orchestration_step_count=new_count, **changes)
+        if outcomes:
+            from runtime.infrastructure.audit_logger import AuditLogger
+            md = metadata or {}
+            receipt = AuditLogger(self).log_task_resumed_from_jobs(
+                task_id, list(outcomes), md.get("trigger", "unknown"), md.get("triggering_job_id"),
+                outcomes, uncommitted=True,
             )
-        else:
-            cursor = self._conn.execute(
-                """UPDATE tasks
-                   SET status = ?, block_kind = NULL, note = NULL,
-                       orchestration_step_count = ?, updated_at = ?
-                   WHERE id = ? AND status = ? AND block_kind = ?""",
-                (TaskStatus.IN_PROGRESS.value, new_count, now,
-                 task_id, expected_status.value, expected_block_kind.value),
-            )
-        return cursor.rowcount == 1
+            if audit_ids is not None:
+                audit_ids.append(receipt)
+        return True
+
+    def _spent_job_wait_uncommitted(self, task: TaskRecord) -> bool:
+        """Prove old residue only after independent ordinary admission, before rebinding.
+
+        The old receipt did not carry a session ID. Require the consecutive
+        real results, intervening native session start and its decision step.
+        Uncertain history stays visible to every existing refusal guard.
+        """
+        from runtime.workflows.recovery import classify_task
+
+        if (not task.current_session_id or not task.assigned_agent or task.parent_task_id is not None
+                or (task.status, task.block_kind) not in {
+                    (TaskStatus.PENDING, None), (TaskStatus.IN_PROGRESS, BlockKind.DELEGATED)}
+                or task.task_type != "task" or task.orchestration_step_count < 2
+                or getattr(self, "_task_pause_store", None) is None
+                or classify_task(self, task.id, org_slug=self._task_pause_store.org_slug).kind != "legacy"):
+            return False
+        try:
+            raw = task.blocked_on_job_ids
+            ids = json.loads(raw)
+            if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not i for i in ids)
+                    or raw != json.dumps(sorted(set(ids)))):
+                return False
+            waits = self.execute(
+                """SELECT id,agent,action,payload FROM audit_log WHERE task_id=?
+                   AND action IN ('task_blocked_on_jobs','task_resumed_from_jobs') ORDER BY id DESC LIMIT 3""",
+                (task.id,)).fetchall()
+            if len(waits) < 2 or (len(waits) == 3 and (
+                    waits[2]["action"] != "task_resumed_from_jobs"
+                    or strict_json(waits[2]["payload"])["blocking_job_ids"] == ids)):
+                return False
+            resume, park = waits[:2]
+            if (park["action"] != "task_blocked_on_jobs" or park["agent"] != task.assigned_agent
+                    or resume["action"] != "task_resumed_from_jobs" or resume["agent"] != "orchestrator"):
+                return False
+            results = self.execute(
+                """SELECT agent,session_id,status,waiting_on_job_ids,substr(output_summary,1,200) AS excerpt
+                   FROM task_results WHERE task_id=? AND session_id<>'' ORDER BY id DESC LIMIT 2""",
+                (task.id,)).fetchall()
+            if len(results) != 2:
+                return False
+            latest, blocked = results
+            if (blocked["agent"] != task.assigned_agent or blocked["status"] != "blocked"
+                    or blocked["waiting_on_job_ids"] != raw or not blocked["session_id"]
+                    or blocked["session_id"] == task.current_session_id or latest["agent"] != task.assigned_agent
+                    or latest["status"] != "completed" or latest["session_id"] != task.current_session_id
+                    or strict_json(park["payload"]) != {"agent": task.assigned_agent, "blocking_job_ids": ids,
+                                                       "output_summary_excerpt": blocked["excerpt"]}):
+                return False
+            start = self.execute(
+                """SELECT agent,payload FROM audit_log WHERE task_id=? AND id<? AND action='session_start'
+                   ORDER BY id DESC LIMIT 1""", (task.id, park["id"])).fetchone()
+            if (start is None or start["agent"] != task.assigned_agent
+                    or strict_json(start["payload"])["session_id"] != blocked["session_id"]):
+                return False
+            events = self.execute(
+                """SELECT id,agent,action,payload FROM audit_log WHERE task_id=? AND id>?
+                   AND action IN ('session_start','orchestration_step') ORDER BY id LIMIT 4""",
+                (task.id, park["id"])).fetchall()
+            if (len(events) not in (2, 3) or events[0]["action"] != "session_start"
+                    or events[0]["agent"] != task.assigned_agent or events[0]["id"] < resume["id"]
+                    or strict_json(events[0]["payload"])["session_id"] != task.current_session_id):
+                return False
+            for index, event in enumerate(events[1:]):
+                step = strict_json(event["payload"])
+                if (event["agent"] != "orchestrator" or event["action"] != "orchestration_step"
+                        or step["step_number"] != task.orchestration_step_count
+                        or (index and step["decision"]["action"] != "feedback")):
+                    return False
+            receipt = strict_json(resume["payload"])
+            if (set(receipt) != {"blocking_job_ids", "trigger", "triggering_job_id", "job_outcomes"}
+                    or receipt["blocking_job_ids"] != ids or not isinstance(receipt["job_outcomes"], dict)
+                    or set(receipt["job_outcomes"]) != set(ids)):
+                return False
+            for jid in ids:
+                job = self.execute("SELECT task_id,agent_name,status FROM jobs WHERE id=?", (jid,)).fetchone()
+                if (job is None or job["task_id"] != task.id or job["agent_name"] != task.assigned_agent
+                        or job["status"] != receipt["job_outcomes"][jid]):
+                    return False
+            # Use the complete existing native proof, including omitted jobs,
+            # original submission/SID, all attempts, Pause and owner retirement.
+            return self._retained_v2_jobs_eligible_uncommitted(
+                self.execute("SELECT * FROM tasks WHERE id=?", (task.id,)).fetchone())
+        except (KeyError, TypeError, ValueError, RecursionError, ReconciliationError):
+            return False
 
     @_synchronized
     def try_fail_over_budget(
@@ -5588,17 +5676,22 @@ class TasksMixin:
         """
         from contextlib import nullcontext
         move = getattr(self, "_team_move_coordinator", None)
-        with move.gate if move is not None else nullcontext():
-            with self._lock:
-                if self._conn.in_transaction:
-                    raise RuntimeError("thread continuation requires its own transaction")
-                self._conn.execute("BEGIN IMMEDIATE")
-                try:
-                    yield
-                    self._conn.commit()
-                except BaseException:
-                    self._conn.rollback()
-                    raise
+        with move.gate if move is not None else nullcontext(), self.task_transition_transaction():
+            yield
+
+    @contextmanager
+    def task_transition_transaction(self) -> Iterator[None]:
+        """Own a synchronous task mutation and all its receipts, without publishing."""
+        with self._lock:
+            if self._conn.in_transaction:
+                raise RuntimeError("task transition requires its own transaction")
+            self._conn.execute("BEGIN IMMEDIATE").close()
+            try:
+                yield
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def dispatch_thread_task(
         self, *, token: str, thread_id: str, dispatcher: str,

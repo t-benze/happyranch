@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -588,3 +589,154 @@ async def test_cancellation_seam_diagnostics(
     response = await client.get(f'{PREFIX}/workflows/sequential/views/v2/runs/{ids.run_id}')
     assert response.status_code == 200, response.text
     assert response.json()['latest_refusal'] is None
+
+
+@contextmanager
+def deny_late_update(db: Any):
+    """Deny SQLite's later UPDATE after the ownership walk, under its writer lock."""
+    fired, seen = [], []
+    from scripts.test_thread_supersede_dispatcher import interruption_rows
+    original = db.update_task_uncommitted
+
+    def authorize(action, table, *_):
+        if action == sqlite3.SQLITE_UPDATE and table == "tasks":
+            fired.append(table)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def update(tid, **fields):
+        if tid != "leaf":
+            return original(tid, **fields)
+        assert db._lock._is_owned() and db.in_transaction
+        seen.append((tid, interruption_rows(db)))
+        db._conn.set_authorizer(authorize)
+        try:
+            return original(tid, **fields)
+        finally:
+            try:
+                db._conn.set_authorizer(None)
+            except BaseException:
+                db.close()
+                raise
+
+    with patch.object(db, "update_task_uncommitted", update), pytest.raises(sqlite3.DatabaseError, match="authorized"):
+        yield seen
+    assert fired == ["tasks"] and not db.in_transaction
+
+
+@pytest.mark.parametrize("gap", ["first", "between", "update", "last", "root", "commit"])
+async def test_cancel_batch_interruption(org_client: OrgClient, gap: str) -> None:
+    from scripts.test_thread_supersede_dispatcher import interrupt_write, interruption_rows, restart_queue
+    from runtime.daemon.routes import tasks
+    from runtime.orchestrator import run_step
+    org, client = org_client
+    seed(org, child_status=TaskStatus.IN_PROGRESS, child_block=BlockKind.DELEGATED)
+    db = org.db
+    db.insert_task(TaskRecord(id="leaf", brief="Live", assigned_agent="worker",
+                              status=TaskStatus.IN_PROGRESS, parent_task_id="TASK-child"))
+    db.insert_task(TaskRecord(id="wait", brief="Wait", assigned_agent="worker",
+                              status=TaskStatus.IN_PROGRESS, parent_task_id="leaf",
+                              block_kind=BlockKind.BLOCKED_ON_JOB))
+    db.update_task("wait", blocked_on_job_ids='["JOB-9"]')
+    for tid, parent in [("cut", "TASK-child"), ("behind", "cut"), ("unrelated", None)]:
+        db.insert_task(TaskRecord(id=tid, brief="Excluded", parent_task_id=parent))
+    def stop(tid: str) -> str:
+        return f"{PREFIX}/tasks/{tid}/cancel"
+    assert (await client.post(stop("cut"), json={"cascade": False})).status_code == 200
+    target = "TASK-parent" if gap == "root" else "TASK-child"
+    selected = {target, "TASK-child", "leaf", "wait"}
+    excluded = [db.get_task(t) for t in ("cut", "behind", "unrelated")]
+    before = interruption_rows(db)
+    data = {"actor": "  keeper  ", "rationale": "  stop now  "}
+    action, boundary = "task_cancelled", "BEFORE INSERT ON audit_log"
+    condition = "NEW.task_id='wait'"
+    if gap == "first":
+        condition = "NEW.task_id='TASK-child'"
+    if gap == "between":
+        boundary, condition = "AFTER INSERT ON audit_log", "NEW.task_id='TASK-child'"
+    with (patch.object(tasks, "_await_root_worktree_batch") as batch,
+          patch.object(run_step, "_await_terminal_task_worktree") as cleanup,
+          patch.object(run_step, "_kill_jobs_for_terminating_task") as kill,
+          patch.object(org.event_bus, "publish") as publish,
+          patch.object(run_step, "_maybe_post_thread_followup") as post):
+        fault = deny_late_update(db) if gap == "update" else interrupt_write(
+            db, action, commit=gap == "commit", condition=condition, boundary=boundary)
+        with fault as seen:
+            await client.post(stop(target), json=data)
+        assert not any(m.called for m in (batch, cleanup, kill, publish, post))
+        assert seen and all(rows == before for _, rows in seen)
+        assert interruption_rows(db) == before and not queued(org)
+
+    org = restart_queue(org, client)
+    db = org.db
+    assert interruption_rows(db) == before
+    controls = []
+    def signal() -> None:
+        controls.append((org.db_lock.locked(), db.in_transaction, interruption_rows(db)))
+    org.sessions.set_active("leaf", "worker", "sid", org_slug=org.slug)
+    org.sessions.set_cancel_control("leaf", "worker", "sid", signal)
+    with (patch.object(tasks, "_await_root_worktree_batch") as batch,
+          patch.object(run_step, "_await_terminal_task_worktree") as cleanup,
+          patch.object(run_step, "_kill_jobs_for_terminating_task") as kill,
+          patch.object(org.event_bus, "publish") as publish):
+        response = await client.post(stop(target), json=data)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["task_id"] == target and sorted(body["cancelled"]) == sorted(selected)
+        assert body["killed"] == [{"task_id": "leaf", "agent": "worker"}]
+        assert org.sessions.get_active("leaf", "worker") is None
+        assert controls == [(False, False, interruption_rows(db))]
+        assert queued(org) == ([] if gap == "root" else [(org.slug, "TASK-parent", None)])
+        assert batch.await_count == int(gap == "root")
+        assert sorted(c.args[1] for c in cleanup.await_args_list) == ([] if gap == "root" else sorted(selected))
+        assert sorted(c.args[1] for c in kill.call_args_list) == sorted(selected)
+        assert sorted(c.args[0] for c in publish.await_args_list) == sorted(selected)
+        for call in publish.await_args_list:
+            assert call.args[1] == dict(type="task_failed", outcome="cancelled", task_id=call.args[0])
+        stamp = db.get_task(target).cancelled_at
+        assert stamp is not None
+        for tid in selected:
+            row = db.get_task(tid)
+            assert row.status == TaskStatus.CANCELLED and row.block_kind is None
+            assert row.completed_at == row.cancelled_at == stamp and row.updated_at >= stamp
+            assert row.note == "cancelled by keeper: stop now"
+            receipt, = db.get_audit_logs(tid)
+            assert (receipt["agent"], receipt["action"], receipt["payload"]) == (
+                "keeper", "task_cancelled", {"rationale": "stop now", "cascade": True})
+        assert db.get_task("wait").blocked_on_job_ids == '["JOB-9"]'
+        assert [db.get_task(row.id) for row in excluded] == excluded
+        after = interruption_rows(db)
+        org = restart_queue(org, client)
+        repeat = await client.post(stop(target), json=data)
+        assert repeat.status_code == 409 and repeat.json()["detail"]["code"] == "task_already_terminal"
+        assert interruption_rows(org.db) == after and not queued(org)
+        assert len(controls) == 1 and kill.call_count == len(selected)
+
+
+@pytest.mark.parametrize("winner", ["target", "branch", "point"])
+async def test_cancel_late_terminal(org_client: OrgClient, winner: str) -> None:
+    from runtime.workflows import sequential_mixed_cancel
+    org, client = org_client
+    seed(org)
+    db = org.db
+    db.insert_task(TaskRecord(id="branch", parent_task_id="TASK-child", brief="Branch"))
+    db.insert_task(TaskRecord(id="leaf", parent_task_id="branch", brief="Below"))
+    original = sequential_mixed_cancel.has_sequential_descendant
+
+    def discover(*args):
+        mixed = original(*args)
+        if winner != "point":
+            db.update_task("branch" if winner == "branch" else "TASK-child", status=TaskStatus.COMPLETED)
+        return mixed
+
+    with patch.object(sequential_mixed_cancel, "has_sequential_descendant", discover):
+        result = await client.post(f"{PREFIX}/tasks/TASK-child/cancel", json={"cascade": winner != "point"})
+    if winner == "target":
+        assert result.status_code == 409 and result.json()["detail"]["code"] == "task_already_terminal"
+        assert not db.get_audit_logs("TASK-child") and not queued(org)
+    else:
+        assert result.status_code == 200 and result.json()["cancelled"] == ["TASK-child"]
+        event, = db.get_audit_logs("TASK-child")
+        assert event["payload"] == dict(cascade=winner != "point", rationale="")
+    assert db.get_task("branch").status.value == ("completed" if winner == "branch" else "pending")
+    assert db.get_task("leaf").status == TaskStatus.PENDING and not db.get_audit_logs("leaf")
