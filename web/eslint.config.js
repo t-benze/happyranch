@@ -108,7 +108,275 @@ const featureBoundariesPlugin = {
   },
 };
 
+// The page and hook share three public ref keys. Check each half locally.
+// Lexical bindings distinguish the transcript from the inbox, rail and viewer.
+const transcriptPosition = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      owner: "Route row and end movement through useTranscriptPosition. Return while preview is active or this pane has data-viewer-range. Remeasure real content after release.",
+    },
+  },
+  create(context) {
+    const page = context.filename.endsWith("ThreadsPage.tsx");
+    const source = context.sourceCode;
+    const reported = new Set();
+    function report(node = source.ast) {
+      if (!reported.has(node)) context.report({ node, messageId: "owner" });
+      reported.add(node);
+    }
+    const nodes = new Map();
+    const all = type => nodes.get(type);
+    const single = items => items.length === 1 ? items[0] : undefined;
+    function key(node) {
+      const k = node?.property ?? node?.key;
+      return k?.type === "Literal" ? k.value : !node?.computed ? k?.name : undefined;
+    }
+    const prop = (obj, name) => single(obj?.properties?.filter(p => key(p) === name) || [])?.value;
+    const attr = (el, name) => single(el?.attributes.filter(a => a.name?.name === name) || [])?.value;
+    const ancestor = (node, match) => source.getAncestors(node).reverse().find(match);
+    const fn = node => ancestor(node, n => /^(ArrowFunctionExpression|FunctionExpression|FunctionDeclaration)$/.test(n.type));
+    const fields = ["viewport", "content", "spacer"];
+
+    // Resolve simple aliases and destructuring lazily. A callback can be
+    // declared before the listener that identifies its event target.
+    const bindings = new Map();
+    const aliases = new Map();
+    const roles = new Map();
+    const receivers = new Set();
+    const destructured = new Map();
+    function bind(pattern, read) {
+      if (pattern?.type === "Identifier" && bindings.has(pattern)) aliases.set(bindings.get(pattern), read);
+      if (pattern?.type === "ObjectPattern") {
+        for (const p of pattern.properties) {
+          destructured.set(p, read);
+          bind(p.value, () => member(read(), key(p)));
+        }
+      }
+      if (pattern?.type === "ArrayPattern") {
+        pattern.elements.forEach((p, i) => bind(p, () => member(read(), i)));
+      }
+    }
+    function member(base, name) {
+      if (base === "refs" && fields.includes(name)) return name + "Ref";
+      if (name === "current" && typeof base === "string" && base.endsWith("Ref")) return base.slice(0, -3);
+      if (base === "event" && name === "currentTarget") return "viewport";
+      if (base === "entries" && typeof name === "number") return "entry";
+      if (base === "entry" && name === "target") return "viewport";
+      if (base === "spacer" && name === "style") return "spacerStyle";
+      if (["props", "signals"].includes(base) && name === "viewerCurrent") return "preview";
+      if (["viewport", "content", "spacer", "descendant"].includes(base) &&
+          ["firstElementChild", "lastElementChild", "children", "parentElement"].includes(name)) return "descendant";
+      if (base === "descendant" && typeof name === "number") return "descendant";
+    }
+    const resolving = new Set();
+    function value(node) {
+      if (!node || resolving.has(node)) return;
+      if (["ChainExpression", "TSAsExpression", "TSNonNullExpression"].includes(node.type)) return value(node.expression);
+      if (node.type === "ConditionalExpression" && node.consequent.value === null) return value(node.alternate);
+      if (node.type === "MemberExpression") return member(value(node.object), key(node));
+      if (node.type === "CallExpression" && ["querySelector", "closest"].includes(key(node.callee)) &&
+          ["viewport", "content", "descendant"].includes(value(node.callee.object))) return "descendant";
+      if (node.type === "ThisExpression" && receivers.has(fn(node))) return "viewport";
+      if (node.type === "CallExpression" && node.callee.name === "useCallback") return value(node.arguments[0]);
+      const id = bindings.get(node) || node;
+      if (roles.has(id)) return roles.get(id);
+      if (!aliases.has(id)) return id;
+      resolving.add(node);
+      const result = aliases.get(id)();
+      resolving.delete(node);
+      return result;
+    }
+
+    function handler(callback, role) {
+      const target = value(callback);
+      if (target?.params) {
+        bind(target.params[0], () => role);
+        if (role === "event" && target.type !== "ArrowFunctionExpression") receivers.add(target);
+      }
+      return target;
+    }
+    // A delegate can also be a direct wrapper such as () => reconcile().
+    function delegate(callback, role) {
+      const target = handler(callback, role);
+      const body = target?.body;
+      const stmt = body?.type === "BlockStatement" ? single(body.body) : null;
+      const call = stmt?.expression ?? stmt?.argument ?? body;
+      return call?.type === "CallExpression" ? value(call.callee) : target;
+    }
+    function checkPage(calls) {
+      const jsx = all("JSXOpeningElement");
+      const pane = single(jsx.filter(el => attr(el, "data-thread-pane") && fn(el)?.id?.name === "ThreadDetailTranscript"));
+      const oneChild = el => single(el?.parent.children.filter(n => n.type === "JSXElement") || []);
+      const content = oneChild(pane)?.openingElement;
+      const list = oneChild(content);
+      const spacer = list?.children.filter(n => n.type !== "JSXText" || n.value.trim()).at(-1)?.openingElement;
+      const hook = single(calls.filter(c => value(c.callee) === "hook"));
+      const mounted = single(jsx.filter(el => el.name.name === "ThreadDetailTranscript"));
+      const hold = single(calls.filter(c => value(c.callee) === "hold"));
+      const viewer = value(attr(mounted, "viewerCurrent")?.expression);
+      const dialog = single(jsx.filter(el => el.name.name === "AttachmentViewer"));
+      const visible = attr(dialog, "attachment")?.expression?.test?.left;
+      if (pane) bind(fn(pane).params[0], () => "props");
+      if (!hook || !pane || fn(hook) !== fn(pane) || !viewer || viewer !== value(visible) ||
+          viewer !== value(hold?.arguments[0]) ||
+          value(prop(hook.arguments[0], "viewerCurrent")) !== "preview") report(hook || pane);
+      if (hook) roles.set(hook, "refs");
+      if (!attr(pane, "className")?.value?.split(" ").includes("thread-transcript") ||
+          !attr(content, "className")?.value?.split(" ").includes("thread-gutter") ||
+          !spacer?.selfClosing || spacer.name.name !== "div" || attr(pane, "onScroll")) report(pane);
+
+      const parts = [pane, content, spacer];
+      for (const [i, el] of parts.entries()) {
+        const ref = value(attr(el, "ref")?.expression);
+        if (ref !== fields[i] + "Ref") report(el || pane);
+        // Old page-local refs must still expose every offending operation.
+        if (ref && typeof ref === "object") roles.set(ref, fields[i] + "Ref");
+      }
+      for (const el of jsx) {
+        if (parts.includes(el)) continue;
+        const ref = value(attr(el, "ref")?.expression);
+        if (!ref) continue;
+        if (fields.some(f => ref === f + "Ref")) report(el);
+        if (pane && source.getAncestors(el).includes(pane.parent)) roles.set(ref, "descendantRef");
+      }
+      if (attr(pane, "onScroll")) handler(attr(pane, "onScroll").expression, "event");
+    }
+    function checkHook(calls) {
+      const hook = single(all("FunctionDeclaration").filter(f =>
+        f.id?.name === "useTranscriptPosition" && f.parent.type === "ExportNamedDeclaration"));
+      const returned = hook && value(single(all("ReturnStatement").filter(r => fn(r) === hook))?.argument);
+      const refs = fields.map(name => value(prop(returned, name)));
+      if (!returned || new Set(refs).size !== 3 || refs.some(r => r?.type !== "CallExpression" ||
+          value(r.callee) !== "ref" || fn(r) !== hook)) report(returned || hook);
+      refs.forEach((ref, i) => { if (ref) roles.set(ref, fields[i] + "Ref"); });
+
+      const listeners = calls.filter(c => key(c.callee) === "addEventListener" &&
+        c.arguments[0]?.value === "scroll" && value(c.callee.object) === "viewport");
+      const listener = single(listeners);
+      const owner = delegate(listener?.arguments[1], "event");
+      if (!owner?.body || owner.async || owner.generator) report(listener || hook);
+
+      for (const type of ["ResizeObserver", "MutationObserver"]) {
+        const observer = single(all("NewExpression").filter(n => n.callee.name === type));
+        const targets = calls.filter(c => key(c.callee) === "observe" && value(c.callee.object) === observer);
+        const delivery = delegate(observer?.arguments[0], "entries");
+        const observes = role => targets.some(c => value(c.arguments[0]) === role);
+        const filter = prop(targets[0]?.arguments[1], "attributeFilter");
+        if (!observer || delivery !== owner || !observes("viewport") || (type === "ResizeObserver" ? !observes("content") :
+            targets.length !== 1 || prop(targets[0]?.arguments[1], "attributes")?.value !== true ||
+            single(filter?.elements || [])?.value !== "data-viewer-range")) report(observer || hook);
+      }
+      // Only the live copy refreshed by update(next) supplies the exclusion.
+      const update = single(all("Property").filter(p => p.method && key(p) === "update"))?.value;
+      const assignment = update && single(all("AssignmentExpression").filter(a =>
+        fn(a) === update && value(a.right) === value(update.params[0]) && a.operator === "="));
+      if (!assignment || !hook || value(assignment.left) !== value(hook.params[0])) report(update || hook);
+      else roles.set(bindings.get(assignment.left), "signals");
+      return owner;
+    }
+
+    // Only unconditional, leading returns in this same synchronous function
+    // count. A check on a caller or another element cannot protect a write.
+    function guarded(owner, node) {
+      if (!owner || fn(node) !== owner || owner.async || owner.body?.type !== "BlockStatement") return false;
+      let preview = false, marker = false;
+      function exclusion(test) {
+        if (test.type === "LogicalExpression" && test.operator === "||") {
+          exclusion(test.left);
+          exclusion(test.right);
+        }
+        if (key(test) === "viewerCurrent" && value(test.object) === "signals") preview = true;
+        if (test.type === "CallExpression" && key(test.callee) === "hasAttribute" &&
+            value(test.callee.object) === "viewport" && test.arguments[0]?.value === "data-viewer-range") marker = true;
+      }
+      for (const stmt of owner.body.body) {
+        if (stmt.range[1] > node.range[0]) break;
+        if (stmt.type === "VariableDeclaration" && stmt.kind === "const" &&
+            stmt.declarations.every(d => value(d.init) === "viewport")) continue;
+        if (stmt.type !== "IfStatement") break;
+        const branch = stmt.consequent;
+        if ((branch.type === "BlockStatement" ? branch.body.at(-1) : branch)?.type !== "ReturnStatement") break;
+        exclusion(stmt.test);
+        if (preview && marker) return true;
+      }
+      return false;
+    }
+
+    function checkOperations(owner) {
+      let writes = 0, resizes = 0;
+      function inspect(node, receiver, name) {
+        const parent = node.parent;
+        const write = (parent.type === "AssignmentExpression" && parent.left === node) ||
+          parent.type === "UpdateExpression";
+        const inOwner = () => guarded(owner, node);
+        if (["viewport", "content"].includes(receiver) && name === "scrollHeight" && !inOwner()) report(node);
+        if (receiver === "viewport" && name === "scrollTop" && write) {
+          writes++;
+          if (!inOwner() || parent.operator !== "=" || writes > 1) report(node);
+        }
+        if (receiver === "spacerStyle" && name === "height" && write) {
+          const cleanup = key(fn(node)?.parent) === "disconnect" && parent.operator === "=" &&
+            parent.right.value === "" && node.object?.object?.type === "Identifier";
+          if (!cleanup) {
+            resizes++;
+            if (!inOwner() || parent.operator !== "=") report(node);
+          }
+        }
+        if (["viewport", "content", "spacer", "descendant"].includes(receiver) &&
+            ["scroll", "scrollBy", "scrollTo", "scrollIntoView"].includes(name) &&
+            (node.type === "Property" || parent.type === "CallExpression" && parent.callee === node)) report(node);
+      }
+      for (const node of all("MemberExpression")) inspect(node, value(node.object), key(node));
+      for (const [p, read] of destructured) inspect(p, read(), key(p));
+      if (!page && (!writes || !resizes)) report(owner?.body);
+    }
+
+    function check() {
+      for (const scope of source.scopeManager.scopes) {
+        for (const variable of scope.variables) {
+          for (const id of variable.identifiers) bindings.set(id, variable);
+          for (const ref of variable.references) bindings.set(ref.identifier, variable);
+        }
+      }
+      for (const spec of all("ImportSpecifier")) {
+        const from = spec.parent.source.value;
+        if (from === "./useTranscriptPosition" && spec.imported.name === "useTranscriptPosition")
+          roles.set(bindings.get(spec.local), "hook");
+        if (from === "./useViewerFullscreen" && spec.imported.name === "useViewerScrollRange")
+          roles.set(bindings.get(spec.local), "hold");
+        if (from === "react" && spec.imported.name === "useRef") roles.set(bindings.get(spec.local), "ref");
+      }
+      for (const f of all("FunctionDeclaration")) if (f.id) roles.set(bindings.get(f.id), f);
+      for (const decl of all("VariableDeclarator")) bind(decl.id, () => value(decl.init));
+      const calls = all("CallExpression");
+      const owner = page ? checkPage(calls) : checkHook(calls);
+      for (const c of calls) {
+        if (key(c.callee) === "addEventListener" && value(c.callee.object) === "viewport") {
+          handler(c.arguments[1], "event");
+        }
+      }
+      checkOperations(owner);
+    }
+    const types = ["FunctionDeclaration", "VariableDeclarator", "ImportSpecifier", "JSXOpeningElement",
+      "ReturnStatement", "CallExpression", "NewExpression", "Property", "AssignmentExpression", "MemberExpression"];
+    return {
+      ...Object.fromEntries(types.map(type => {
+        nodes.set(type, []);
+        return [type, node => { nodes.get(type).push(node); }];
+      })),
+      "Program:exit": check,
+    };
+  },
+};
+
 export default tseslint.config(
+  {
+    files: ["src/features/threads/ThreadsPage.tsx", "src/features/threads/useTranscriptPosition.ts"],
+    plugins: { transcript: { rules: { position: transcriptPosition } } },
+    rules: { "transcript/position": "error" },
+  },
   {
     files: ["public/thread-viewer-v1.html"],
     // The fixed receiver is one inline script. Preserve source coordinates.

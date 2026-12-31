@@ -815,6 +815,9 @@ export function ThreadsPage(): JSX.Element {
   // Ownership generation: a submission may only mutate the view's state while
   // it is still the origin (no thread switch / unmount in between).
   const submissionGenRef = useRef(0);
+  // A successful send here can precede or follow its canonical message.
+  // Another tab can send as the same speaker without moving this reader.
+  const [localSendCount, setLocalSendCount] = useState(0);
 
   useEffect(() => {
     // Any destination change — thread AND/OR org, including an org switch that
@@ -841,6 +844,10 @@ export function ThreadsPage(): JSX.Element {
   // keeps the legacy flow until it is sent or cleared.
   const largeUploads = useLargeUploadsEnabled(slug);
   const targetGeneration = useTargetGeneration();
+  // A late success from a different target must not move the replacement pane.
+  // This fence applies only to the transcript signal, never to send or upload.
+  const readerGeneration = useRef(0);
+  useLayoutEffect(() => () => { readerGeneration.current += 1; }, [slug, threadId, targetGeneration]);
   const uploadDraftKey = `${targetGeneration ?? ''}:${slug ?? ''}:${threadId ?? ''}`;
   const [queueDraftKey, setQueueDraftKey] = useState<string | null>(null);
   useEffect(() => {
@@ -893,6 +900,7 @@ export function ThreadsPage(): JSX.Element {
     const capturedThreadId = threadId;
     const generation = submissionGenRef.current;
     const isCurrent = () => submissionGenRef.current === generation;
+    const reader = readerGeneration.current;
     // F4: freeze the draft, Ready-row selection and controls from the first
     // async boundary (naming preflight), not only from the send request.
     if (!controller.freeze()) throw new Error('send_blocked');
@@ -937,6 +945,13 @@ export function ThreadsPage(): JSX.Element {
           namingComparison: payload.naming?.comparison,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       },
+      onCommitted: (receipt) => {
+        // The controller consumes this continuation once, including after
+        // Check message status or Send again. Never follow a departed send.
+        if (!isCurrent() || reader !== readerGeneration.current || controller.isDetached ||
+            controller.targetStale() || receipt.threadId !== capturedThreadId) return;
+        setLocalSendCount(count => count + 1);
+      },
     });
     if (outcome.outcome === 'committed') return;
     if (outcome.outcome === 'failed' && isCurrent()) {
@@ -961,6 +976,7 @@ export function ThreadsPage(): JSX.Element {
     const capturedThreadId = threadId;
     const generation = (submissionGenRef.current += 1);
     const isCurrent = () => submissionGenRef.current === generation;
+    const reader = readerGeneration.current;
     // Run-owned snapshot of the retained ref/name maps. Every read below uses
     // this copy only. Composer selection ids restart at `sel-1` on remount, so
     // reading the shared view maps after an await could otherwise substitute a
@@ -1043,6 +1059,7 @@ export function ThreadsPage(): JSX.Element {
         destination: { slug: capturedSlug, threadId: capturedThreadId },
       } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
       if (isCurrent()) {
+        if (reader === readerGeneration.current) setLocalSendCount(count => count + 1);
         attachmentRefsRef.current.clear();
         attachmentNamesRef.current.clear();
         setPendingAttachments([]);
@@ -1284,6 +1301,7 @@ export function ThreadsPage(): JSX.Element {
     <>
       {threadId ? (
         <DetailColumn
+          localSendCount={localSendCount}
           loading={activeThread.isLoading}
           errored={activeThread.isError || !activeThread.data}
           thread={activeThread.data}
@@ -1432,6 +1450,7 @@ export function ThreadsPage(): JSX.Element {
 /* ------------------------------------------------------------------ */
 
 interface DetailColumnProps {
+  localSendCount: number;
   loading: boolean;
   errored: boolean;
   threadId: string | undefined;
@@ -1476,6 +1495,7 @@ interface DetailColumnProps {
 }
 
 function DetailColumn({
+  localSendCount,
   loading,
   errored,
   threadId,
@@ -1756,6 +1776,9 @@ function DetailColumn({
           <PinErrorBanner message={pinError} />
           <div className="max-h-96 min-h-32 flex-1 overflow-auto md:max-h-none md:min-h-0">
             <ThreadDetailTranscript
+              viewerCurrent={viewerCurrent}
+              targetGeneration={targetGeneration}
+              localSendCount={localSendCount}
               messages={messages}
               loading={messagesLoading}
               slug={slug}
@@ -2118,6 +2141,9 @@ function DetailColumn({
 /* ------------------------------------------------------------------ */
 
 interface TranscriptProps {
+  viewerCurrent: boolean;
+  targetGeneration: string | null;
+  localSendCount: number;
   messages: ThreadMessage[];
   loading: boolean;
   slug?: string;
@@ -2134,10 +2160,23 @@ interface TranscriptProps {
   attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
 }
 
-function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
+// MentionTextarea measures at height:auto on every value change. A picker
+// selection has no native input event and the final height can be unchanged.
+// Only report completed measurements, never unrelated style changes.
+function observeDraftMeasurements(footer: Element, measured: () => void) {
+  const observer = new MutationObserver(records => {
+    if (records.some(({ target, oldValue }) =>
+      target instanceof HTMLTextAreaElement && footer.contains(target) &&
+      /(?:^|;)\s*height:\s*auto\s*(?:;|$)/.test(oldValue ?? '') && target.style.height !== 'auto'
+    )) measured();
+  });
+  observer.observe(footer, { subtree: true, attributeFilter: ['style'], attributeOldValue: true });
+  return () => observer.disconnect();
+}
+
+function ThreadDetailTranscript({ viewerCurrent, targetGeneration, localSendCount, messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
-  const { viewport, spacer: endRef } = useTranscriptPosition(`${slug}/${threadId}`, messages.length > 0);
   // Re-renders the day separators when the local date rolls over.
   const todayKey = useLocalDayKey();
 
@@ -2176,21 +2215,24 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     () => new Set([...pairLiveAgents, ...inferredInFlight.map((s) => s.agent_name)]),
     [pairLiveAgents, inferredInFlight],
   );
-  const inFlightKey =
-    pairLive.map((e) => `${e.agent_name}:${e.state}`).join(',') +
-    '|' +
-    inferredInFlight.map((s) => `${s.agent_name}:${s.purpose}:${s.status}`).join(',');
+  // Match the rendered tail order. A new range can reuse the same DOM node.
+  const inFlightKeys = [
+    ...pairLive.map((e) => JSON.stringify([
+      'pair', e.agent_name, e.state, e.from_seq, e.through_seq, e.coalesced_message_count, e.started_at,
+    ])),
+    ...inferredInFlight.map((s) => JSON.stringify(['inferred', s.agent_name, s.purpose, s.status, s.started_at])),
+  ];
 
   const typingAria = (agent: string, working: boolean) =>
     working
       ? t('threads.page.typing.replyingAria', { agent })
       : t('threads.page.typing.queuedAria', { agent });
 
-  useEffect(() => {
-    if (typeof endRef.current?.scrollIntoView === 'function') {
-      endRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [messages.length, inFlightKey, endRef]);
+  const rows = buildTranscriptRows(messages);
+  const { viewport, content, spacer } = useTranscriptPosition({
+    slug, threadId, targetGeneration, viewerCurrent, localSendCount, count: messages.length, inFlightKeys,
+    rowCount: rows.length, observeDraftMeasurements,
+  });
 
   // Error with retry for messages
   if (loading && messages.length === 0) {
@@ -2209,7 +2251,6 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     );
   }
 
-  const rows = buildTranscriptRows(messages);
   const formatTime = (iso: string) => messageTime(locale, iso);
   const formatTitle = (iso: string) => localeTimestamp(locale, iso);
 
@@ -2222,7 +2263,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
     // (position:absolute) speaker/system-event labels; without it they escape
     // to the initial containing block and window-scroll the whole app (MEM-116).
     <div ref={viewport} data-thread-pane="" className="thread-transcript @container relative h-full overflow-auto">
-      <div className="thread-gutter pt-1 pb-5 @xl:pt-2 @xl:pb-7">
+      <div ref={content} className="thread-gutter pt-1 pb-5 @xl:pt-2 @xl:pb-7">
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
         {rows.map((row, i) => {
           if (row.type === 'day') {
@@ -2376,7 +2417,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
             </div>
           </div>
         ))}
-        <div ref={endRef} />
+        <div ref={spacer} />
       </div>
       </div>
     </div>

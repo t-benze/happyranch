@@ -187,9 +187,12 @@ sentences) to stay in parity with the audit row shapes.
   width or the 56px icon rail. Below `md` it always uses the compact
   `w-rail-narrow` (56px) layout without the toggle, retaining accessible
   names via `sr-only` and preserving the desktop choice. When the rail moves,
-  the detail transcript keeps a fitting or bottom-aligned conversation at
-  the end. Otherwise it preserves the reading offset of the first visible
-  turn, restoring it after any shrinkage that would hide that turn.
+  the detail transcript keeps a fitting conversation or a reader following
+  the latest messages at the end. A paused reader keeps the first visible
+  turn at its offset, restoring it after any shrinkage that would hide
+  that turn. Temporary space needed to keep the turn visible does not
+  count toward the end. While an attachment preview or its range marker
+  holds the transcript, defer these adjustments until both are gone.
   The ThreadsPage header tabs+filter row wraps (`flex-wrap`) with the filter
   going full-width below `sm`, so the thread list is readable and actionable
   at 375x812 with no sliver/clip/overflow; OPEN and ARCHIVED buckets share

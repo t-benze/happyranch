@@ -6134,18 +6134,35 @@ Public-unexposed mentions_json, authentic debt/outage and genuine task/dream/cal
 proof require actual evidence and cannot be inferred from static/mock checks.
 
 Thread detail stacks its conversation/composer and properties below the medium
-breakpoint. The transcript has bounded scrolling; all properties and participant
-controls remain reachable in the detail scroll area. At desktop widths the
-properties retain their fixed rail. Resizing, changing locale and toggling the
-sidebar preserve the mounted composer, draft, attachments and selection without
-submitting a message. As the conversation width changes, the inner transcript
-keeps the first visible turn at its offset, even if only a few pixels remain.
-If the turn shrinks out of view, its last line stays visible and the original
-offset returns when space allows. A transcript that fits or is scrolled to
-the end follows the bottom. A reader at the top of a scrollable transcript
-stays at the top. The transcript and composer share continuous side padding
-between 14px and 28px. Leaving detail still follows the existing inbox scroll
-and per-thread draft rules.
+breakpoint. Properties and participant controls remain reachable in the detail
+scroll area. At desktop widths the properties retain their fixed rail. Resizing,
+changing locale and toggling the sidebar preserve the mounted composer, draft,
+attachments and selection without submitting a message. The transcript and
+composer share continuous side padding between 14px and 28px. Leaving detail
+still follows the existing inbox scroll and per-thread draft rules.
+
+Only the inner transcript follows messages and reply activity. It opens at
+the latest message even as a restored draft grows. Scrolling up pauses
+following. Reaching the end of the actual conversation or successfully
+sending in this conversation resumes it. A taller pane or a disappearing
+typing indicator can also bring the end into view.
+
+As the width changes, a fitting conversation or a reader following the end
+stays at the end. A reader at the top of a scrollable transcript stays there.
+Otherwise the first visible turn keeps its offset, even if only a few pixels
+remain. If the turn shrinks out of view, its last line stays visible and the
+original offset returns when space allows. Temporary space below the last
+row lets the reader keep that position. Reaching the edge of this space
+does not resume following.
+
+An open attachment preview suspends automatic positioning and preserves
+the reader's intent. Closing the preview restores focus to its opener, but
+the pane may still have a temporary viewer range. Once the preview is closed
+and the pane's `data-viewer-range` marker is gone, `useTranscriptPosition`
+remeasures the conversation, excluding temporary space. A reader following
+the end catches up with new messages. A paused reader keeps their place
+unless they reach the real end. Scrolling during release takes precedence.
+
 The composer (THR-376) sits in the same 768px centred column as the transcript
 under a top border; it keeps the auto-growing textarea, attach, @mention, Stop
 (abort every in-flight reply, shown with visible "Stop" text) and send controls,
