@@ -4469,8 +4469,10 @@ parser fallback cannot supply this proof. Preserve distinct manager
 and passive feedback failures when both appear in the same join.
 To verify a past join, reproduce the display from each child's latest
 task-wide result. A prior delegation can supply the displayed confidence
-after the next session fails without a POST. Require separate evidence
-for that session's failure and retirement. Match the entire earlier
+after the next session fails without a POST. If the decision instead
+produced a later system feedback row, display its zero. Verify the
+[feedback and terminal evidence](contracts/task-orchestration.md#workflow-continuation-terminality-s6a)
+separately, including cancellation before the retry. Match the entire earlier
 batch, including any never-started siblings, before a repeated delegate
 or a new one-member chain can return.
 

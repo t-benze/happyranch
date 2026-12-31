@@ -998,6 +998,19 @@ the previous delegation's 63 and the absent result's 80. Reverse release
 and subscription when the manager closes last. Check the subsequent
 stop and direct feedback without another join.
 
+In `ordinary_failures`, check a child manager's bound 63 followed by a
+system zero, then either a new failed turn without a POST or cancellation
+before the retry. Compare the saved and rendered [80, 0] join and the
+direct children at both manager inputs. Require one join and clear,
+the original step-five claim and an idle reopen. Interleave a plain
+rejection between two marked corrections and challenge each marker,
+cost and timestamp separately. Include late direct feedback after a
+rolled-back advance. Move only the feedback audit before its delegate
+and verify that terminal proof still succeeds while pairing fails at
+selection, before preparation and inside the claim writer. Exercise
+both the tagged put and the untagged take. Change old producer custody
+separately at the refusal writers and preserve any committed debit.
+
 Hold an unrelated queue reservation across selection, revalidation,
 preparation, claim and the two refusal writers separately. Exercise the
 actual tagged callback and a change to old custody alone before staging.

@@ -1636,6 +1636,305 @@ class _Dispatch:
             self.prior_spawns.add(marker)
         return True
 
+    def feedback_display(self, task: dict, events: list, member: tuple, latest: int) -> tuple:
+        """Pair the two ordered streams on this task. Plain feedback has no result pointer."""
+        from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
+        from runtime.models import NextStep
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_feedback_pair'
+        key, sid, current, terminal, agent = member[:5]
+
+        def emitted(stamp: str) -> None:
+            try:
+                _attachment_emitted_timestamp(stamp)
+            except ValueError as exc:
+                raise ValueError('ordinary_feedback_timestamp') from exc
+
+        self.budget.work(4 * len(events))
+        self.budget.reserve(512 * len(events))
+        intervals = []
+        for event in events:
+            if event['action'] == 'session_start':
+                intervals.append([])
+            if event['action'] in ('session_start', 'session_end', 'completion_report', 'orchestration_step'):
+                _require(intervals, code)
+                intervals[-1].append(event)
+        _require(task['task_type'] == 'task' and sid and intervals
+                 and len(intervals) == task['orchestration_step_count']
+                 and intervals[-1][0]['payload']['session_id'] == sid, code)
+        # The last no-POST interval was independently settled by join_member.
+        # A pending cancellation instead retains the preceding report's SID.
+        if current is None:
+            _require(len(intervals[-1]) == 2, code)
+            terminal = intervals.pop()[0]['id']
+        else:
+            _require(task['status'] == 'cancelled', code)
+        _require(intervals and intervals[-1][-1]['id'] < terminal, code)
+        results = self.rows('task_results', 'task_id=?', (key,), selected_index='idx_cleanup_results_task_agent_id')
+        self.budget.work(len(results))
+        self.budget.reserve(512 * len(results))
+        seen, pairs = set(), []
+        pos = marked = 0
+        reader = _BindingRead(self.db, self.conn, self.budget)
+        for number, interval in enumerate(intervals, 1):
+            self.budget.step()
+            _require(pos < len(results), code)
+            post = results[pos]
+            pos += 1
+            session = interval[0]['payload']['session_id']
+            _require(session and session not in seen and post['id'] > 0 and post['status'] == 'completed'
+                     and len(interval) >= 3 and interval[1]['action'] == 'session_end'
+                     and 'session_id' not in interval[1]['payload'] and interval[2]['action'] == 'completion_report', code)
+            seen.add(session)
+            steps = interval[3:]
+            _require(all(e['action'] == 'orchestration_step' and e['agent'] == 'orchestrator'
+                         and type(e['payload']['decision']) is dict for e in steps), code)
+            if not steps or steps[-1]['payload']['decision']['action'] != 'feedback':
+                # An earlier ordinary turn has no system row. It cannot
+                # supply a marker or stand in for the final rejection.
+                _require(number < len(intervals) and post['session_id'] == session and post['agent'] == agent
+                         and all(e['payload']['step_number'] == number
+                                 and e['payload']['decision']['action'] != 'feedback'
+                                 and 'attachment_correction' not in e['payload'] for e in steps), code)
+                continue
+            _require(pos < len(results), code)
+            row, feedback = results[pos], steps[-1]
+            pos += 1
+            binding = reader.get_authority_policy_v2_session_binding(
+                root_task_id=key, manager_agent=agent, manager_session_id=session)
+            self.legacy_binding(key, agent, session, binding is not None)
+            if binding is not None:
+                _require(binding.team == task['team'], code)
+                reader._authenticate_v2_session_binding_uncommitted(binding)
+            turn = dict(task, current_session_id=session, status='in_progress', orchestration_step_count=number)
+            report, completed, _ = self.report(turn, post, interval, manager=True, settled=True)
+            if post['decision_json'] is None:
+                _require(binding is None and report.decision is None, code)
+                decision = NextStep(**_strict_object(report.output_summary.strip(), self.budget))
+            else:
+                _strict_object(post['decision_json'], self.budget)
+                decision = report.decision
+                _require(decision is not None, code)
+            reason = row['output_summary']
+            _require(post['id'] < row['id'] and row['agent'] == agent and row['session_id'] == ''
+                     and row['status'] == 'completed' and row['confidence_score'] == 0
+                     and type(reason) is str and reason and row['risks_flagged'] == '[]'
+                     and all(row[k] is None for k in ('decision_json', 'verdict', 'waiting_on_job_ids',
+                         'local_ci', 'learnings', 'duration_seconds', 'token_count', 'output_dir')), code)
+            # REAL costs are outside the ordinary row projection. A PK
+            # null check suffices here, without fetching an untrusted cost.
+            self.absent('task_results WHERE id=? AND estimated_cost IS NOT NULL', row['id'])
+            emitted(row['created_at'])
+            expected = dict(step_number=number, decision=dict(action='feedback', reason=reason))
+            trigger = ()
+            if decision.action in ('workflow_control', 'workflow_wait'):
+                _require(len(steps) == 1 and completed < feedback['id'] and reason ==
+                         'workflow_run_not_owned: control/wait requires an admitted owned @2 run; no workflow effect applied', code)
+            else:
+                _require(decision.action in ('delegate', 'fanout') and len(steps) == 2
+                         and completed < steps[0]['id'] < feedback['id']
+                         and same(steps[0]['payload'], dict(step_number=number,
+                             decision=decision.model_dump(exclude_none=True))), code)
+                if 'attachment_correction' in feedback['payload']:
+                    marked += 1
+                    error = feedback['payload']['attachment_correction']['error_code']
+                    _require(marked <= 2 and report.decision is not None, code)
+                    expected['attachment_correction'] = dict(version=1, opportunity=marked,
+                        accepted_result_id=post['id'], accepted_session_id=session,
+                        feedback_result_id=row['id'], error_code=error)
+                    stamp = _one(self.rows('audit_log', 'id=?', (feedback['id'],), ('timestamp',)), code)
+                    emitted(stamp['timestamp'])
+                    emitted(post['created_at'])
+                    self.attachment_reason(decision, error, reason)
+                elif reason.endswith('; no next leg created'):
+                    trigger = self.feedback_chain(turn, decision, steps[0]['id'], post['id'], feedback, row)
+                else:
+                    self.initial_reason(turn, decision, steps[0]['id'], feedback['id'], reason)
+            _require(same(feedback['payload'], expected), code)
+            pairs.append((session, post['id'], completed, steps[0]['id'], feedback['id'], row['id'], reason, trigger))
+        _require(pos == len(results) and pairs and results[-1]['id'] == latest
+                 and (current is None and sid not in seen or current == results[-2]['id']), code)
+        return (latest, tuple(pairs)), dict(verdict=None, confidence_score=0)
+
+    def feedback_chain(self, turn: dict, decision: Any, step: int, accepted: int, feedback: dict, row: dict) -> tuple:
+        """The clear replaced the note, then a later terminal write replaced it again."""
+        code = 'ordinary_chain_feedback'
+        _require(decision.action == 'delegate' and decision.then, code)
+        prior = _Dispatch(self.db, self.conn, dict(turn, note=row['output_summary']), self.budget)
+        prior.prior_allocation = True
+        prior.source_events = prior.audits(prior.source)
+        changes = prior.rows('audit_log', "task_id=? AND id>? AND id<? AND action IN "
+                             "('chain_auto_advance','fanout_spawned','fanout_join')",
+                             (prior.source, step, feedback['id']), ('id', 'agent', 'action', 'payload'),
+                             selected_index='idx_audit_log_task_id')
+        _require(len(changes) < len(decision.then), code)
+        for change in changes:
+            change['payload'] = _strict_object(change['payload'], self.budget)
+        current = prior.current_chain(step)
+        first = changes[0]['payload']['triggering_child_id'] if changes else _one(current, code)
+        members, selections, policy, action = prior.chain_members(decision, step, changes, first)
+        _require(current == [m[0] for m in members] and members[-1][2]
+                 and accepted < members[-1][2] < row['id'], code)
+        prior.archived_feedback(prior.task, action, members, feedback, '', step, selections)
+        self.retired.update(prior.retired)
+        self.inner_members.extend(members)
+        return tuple(members), policy, tuple(prior.join_selection(*s, tuple(current) if not i else ())
+                                             for i, s in enumerate(selections))
+
+    def attachment_reason(self, decision: Any, error: str, reason: str) -> None:
+        """Match only native emissions at a declared reference, without reopening uploaded files."""
+        from runtime.infrastructure.task_attachment_store import (
+            TaskAttachmentInvalidName, TaskAttachmentUnsupportedType, resolve_content_type,
+            sanitize_display_name, validate_storage_key,
+        )
+        from runtime.orchestrator.run_step import _attachment_feedback_text
+
+        code = 'ordinary_feedback_attachment'
+        fanout = decision.action == 'fanout'
+        seen = set()
+        for i, child in enumerate(decision.children if fanout else [decision]):
+            self.budget.work(1 + len(child.then))
+            for j, leg in enumerate((child, *child.then)):
+                refs = leg.attachments or []
+                if not refs:
+                    continue
+                path = f'children[{i}].' + (f'then[{j-1}].' if j else '') + 'attachments' if fanout else None
+                self.budget.reserve(8192 + 256 * len(refs))
+                if len(refs) > 5:
+                    _require(error == 'too_many_attachments'
+                             and reason == _attachment_feedback_text(dict(code=error, max=5), path), code)
+                    return
+                for ref in refs:
+                    self.budget.step()
+                    key = validate_storage_key(ref.storage_key)
+                    detail = dict(code=error, storage_key=key)
+                    if key in seen:
+                        _require(error == 'duplicate_attachment' and reason == _attachment_feedback_text(detail, path), code)
+                        return
+                    seen.add(key)
+                    if error == 'attachment_already_claimed':
+                        links = self.rows('task_attachments', 'storage_key=?', (key,), ('task_id',))
+                        if links:
+                            detail['task_id'] = _one(links, code)['task_id']
+                            if reason == _attachment_feedback_text(detail, path):
+                                return
+                    if error == 'task_attachment_not_found' and reason == _attachment_feedback_text(detail, path):
+                        return
+                    try:
+                        resolve_content_type(sanitize_display_name(ref.display_name or 'attachment'), None)
+                    except (TaskAttachmentInvalidName, TaskAttachmentUnsupportedType) as exc:
+                        actual = ('invalid_attachment_display_name' if isinstance(exc, TaskAttachmentInvalidName)
+                                  else 'unsupported_attachment_type')
+                        _require(error == actual and reason == _attachment_feedback_text(dict(code=actual), path), code)
+                        return
+        _require(False, code)
+
+    def initial_reason(self, turn: dict, decision: Any, step: int, feedback: int, reason: str) -> None:
+        """Match the rejection to the submitted legs. Historical configuration is not today's roster."""
+        from runtime.infrastructure.db.tasks import InvalidLineage
+        from runtime.orchestrator.run_step import _reviewer_omitted_expectation_error
+
+        code = 'ordinary_feedback_reason'
+        fanout = decision.action == 'fanout'
+        label = 'fan-out' if fanout else 'delegation'
+        children = decision.children if fanout else [decision]
+        self.budget.reserve(4096 + 16 * len(reason))
+        targets, attributes = [], {}
+        for i, child in enumerate(children):
+            self.budget.work(1 + len(child.then))
+            if reason.startswith('Invalid revisit_of_task_id: '):
+                # This manager is itself a child. A remote predecessor
+                # cannot lead into the root supersession walk.
+                retry = _RetryRead(self.db, self.conn, self.budget, ()).verify_retry_link(
+                    turn['id'], child.agent, child.revisit_of_task_id)
+                if isinstance(retry, InvalidLineage):
+                    prefix = f'fanout child {i + 1}: ' if fanout else ''
+                    precheck = (f'{prefix}FAILED child retry for {child.agent!r}: {retry.reason} '
+                                '(revisit_of_task_id required and must identify a valid failed predecessor)')
+                    _require(any(reason == (f'Invalid revisit_of_task_id: {detail}. When re-delegating to an agent '
+                        'with a FAILED child under this parent, you MUST set revisit_of_task_id to that failed '
+                        "predecessor's task id.") for detail in (precheck, retry.reason)), code)
+                    return
+            for j, leg in enumerate((child, *child.then)):
+                if (j or child.then) and leg.expect_verdict is None and reason == (
+                        f'Invalid {label}: {_reviewer_omitted_expectation_error(leg.agent)} '
+                        'Correct the decision and re-submit with expect_verdict: "APPROVE" on the reviewer leg.'):
+                    return
+                if (not fanout or not j) and leg.agent and leg.agent != turn['assigned_agent']:
+                    targets.append(leg.agent)
+                if 'attributes' in leg.model_fields_set:
+                    path = (f'children[{i}].' if fanout else '') + (f'then[{j-1}].' if j else '')
+                    attributes[path + 'attributes'] = leg.attributes
+                if leg.model_fields_set & {'model', 'reasoning_effort'} or not j and child.revisit_of_task_id:
+                    where = f'fanout child {i + 1}' if fanout else 'delegate first leg'
+                    if j:
+                        where += f' then leg {j}'
+                    if (reason.startswith(f'Invalid model/effort on {where} ({leg.agent}): ')
+                            and '. Valid options for executor ' in reason
+                            and reason.endswith('. Correct the selection or clear it with null.')):
+                        return
+        if reason.startswith('Invalid task attributes: '):
+            self.initial_attributes(turn, attributes, step, feedback, reason)
+            return
+        # Scope failures preserve the rejected subsequence, including repeats.
+        owner = turn['assigned_agent']
+        action = 'fan-out' if fanout else 'delegate'
+        if reason.endswith(f" You may only {action} sub-tasks to yourself ({owner!r}), or escalate."):
+            parts = '; '.join(f'{name!r} (non-manager owners may only delegate to themselves)' for name in targets)
+            _require(parts and reason == (f'Invalid {label}: {parts}. You may only {action} sub-tasks '
+                                          f'to yourself ({owner!r}), or escalate.'), code)
+            return
+        prefix = f"Invalid {label}: you are on team {turn['team']!r}, but "
+        suffix = '. Pick agents on your own team or yourself, or escalate.'
+        _require(reason.startswith(prefix) and reason.endswith(suffix), code)
+        remaining = iter(targets)
+        for part in reason[len(prefix):-len(suffix)].split('; '):
+            self.budget.step()
+            target = next((name for name in remaining if part.startswith(f'{name!r} (')), None)
+            _require(target and (part == f'{target!r} (not on a team)' or
+                     part.startswith(f"{target!r} (on team '") and part.endswith("')") and
+                     part != f"{target!r} (on team {turn['team']!r})"), code)
+
+    def initial_attributes(self, turn: dict, attributes: dict, step: int, feedback: int, reason: str) -> None:
+        """A single possible definition snapshot must explain every initial field error."""
+        from runtime.task_attributes import AttributeValidationError, validate_values
+
+        code = 'ordinary_feedback_reason'
+        known = {}
+        for values in attributes.values():
+            if type(values) is dict:
+                for key in values:
+                    self.budget.step()
+                    if self.rows('task_attribute_key_owners', 'key=?', (key,), ('definition_id',)):
+                        known[key] = None
+        histories, order = self.proposal_versions(known)
+        low, high, _, _ = self.validation_bounds(histories, order, step, feedback, step, feedback,
+                                                  {self.source, turn['id']})
+        current = {}
+        for cut in range(high + 1):
+            self.budget.step()
+            if cut:
+                _, definition, version = order[cut - 1]
+                current[definition] = histories[definition][1][version - 1]
+            if cut < low:
+                continue
+            errors = {}
+            for path, values in attributes.items():
+                self.budget.step()
+                if type(values) is not dict:
+                    errors[path] = ['expected_object']
+                    continue
+                self.budget.work(len(values) + len(current))
+                self.budget.reserve(2048 * (len(values) + len(current)))
+                try:
+                    validate_values(values, current.values())
+                except AttributeValidationError as exc:
+                    errors.update({f'{path}.{key}': failures for key, failures in exc.errors.items()})
+            if errors and reason == f'Invalid task attributes: {errors}':
+                return
+        _require(False, code)
+
     def join_display(self, member: tuple, selection: tuple, report: Any, joined: int) -> tuple:
         """Match the writer's task-wide latest row without using it to settle the current SID."""
         code = 'ordinary_history'
@@ -1650,6 +1949,13 @@ class _Dispatch:
             return None, None
         row = _one(latest, code)
         _require(row['agent'] == task['assigned_agent'], code)
+        if row['session_id'] == '':
+            return self.feedback_display(task, events, member, row['id'])
+        if task['task_type'] == 'task':
+            # A missing system row must not silently fall back to its POST.
+            last = max((e['id'] for e in events if e['action'] == 'completion_report'), default=0)
+            _require(not any(e['action'] == 'orchestration_step' and e['id'] > last
+                             and e['payload']['decision']['action'] == 'feedback' for e in events), code)
         if current is not None:
             _require(row['id'] == current and row['session_id'] == sid, code)
         else:
@@ -1713,8 +2019,8 @@ class _Dispatch:
                 'task_cancelled', 'orchestration_step') for e in selection[2]), code)
             self.budget.reserve(4096 + 16 * sum(len(v) for v in task.values() if type(v) is str))
             children.append(SimpleNamespace(**dict(task, status=TaskStatus(task['status']))))
-            display_id, reports[cid] = self.join_display(member, selection, report, joined['id'])
-            members.append((*member, display_id))
+            display, reports[cid] = self.join_display(member, selection, report, joined['id'])
+            members.append((*member, display))
             selections.append(selection)
         # Only an earlier winner needs *all* of its producers retired.
         # The current join can still be waiting on its closing producer.

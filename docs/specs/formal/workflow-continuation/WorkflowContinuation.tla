@@ -1,5 +1,5 @@
 ------------------------ MODULE WorkflowContinuation ------------------------
-EXTENDS Naturals, FiniteSets, TLC
+EXTENDS Naturals, FiniteSets, Sequences, TLC
 CONSTANTS Runs, Capacity, OwnRead, Reserve, SummedReservation, ReturnCompletesSource
 VARIABLE handoff
 VARIABLES phase, batch, results, receipts, released, closed, recovered,
@@ -106,30 +106,43 @@ StoppedChains == {"cancelled","retiredStop","soleStop","innerCancelled","admissi
 Fanouts == {"fanout","manager","carrier","managerDenied","legacyDenied","managerNoReport",
             "innerCancelled","admissionFailed","carrierFeedback"}
 OriginalKinds == {"then","final","soleMatch","soleMismatch","mismatch","rollback","failed"} \cup Fanouts \cup StoppedChains
-\* The first claim has already cleared this batch. Its old manager
-\* never posted on the failing turn, even when a prior result exists.
+\* The first claim already cleared this batch. Results are in task order.
+\* A new failed turn has no scoped POST. Cancellation before the retry
+\* keeps the last posted turn. Neither can claim the system row as a POST.
 Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           spawned |-> <<"cancel","worker","exhausted">>,
           joined |-> <<"cancel","worker","exhausted">>, retired |-> TRUE,
-          latest |-> <<0>>, displayed |-> 0, ended |-> TRUE]
+          results |-> <<0>>, displayed |-> 0, ended |-> TRUE,
+          scoped |-> <<0>>, cancelled |-> FALSE, ordered |-> TRUE, marks |-> <<>>]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
-                  !.latest = <<63>>, !.displayed = 63]
-AbsentReport == [FailedManager EXCEPT !.latest = <<>>, !.displayed = 80]
+                  !.results = <<63>>, !.displayed = 63, !.scoped = <<>>]
+AbsentReport == [FailedManager EXCEPT !.results = <<>>, !.displayed = 80]
+RetryFailed == [FailedManager EXCEPT !.results = <<63,0>>, !.displayed = 0, !.marks = <<"plain">>]
+PendingCancel == [RetryFailed EXCEPT !.cancelled = TRUE, !.scoped = <<63>>]
+TwoMarked == [PendingCancel EXCEPT !.results = <<63,0,63,0,63,0>>, !.marks = <<"1","plain","2">>]
 Prior(k,a) ==
-    IF a = "provedPrior" /\ k \in {"soleStop","directFeedback"}
+    IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
           [Mixed EXCEPT !.spawned = <<"worker","cancel","exhausted">>],
           [Mixed EXCEPT !.joined = <<"cancel","worker">>],
           FailedManager, [FailedManager EXCEPT !.ended = FALSE],
-          [FailedManager EXCEPT !.displayed = 80],
-          AbsentReport}
+          [FailedManager EXCEPT !.displayed = 80], AbsentReport,
+          RetryFailed, [RetryFailed EXCEPT !.displayed = 63],
+          [RetryFailed EXCEPT !.ordered = FALSE], [RetryFailed EXCEPT !.ended = FALSE],
+          PendingCancel, [PendingCancel EXCEPT !.scoped = <<0>>],
+          [PendingCancel EXCEPT !.retired = FALSE], [PendingCancel EXCEPT !.ordered = FALSE],
+          TwoMarked, [TwoMarked EXCEPT !.marks[1] = "plain"], [TwoMarked EXCEPT !.marks[3] = "3"]}
     ELSE {Mixed}
 PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\ p.ended
-              /\ p.displayed = (IF p.latest = <<>> THEN 80 ELSE p.latest[1])
+              /\ p.displayed = (IF p.results = <<>> THEN 80 ELSE p.results[Len(p.results)])
+              /\ Len(p.results) > 1 =>
+                    /\ p.ordered
+                    /\ p.scoped = (IF p.cancelled THEN <<63>> ELSE <<>>)
+                    /\ p.marks = (IF Len(p.results) = 2 THEN <<"plain">> ELSE <<"1","plain","2">>)
 Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
 CompleteWitness == handoff.binding \in {"valid","provedPrior"}
-                   /\ handoff.prior \in {Mixed, FailedManager, AbsentReport}
+                   /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

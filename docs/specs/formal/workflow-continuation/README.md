@@ -127,13 +127,20 @@ no successor, and the appropriate feedback for a direct manager or a
 passive carrier. A proved prior terminal batch permits selection. A
 missing end, ambiguous member, retained child, parser fallback, impossible
 map, allocation outside its interval or invalid selection prevents it.
-`Prior` varies the history for the sole stop and direct feedback cases.
-`Mixed` represents a cancellation, a completed worker at zero and an
-exhausted sibling. `FailedManager` retains 63 from a previous delegation
-and `AbsentReport` uses 80. Both still require the current end. The
-ordered allocation, spawn and joined members must agree, with all old
-producers retired. Other cases hold this dimension fixed. `JoinOwner`
-checks selection against the three complete witnesses.
+`Prior` varies the earlier batch for a sole stop, direct feedback and
+the original final return. `Mixed` includes a worker POST at zero.
+`FailedManager` retains the earlier 63 and `AbsentReport` uses 80.
+In `RetryFailed` and `PendingCancel` the latest result is a system
+zero after 63. The failed retry has no scoped POST. Cancellation keeps
+the preceding POST at 63. `TwoMarked` interleaves a plain rejection
+between opportunities one and two. All six witnesses require an ordered
+batch, a terminal outcome and retired producers.
+
+`JoinOwner` checks selection against that explicit set of witnesses.
+`JoinProgress` also detects a reader that strands a valid witness.
+`ordered` abstracts the per-turn decision and feedback order. The
+native cases check actual IDs, marker fields, the saved markdown and
+changes between selection and the writers.
 
 For the direct and passive feedback cases, A is already archived.
 After the trigger, `Tighten` makes B invalid. `Rollback` records what

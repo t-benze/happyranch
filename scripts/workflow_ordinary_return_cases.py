@@ -81,7 +81,20 @@ SOLE = (*SOLE_STOPS, *SOLE_RESULTS)
 HISTORY = ('direct-archive-history', 'prior-stop', 'prior-refused', 'prior-carrier-later',
            'prior-retry', 'retry-stop', 'sole-prior-stop', 'sole-prior-carrier', 'plain-prior-stop')
 PRIOR_WORKERS = ('cancel-first', 'cancel-last', 'prefix', 'failed', 'mixed')
-PRIOR_DISPLAY = ('manager-first', 'subscribe-first', 'release-first', 'absent')
+PRIOR_NO_FEEDBACK = ('manager-first', 'subscribe-first', 'release-first', 'absent')
+# The same latest system result can survive either a silent retry or cancellation.
+PRIOR_FEEDBACK = {
+    'feedback-first': 'direct-terminal:sole-empty',
+    'feedback-subscribe': 'direct-terminal:direct-archive',
+    'feedback-release': 'plain:plain-prior-stop',
+    'cancel-feedback-first': 'plain:plain-prior-stop',
+    'cancel-feedback-last': 'direct-terminal:sole-stop',
+    'marked-feedback': 'direct-terminal:sole-stop',
+    'late-feedback': 'direct-terminal:sole-empty',
+}
+PRIOR_DISPLAY = (*PRIOR_NO_FEEDBACK, *PRIOR_FEEDBACK)
+PRIOR_OVERLAP = ('subscribe-first', 'release-first', 'feedback-subscribe', 'feedback-release')
+PRIOR_CANCEL = ('cancel-feedback-first', 'cancel-feedback-last', 'marked-feedback')
 RETIRED = ('direct-refused', 'direct-refused-later', 'carrier-refused', 'carrier-refused-later',
            'sole-refused', 'direct-twice', 'direct-third')
 DRIFT = ('limit', 'mixed', 'renamed', 'boolean', 'numeric', 'before-validation', 'after-validation',
@@ -194,7 +207,21 @@ with guardian_test_scope():
             for prior in PRIOR_WORKERS:
                 for case, variant in (('direct-terminal', 'sole-stop'), ('plain', 'plain-prior-stop')):
                     groups.append(tuple(f'{name}:none:done:{case}:{variant}+{prior}' for name in ('intact', 'reopen')))
-            for prior in PRIOR_DISPLAY:
+            for prior, target in PRIOR_FEEDBACK.items():
+                groups.append(tuple(f'{name}:none:done:{target}+{prior}' for name in ('intact', 'reopen')))
+            # A lost original cannot be reused as its restored control.
+            for prior, gates in (
+                ('cancel-feedback-first', ('tagged-pair-select', 'tagged-pair-prepare', 'tagged-pair-claim',
+                                           'tagged-put-conflict')),
+                ('feedback-first', ('pair-select', 'pair-prepare', 'pair-claim', 'late-prepare', 'late-debit')),
+                ('late-feedback', ('late-claim', 'late-failure')),
+            ):
+                for gate in gates:
+                    loss = 'join-unknown' if gate in ('late-debit', 'late-failure') else 'none'
+                    phases = ('intact',) if gate.startswith('tagged-') else ('intact', 'reopen')
+                    groups.append(tuple(f'{name}:{loss}:done:{PRIOR_FEEDBACK[prior]}+{prior}@{gate}'
+                                        for name in phases))
+            for prior in PRIOR_NO_FEEDBACK:
                 for variant in ('sole-empty', 'direct-archive'):
                     groups.append(tuple(f'{name}:none:done:direct-terminal:{variant}+{prior}'
                                         for name in ('intact', 'reopen')))
@@ -529,7 +556,7 @@ async def _configure(shell: dict, f: Any) -> None:
         marker.write_text('Private initialized workspace.\n')
     if f.scenario in ('spent', 'attribute-edit') or f.variant in ALLOCATIONS:
         f.db.create_task_attribute_definition(type='string', key='label', name='Label')
-    if f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint'):
+    if f.prior == 'late-feedback' or f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint'):
         f.drift = f.variant.split('-', 1)[1].removesuffix('-later')
         if f.variant in ('prior-carrier-later', 'legacy-joint'):
             f.drift = 'mixed'
@@ -617,7 +644,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
     elif task_id in getattr(f, 'pipeline_legs', ()):
         assert task.parent_task_id == f.carrier and task.task_type == 'subtask'
         first = task_id == f.pipeline_legs[0]
-        assert agent == ('s3_alt' if first else 's3_review')
+        first_agent = WORKER if f.variant == 'plain-prior-stop' else 's3_alt'
+        assert agent == (first_agent if first else 's3_review')
         if not first:
             assert f.pipeline_legs[0] in prompt and 'Private return' in prompt
         action = 'pipeline-first' if first else 'pipeline-last'
@@ -630,7 +658,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         assert task.parent_task_id == f.sibling and task.task_type == 'subtask'
         action = 'inner'
         if (f.variant in (*PIPELINES, *CARRIER_FAILURES, 'prior-carrier-later', 'sole-prior-carrier')
-                or task_id == getattr(f, 'joint_trigger', None)):
+                or f.prior == 'late-feedback' or task_id == getattr(f, 'joint_trigger', None)):
             assert agent == 's3_alt'
             body['verdict'] = 'APPROVE'
     elif task_id == getattr(f, 'tail_inner', None):
@@ -653,11 +681,27 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             assert binding == dict(session_id=sid, mode='legacy_static')
         else:
             body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
-        if task.orchestration_step_count == 1:
+        if task.orchestration_step_count == 1 or f.prior == 'marked-feedback':
             action = 'inner-delegate'
             if f.variant in MANAGER_FAILURES or f.prior in PRIOR_DISPLAY:
                 body['confidence'] = 63
             body['decision'] = dict(action='delegate', agent='s3_alt', prompt='Inner work')
+            if f.prior in PRIOR_FEEDBACK:
+                step = task.orchestration_step_count
+                if f.prior == 'late-feedback':
+                    body['decision'].update(expect_verdict='APPROVE', then=[
+                        dict(agent='s3_review', prompt='Must not run', expect_verdict='APPROVE', attributes=f.proposal)])
+                elif f.prior == 'marked-feedback' and step in (1, 3):
+                    body['decision']['attachments'] = [dict(display_name='Missing', storage_key=f'absent-{step}')]
+                else:
+                    body['decision']['revisit_of_task_id'] = f.parent
+                if step == 1:
+                    # Leave one hole in this synthetic S1, before its delegate. No receipt is removed.
+                    with closing(sqlite3.connect(f.db_path)) as writer, writer:
+                        f.hole, = writer.execute("UPDATE sqlite_sequence SET seq=seq+1 WHERE name='audit_log' "
+                                                 "RETURNING seq").fetchone()
+                assert binding['mode'] == 'v2' and len(f.bound_posts) == step - 1
+                f.bound_posts.append(json.loads(json.dumps(body)))
         else:
             assert task.orchestration_step_count == 2 and f.inner in prompt
             action = 'inner-done'
@@ -772,6 +816,8 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                     members = [dict(agent='s3_alt', prompt='Earlier carrier', expect_verdict='APPROVE',
                                     then=[dict(agent='s3_review', prompt='Finish', expect_verdict='APPROVE')]),
                                dict(agent=MANAGER, prompt='Own the inner work')]
+                    if f.variant == 'plain-prior-stop':
+                        members[0].update(agent=WORKER, prompt='ordinary work')
                 else:
                     assert f.prior in PRIOR_WORKERS
                     members = [dict(agent=WORKER, prompt='ordinary work'), dict(agent='s3_alt', prompt='Peer')]
@@ -2956,7 +3002,8 @@ def _observe_return(stack: ExitStack, f: Any) -> None:
         stack.enter_context(patch.object(workflow_continuation, '_source_roster', observed))
         stack.enter_context(patch.object(workflow_continuation.WorkflowContinuation, 'ordinary_delivery', locked))
         stack.enter_context(patch.object(f.queue, 'enqueue_if_absent', put))
-    if f.scenario in ('lineage-child', 'spent', 'later', HISTORICAL) or f.variant == 'plain-prior-stop' or (
+    if f.scenario in ('lineage-child', 'spent', 'later', HISTORICAL) or (
+            f.variant == 'plain-prior-stop' and not (f.prior in PRIOR_FEEDBACK and f.gate)) or (
             f.phase == 'periodic' and f.scenario in TERMINAL_RETURNS):
         from runtime.orchestrator.task_pause import DeferredRootPause
         business = TaskInvocation._business_uncommitted
@@ -3135,6 +3182,8 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                                          tick_before_legacy))
     if f.mode == 'resume' or f.mode not in (*RECOVERY_CASES, 'linked'):
         _observe_return(stack, f)
+        if f.phase == 'intact' and f.prior in PRIOR_FEEDBACK:
+            _observe_feedback(stack, f)
 
     async def gated_get() -> tuple:
         await f.permits.acquire()
@@ -3267,7 +3316,7 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
             f.handles[session_id] = handle
             assert Path(cmd[0]) == Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex'
             assert handle.poll() is None
-            if (f.variant in NO_POST or f.prior in PRIOR_DISPLAY) and task == getattr(f, 'sibling', None) and (
+            if (f.variant in NO_POST or f.prior in PRIOR_DISPLAY and f.prior not in PRIOR_CANCEL) and task == getattr(f, 'sibling', None) and (
                     f.variant == 'manager-first-rc' or f.prior == 'absent' or f.db.get_task(task).orchestration_step_count == 2):
                 assert agent == MANAGER and load_session_policy_binding(db=f.db, task_id=task, agent_name=agent,
                                                                        session_id=session_id)['mode'] == 'v2'
@@ -4006,7 +4055,8 @@ def _feedback_commit(f: Any, parent: str, direct: bool, step: int, prior: tuple[
         peer.execute('BEGIN')
         row, = peer.execute('SELECT status,block_kind,active_chain,note,current_session_id FROM tasks WHERE id=?',
                             (parent,))
-        assert row == (('in_progress', 'delegated', None, f.reason, f.previous) if direct
+        sid = f.bound_posts[0]['session_id'] if direct and parent != f.parent else f.previous
+        assert row == (('in_progress', 'delegated', None, f.reason, sid) if direct
                        else ('failed', None, None, f.reason, None)), row
         events, results = _step_records(peer, parent)
         # The step counter counts claims. Compare the exact committed history
@@ -4018,7 +4068,7 @@ def _feedback_commit(f: Any, parent: str, direct: bool, step: int, prior: tuple[
         assert events[-1][1:] == ('orchestrator', dict(step_number=step, decision=dict(action='feedback', reason=f.reason)))
         if direct:
             assert events[-2][2]['decision']['action'] == 'delegate' and events[-2][2]['step_number'] == step
-            assert len(results) == step + 1 and results[-2][2] == f.previous
+            assert len(results) == step + 1 and results[-2][2] == sid
             assert results[-1][1:] == (MANAGER, '', 'completed', 0, f.reason, '[]', None)
             assert results[-2][0] < peer.execute('SELECT id FROM task_results WHERE task_id=?',
                                                  (f.trigger,)).fetchone()[0] < results[-1][0]
@@ -4286,8 +4336,14 @@ async def _cancel_pending(f: Any, key: str, *, queued: bool, remaining: tuple = 
     assert reply.status_code == 200
     leaf = f.db.get_task(key)
     assert leaf.status == 'cancelled' and leaf.completed_at == leaf.cancelled_at and leaf.completed_at
-    assert leaf.note == 'cancelled by founder: Private terminal case' and not leaf.current_session_id
+    assert leaf.note == 'cancelled by founder: Private terminal case'
+    if f.prior in PRIOR_CANCEL and key == f.sibling:
+        assert leaf.current_session_id == f.bound_posts[-1]['session_id'] and leaf.block_kind is None
+    else:
+        assert not leaf.current_session_id
     items = [key, *remaining] if remaining else [key, f.parent] if queued else [f.parent]
+    if f.prior == 'cancel-feedback-first' and key == f.sibling:
+        items = [key]
     assert list(f.queue._queue._queue) == [('scratch', task, None) for task in items]
     if queued:
         stale = _watermark(f), _attempts(f)
@@ -4300,14 +4356,15 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
     from runtime.infrastructure import task_attachment_store
     from runtime.task_attributes import AttributeValidationError
 
-    direct = parent == f.parent
-    stop = f.variant in (*DIRECT_STOPS, *CARRIER_STOPS)
-    archive = f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint')
+    earlier = f.prior == 'late-feedback' and parent == f.sibling
+    direct = earlier or parent == f.parent
+    stop = not earlier and f.variant in (*DIRECT_STOPS, *CARRIER_STOPS)
+    archive = earlier or f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint')
     index = int(f.variant.endswith('-later'))
     origin = json.loads(f.db.get_task(parent).active_chain)
     assert origin['step_index'] == 0 and origin['current_child_id'] == first
-    assert origin['first_leg_expect_verdict'] == ('' if f.variant == 'sole-empty' else 'APPROVE')
-    if f.variant in SOLE:
+    assert origin['first_leg_expect_verdict'] == ('' if not earlier and f.variant == 'sole-empty' else 'APPROVE')
+    if not earlier and f.variant in SOLE:
         assert direct and not origin['legs'] and f.children == [first]
         source = f.db.get_task(parent)
         assert source.block_kind == 'delegated' and source.note == f'Delegated to {WORKER} (child={first})'
@@ -4326,7 +4383,7 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
     assert chain['step_index'] == index and chain['step_audit_id'] == origin['step_audit_id']
     trigger = f.trigger = chain['current_child_id']
     assert f.db.get_task(trigger).status == 'pending' and f.queue.untagged_pending('scratch', trigger)
-    if f.variant not in SOLE:
+    if earlier or f.variant not in SOLE:
         assert chain['legs'][index]['prompt'] == 'Must not run'
     if index:
         if direct:
@@ -4413,7 +4470,7 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
         assert clear(key, expected, **kwargs)
         if archive:
             assert kwargs['attributes_refusal'] == f.reason
-            _feedback_commit(f, parent, direct, f.step if direct else 0, prior)
+            _feedback_commit(f, parent, direct, 1 if earlier else f.step if direct else 0, prior)
             _validation_edit(f, loop, 'after-clear')
             # A direct unaudited restoration cannot prove the edit was after clear.
             _validation_edit(f, loop, 'restore-after-clear')
@@ -4476,7 +4533,7 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
                                              (f.parent,)).fetchone()
                     assert last < f.child_debits[0] <= f.child_debits[-1] < f.stop_id
         else:
-            action = ('next-leg' if index else 'child') if direct else ('last-inner' if index else 'inner')
+            action = ('next-leg' if index else 'child') if direct and not earlier else ('last-inner' if index else 'inner')
             await _advance(f, action)
             assert f.db.get_task(trigger).status == 'completed'
             assert f.db.get_latest_completion_report(trigger).verdict == verdict
@@ -4531,6 +4588,9 @@ async def _manager_before_worker(f: Any, worker: str) -> None:
 async def _manager_failure(f: Any, *, first_done: bool = False, shell: dict | None = None) -> None:
     key = f.sibling
     first_rc = f.variant == 'manager-first-rc' or f.prior == 'absent'
+    if f.prior in PRIOR_FEEDBACK:
+        await _feedback_terminal(f, first_done, shell)
+        return
     if not first_rc:
         if not first_done:
             await _advance(f, 'inner-delegate')
@@ -5361,8 +5421,8 @@ async def _closing_join(shell: dict, f: Any, child: str) -> None:
     encountered = asyncio.Event()
     first = -1 if f.variant.endswith('-live') else int(f.variant.endswith('release'))
     base = f.takes.count(f.parent)
-    prior_manager = f.prior in ('subscribe-first', 'release-first')
-    retired_first = f.variant.endswith(('-retired', '-lost-disposition')) or f.prior == 'release-first'
+    prior_manager = f.prior in PRIOR_OVERLAP
+    retired_first = f.variant.endswith(('-retired', '-lost-disposition')) or f.prior in ('release-first', 'feedback-release')
     subscribed, selecting = asyncio.Event(), asyncio.Event()
     resume_selection = threading.Event()
     from runtime.daemon.dispatcher import Dispatcher
@@ -5511,7 +5571,16 @@ async def _closing_join(shell: dict, f: Any, child: str) -> None:
                     elif prior_manager:
                         _fanout_parked(f)
                         assert f.db.get_task(child).note == 'agent session failed (rc=7)'
-                        assert f.entries[-1][:2] == ('inner', f.inner) and f.takes.count(child) == 2
+                        assert f.takes.count(child) == 2
+                        if f.prior in PRIOR_FEEDBACK:
+                            # The wrong-link decision committed feedback, never a child.
+                            post, = f.bound_posts
+                            result, = f.feedback_writes
+                            assert f.entries[-1][:3] == ('inner-delegate', child, post['session_id'])
+                            assert f.entries[-1][3] < result and not f.db.get_children(child)
+                            assert f.db.get_task(child).current_session_id == owner.session_id != post['session_id']
+                        else:
+                            assert f.entries[-1][:2] == ('inner', f.inner)
                         assert f.puts.count(f.parent) == 4 and not f.consumptions and not f.launches
                     elif f.variant == 'pipeline-close':
                         assert f.entries[-1][:2] == ('last-inner', child)
@@ -5857,14 +5926,72 @@ def _prior_damage(f: Any) -> dict:
                            "json_extract(payload,'$.context_markdown')||' ') WHERE id=?", (f.old_join,))
     if f.prior in PRIOR_DISPLAY:
         sid = f.db.get_task(f.sibling).current_session_id
-        cases['missing-current-end'] = ('DELETE FROM audit_log WHERE id=?', (f.failure_end,))
-        cases['foreign-current-end'] = ("UPDATE audit_log SET agent='other' WHERE id=?", (f.failure_end,))
+        terminal = f.terminal_id if f.prior in PRIOR_FEEDBACK else f.failure_end
+        cases['missing-current-end'] = ('DELETE FROM audit_log WHERE id=?', (terminal,))
+        cases['foreign-current-end'] = ("UPDATE audit_log SET agent='other' WHERE id=?", (terminal,))
         # Bind the interval to a different SID. The binding itself is immutable.
         cases['displaced-binding'] = ("UPDATE tasks SET current_session_id='other' WHERE id=? AND current_session_id=?",
                                       (f.sibling, sid))
         cases['unexpected-current-post'] = ("INSERT INTO task_results(task_id,agent,session_id,created_at) "
                                             "VALUES(?,?,?,'now')", (f.sibling, MANAGER, sid))
-        if f.prior != 'absent':
+        if f.prior in PRIOR_FEEDBACK:
+            events, rows = f.pair_events, f.pair_rows
+            prior, latest = rows[0][0], rows[-1][0]
+            cases['displaced-feedback'] = ('UPDATE audit_log SET id=? WHERE id=?', (f.hole, events[4][0]))
+            cases['post-terminal'] = ('UPDATE audit_log SET id=(SELECT max(id)+1 FROM audit_log) WHERE id=?',
+                                      (events[4][0],))
+            cases['feedback-step'] = ("UPDATE audit_log SET payload=json_set(payload,'$.step_number',0) "
+                                      "WHERE id=?", (events[4][0],))
+            cases['feedback-actor'] = ('UPDATE audit_log SET agent=? WHERE id=?', (MANAGER, events[4][0]))
+            cases['feedback-action'] = ("UPDATE audit_log SET payload=json_set(payload,'$.decision.action','done') "
+                                        "WHERE id=?", (events[4][0],))
+            cases['feedback-foreign'] = ('UPDATE audit_log SET task_id=? WHERE id=?', (f.carrier, events[4][0]))
+            cases['feedback-owner'] = ("UPDATE tasks SET task_type='subtask' WHERE id=?", (f.sibling,))
+            cases['earlier-result'] = ('UPDATE task_results SET id=-1 WHERE id=?', (rows[1][0],))
+            cases['other-delegate'] = ("UPDATE audit_log SET payload=json_set(payload,'$.decision.agent',?) "
+                                       "WHERE id=?", (MANAGER, events[3][0]))
+            for name, event in zip(('start', 'end', 'report', 'delegate', 'feedback'), events[:5], strict=True):
+                cases['missing-first-' + name] = ('DELETE FROM audit_log WHERE id=?', (event[0],))
+                cases['duplicate-first-' + name] = (duplicate, (event[0],))
+            for name, row in (('accepted', prior), ('display', latest)):
+                cases['missing-' + name] = ('DELETE FROM task_results WHERE id=?', (row,))
+                cases['duplicate-' + name] = ('INSERT INTO task_results(task_id,agent,session_id,status,confidence_score,'
+                    'output_summary,decision_json,risks_flagged,created_at) SELECT task_id,agent,session_id,status,'
+                    'confidence_score,output_summary,decision_json,risks_flagged,created_at FROM task_results WHERE id=?',
+                    (row,))
+            cases['other-post'] = ("UPDATE task_results SET session_id='other' WHERE id=?", (prior,))
+            cases['other-binding'] = ("UPDATE audit_log SET payload=json_set(payload,'$.session_id','other') "
+                                      "WHERE id=?", (events[0][0],))
+            for column, value in (('agent', 'other'), ('task_id', f.carrier), ('session_id', 'other'),
+                                  ('status', 'blocked'), ('learnings', 'extra'), ('duration_seconds', 0),
+                                  ('token_count', 0), ('waiting_on_job_ids', '[]'), ('output_dir', 'extra'),
+                                  ('local_ci', '{}'),
+                                  ('confidence_score', 80), ('output_summary', 'different'), ('created_at', 'now'),
+                                  ('risks_flagged', '{}'), ('decision_json', '{}'), ('verdict', 'APPROVE'),
+                                  ('estimated_cost', 1)):
+                cases['display-' + column] = (f'UPDATE task_results SET {column}=? WHERE id=?', (value, latest))
+            if f.prior == 'marked-feedback':
+                for position, event in (('first', events[4]), ('last', events[14])):
+                    for field, value in (('version', 2), ('opportunity', 3), ('accepted_result_id', latest),
+                                         ('accepted_session_id', 'other'), ('feedback_result_id', prior),
+                                         ('error_code', 'unsupported_attachment_type')):
+                        cases[position + '-' + field] = ("UPDATE audit_log SET payload=json_set(payload,"
+                            "'$.attachment_correction." + field + "',?) WHERE id=?", (value, event[0]))
+                    cases[position + '-unmarked'] = ("UPDATE audit_log SET payload=json_remove(payload,"
+                        "'$.attachment_correction') WHERE id=?", (event[0],))
+                    cases[position + '-time'] = ("UPDATE audit_log SET timestamp='now' WHERE id=?", (event[0],))
+                cases['first-cost'] = ('UPDATE task_results SET estimated_cost=0 WHERE id=?', (rows[1][0],))
+                cases['reused-display'] = ("UPDATE audit_log SET payload=json_set(payload,"
+                    "'$.attachment_correction.feedback_result_id',?) WHERE id=?", (rows[1][0], events[14][0]))
+            if f.prior == 'late-feedback':
+                cases['foreign-trigger'] = ('UPDATE tasks SET parent_task_id=? WHERE id=?', (f.carrier, f.inner))
+                cases['successor'] = ('UPDATE tasks SET parent_task_id=? WHERE id=?', (f.sibling, f.pipeline_legs[1]))
+            elif f.prior != 'marked-feedback':
+                cases['forged-marker'] = ("UPDATE audit_log SET payload=json_set(payload,'$.attachment_correction',"
+                    "json_object('version',1,'opportunity',1,'accepted_result_id',?,'accepted_session_id',?,"
+                    "'feedback_result_id',?,'error_code','task_attachment_not_found')) WHERE id=?",
+                    (prior, rows[0][2], latest, events[4][0]))
+        elif f.prior != 'absent':
             cases['malformed-display'] = ("UPDATE task_results SET risks_flagged='{' WHERE task_id=?", (f.sibling,))
             cases['substituted-display'] = ('UPDATE task_results SET confidence_score=80 WHERE task_id=?', (f.sibling,))
             cases['foreign-display'] = ("UPDATE task_results SET agent='other' WHERE task_id=?", (f.sibling,))
@@ -6083,6 +6210,11 @@ def _terminal_damage(f: Any) -> dict:
             cases['prior-displaced-binding'].append(("UPDATE audit_log SET payload=json_set(payload,'$.session_id','other') "
                 "WHERE task_id=? AND action='session_start' AND json_extract(payload,'$.session_id')=?",
                 (f.sibling, f.db.get_task(f.sibling).current_session_id)))
+        if f.prior in PRIOR_FEEDBACK:
+            cases['prior-impossible-reason'] = [
+                ("UPDATE task_results SET output_summary='no such rejection' WHERE id=?", (f.pair_rows[1][0],)),
+                ("UPDATE audit_log SET payload=json_set(payload,'$.decision.reason','no such rejection') WHERE id=?",
+                 (f.pair_events[4][0],))]
         if hasattr(f, 'old_work'):
             cases['prior-retained'] = []
     return cases
@@ -6250,6 +6382,9 @@ def _challenge_join(stack: ExitStack, f: Any) -> None:
                         assert outer.sql_steps > initial and exhausted.sql_steps == 2001000
                         print('CARRIER exhausted terminal probe' if f.variant in CARRIER_RANGES else 'LEGACY exhausted terminal probe', f.mode, gate, exhausted.sql_steps, flush=True)
                 assert len(rejected) == n + 1 and owner.join_owner is captured, (gate, name, rejected)
+                if name == 'prior-displaced-feedback':
+                    assert rejected[-1] == 'ordinary_feedback_pair', (gate, rejected[-1])
+                    print('HISTORY displaced pairing refused', f.mode, gate, f.hole, flush=True)
                 assert before == (f.conn.total_changes, len(f.commits), len(f.claims), len(f.puts))
             finally:
                 f.conn.execute('ROLLBACK TO damaged_input').close()
@@ -7988,7 +8123,7 @@ async def _unknown_join(f: Any) -> None:
 
     task = f.db.get_task(f.parent)
     assert (task.status, task.block_kind, task.current_session_id, task.orchestration_step_count) == (
-        'in_progress', 'delegated', f.previous, 4 if f.variant in HISTORY else 3)
+        'in_progress', 'delegated', f.previous, 4 if f.variant in HISTORY or f.prior else 3)
     before = _watermark(f), _attempts(f)
     entry, = before[0]['journal']
     assert entry['phase'] == 'unknown' and entry['context']['execution_unknown']
@@ -8351,8 +8486,11 @@ async def _refusals(f, key):
             if f.gate == 'late-' + gate:
                 assert f.db._lock._is_owned() and active and not f.queue._stopping
                 assert f.custody_reads[-1] == gate and count == int(gate == 'failure')
-                f.queue.close_admission()
-                print('CUSTODY stopped after clean refusal check', gate, count, flush=True)
+                if f.prior in PRIOR_FEEDBACK:
+                    f.retain_producer(owner)
+                else:
+                    f.queue.close_admission()
+                    print('CUSTODY stopped after clean refusal check', gate, count, flush=True)
             print('PURPOSE no mail', f.mode, gate, count, flush=True)
             return won
         prior = len(getattr(f, 'mail_reads', ()))
@@ -8744,7 +8882,8 @@ async def _refusals(f, key):
                         assert work.run.done() and work.run.exception() is error and work.task.done()
                         if f.gate in ('late-debit', 'late-failure'):
                             assert isinstance(error, WorkspaceNotInitialized) and control() == (0, 0, None)
-                            assert f.queue._stopping and not tails and f.puts == f.takes
+                            assert f.queue._stopping == (f.prior not in PRIOR_FEEDBACK)
+                            assert not tails and f.puts == f.takes
                             assert gates == (['debit', 'failure'] if f.gate == 'late-failure' else ['debit'])
                             owner, = attempts
                             assert owner.prepare_complete and owner.return_reason == 'producer' and not owner.admitted
@@ -9922,6 +10061,23 @@ async def _thread_user(f: Any):
     assert worker.returned.is_set() and worker not in f.org._native_task_users
 
 
+def _move_feedback(f: Any, *, writer: bool = False, restore: bool = False) -> None:
+    """Displace just the feedback audit. The claim writer owns its own rollback."""
+    original = f.pair_events[4][0]
+    old, new = (f.hole, original) if restore else (original, f.hole)
+    assert f.conn.in_transaction == writer
+    with ExitStack() as stack:
+        conn = f.conn
+        if not writer:
+            conn = stack.enter_context(closing(sqlite3.connect(f.db_path, timeout=0)))
+            stack.enter_context(conn)
+            assert conn.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+        with closing(conn.execute("UPDATE audit_log SET id=? WHERE id=? AND task_id=? "
+                                  "AND action='orchestration_step'", (new, old, f.sibling))) as changed:
+            assert changed.rowcount == 1
+    print('HISTORY moved audit', f.mode, old, new, 'writer' if writer else 'peer', flush=True)
+
+
 @asynccontextmanager
 async def _custody_cut(f: Any):
     """One isolated intervention, after earlier checks have read the intact state."""
@@ -9946,6 +10102,8 @@ async def _custody_cut(f: Any):
     works, selections, prepared, reservations, prices, dispatches = [], [], [], [], [], []
     f.custody_reads = []
     tagged = f.gate.startswith('tagged-')
+    pair = f.gate.removeprefix('tagged-').removeprefix('pair-') if 'pair-' in f.gate else None
+    feedback = f.prior in PRIOR_FEEDBACK
     active, roster = threading.local(), threading.local()
     acquired, release = threading.Event(), threading.Event()
     sequence = []
@@ -10010,8 +10168,12 @@ async def _custody_cut(f: Any):
                 or stage in ('debit', 'failure') and getattr(f, 'deciding_refusal', None) != stage):
             return live(proof, org)
         assert org is f.org and f.db._lock._is_owned()
-        key = f.older if tagged else f.trigger
+        key = f.retired_child.item[1] if feedback else f.older if tagged else f.trigger
         assert key in proof.retired
+        if feedback:
+            assert f.sibling in proof.retired
+            if f.prior == 'late-feedback':
+                assert f.inner in proof.retired
         if stage in ('prepare', 'tagged-prepare', 'claim', 'debit', 'failure'):
             assert getattr(roster, 'owner', None) is prepared[0]
             if stage not in ('debit', 'failure'):
@@ -10039,6 +10201,22 @@ async def _custody_cut(f: Any):
         print('CUSTODY read', f.mode, stage, key, 'contended', contended, flush=True)
         try:
             live(proof, org)
+            if feedback and not pair:
+                from concurrent.futures import Future
+                from runtime.daemon.queue import _Publication
+
+                work = f.retired_child
+                assert work.item[1] == key and work not in queue._native_work and work not in org._native_task_users
+                with patch.object(queue, '_native_work', {*queue._native_work, work}):
+                    assert not proof.custody.current(queue)
+                with patch.object(org, '_native_task_users', {*org._native_task_users, work}):
+                    assert not proof.custody.current(queue)
+                pending = _Publication()
+                pending.register(Future())
+                with patch.dict(org._uncertain_publications, {work: [pending]}):
+                    assert pending.has_unretired_puts() and not proof.custody.current(queue)
+                assert proof.custody.current(queue)
+                print('CUSTODY one-sided and uncertain denied then restored', f.mode, stage, key, flush=True)
             if f.gate == 'thread':
                 from runtime.daemon.queue import _Publication
                 from concurrent.futures import Future
@@ -10064,7 +10242,8 @@ async def _custody_cut(f: Any):
         if work in transitions:
             assert work in queue._native_work and work in f.org._native_task_users
             transitions[work].append('both')
-        if item[1] == f.parent and hasattr(f, 'retired_child') and getattr(f, 'step', None) == (4 if tagged else 3):
+        if item[1] == f.parent and hasattr(f, 'retired_child') and getattr(f, 'step', None) == (
+                4 if tagged or feedback else 3):
             assert work.attachment is f.org and work in queue._native_work and work in f.org._native_task_users
             assert work.overlap == ((f.held_work,) if f.gate in ('select', 'recheck', 'live-retry') else ())
             if tagged:
@@ -10089,13 +10268,32 @@ async def _custody_cut(f: Any):
         selections.append(owner)
         return owner
 
+    def retain_producer(owner: Any) -> None:
+        # Only the already-retired producer is back in the two registries.
+        work = f.retired_child
+        assert work.item[1] in owner.return_custody.keys and work.task.done()
+        with queue._native_lock, f.org._native_task_lock:
+            assert work not in queue._native_work and work not in f.org._native_task_users
+            late.enter_context(patch.object(queue, '_native_work', {*queue._native_work, work}))
+            late.enter_context(patch.object(f.org, '_native_task_users', {*f.org._native_task_users, work}))
+        print('CUSTODY retained after clean comparison', f.mode, work.item[1], flush=True)
+
+    f.retain_producer = retain_producer
+
     def deciding(orch: Any, task: Any, **kwargs: Any) -> bool:
         owner = kwargs.get('invocation')
         stage = getattr(active, 'stage', None)
         if task.id != f.parent or not works or not owner:
             return eligible_now(orch, task, **kwargs)
         if stage:
+            if pair == 'claim' and stage == 'claim':
+                assert owner.commit_entered and prices[-1] == 'claim' and reservations == [owner]
+                committed, = _watermark(f)['journal']
+                assert committed['id'] == owner.identity and committed['phase'] == 'prepared'
+                _move_feedback(f, writer=True)
             result = eligible_now(orch, task, **kwargs)
+            if pair and stage.removeprefix('tagged-') == pair:
+                assert not result and f.pair_losses == ['ordinary_feedback_pair']
             if f.gate in ('late-prepare', 'late-claim', 'late-stop') and stage == (
                     'claim' if f.gate == 'late-claim' else 'prepare'):
                 assert result and f.custody_reads[-1] == stage and not sequence
@@ -10108,11 +10306,9 @@ async def _custody_cut(f: Any):
                     # A retained-registration fault after the complete good
                     # read, before the first action. Real loop entry is cut
                     # separately by live-retry, tagged-stale and tagged-put.
-                    assert f.retired_child.item[1] == f.trigger
-                    with queue._native_lock, f.org._native_task_lock:
-                        late.enter_context(patch.object(queue, '_native_work', {*queue._native_work, f.retired_child}))
-                        late.enter_context(patch.object(f.org, '_native_task_users',
-                                                        {*f.org._native_task_users, f.retired_child}))
+                    assert f.retired_child.item[1] == (f.inner if f.prior == 'late-feedback' else
+                                                       f.sibling if feedback else f.trigger)
+                    retain_producer(owner)
                 sequence.append('changed')
             return result
         assert not kwargs.get('manager') and not owner.commit_entered
@@ -10120,7 +10316,13 @@ async def _custody_cut(f: Any):
             assert owner is selections[0] is works[0].selected and owner.join_owner
         dispatches.append(owner)
         with scope('recheck' if selections else 'run-step', owner):
-            return eligible_now(orch, task, **kwargs)
+            if pair == 'select':
+                assert not tagged
+                _move_feedback(f)
+            result = eligible_now(orch, task, **kwargs)
+            if pair:
+                assert result == (pair != 'select')
+            return result
 
     @contextmanager
     def manager(owner: Any):
@@ -10140,6 +10342,9 @@ async def _custody_cut(f: Any):
             return prepare(owner)
         assert dispatches == [owner] and not f.db._lock._is_owned()
         prepared.append(owner)
+        if pair == 'prepare':
+            assert f.custody_reads[-1] == 'run-step' and not owner.journal_entered
+            _move_feedback(f)
         if f.gate == 'tagged-stale':
             delivery = owner.metadata['ordinary_return']
             assert not moves.gate._is_owned() and not queue._admission_lock._is_owned()
@@ -10167,7 +10372,7 @@ async def _custody_cut(f: Any):
             with refusal_view(owner, prepared, expected) as check:
                 yield check
             return
-        with scope('failure' if expected else 'debit', owner), refusal_view(owner, prepared, expected) as check:
+        with late, scope('failure' if expected else 'debit', owner), refusal_view(owner, prepared, expected) as check:
             yield check
 
     def delivery(task_id: str, **kwargs: Any) -> tuple:
@@ -10186,7 +10391,7 @@ async def _custody_cut(f: Any):
         assert loop is bound is queue._publication_loop and threading.get_ident() != loop_thread
         assert f.custody_reads == ['tagged-select'] and not works
         f.put_order = []
-        key = f.older if f.gate == 'tagged-put-conflict' else other[1]
+        key = f.sibling if feedback else f.older if f.gate == 'tagged-put-conflict' else other[1]
 
         def enter() -> None:
             # FIFO on the publication loop. Registration completes before
@@ -10284,6 +10489,35 @@ async def _custody_cut(f: Any):
         assert f.put_order == ['registered', 'callback']
         assert not works and not prepared and not dispatches and not prices and not reservations
         return
+    if pair:
+        assert f.pair_losses == ['ordinary_feedback_pair'] and f.actions == ['done']
+        if pair != 'claim':
+            _move_feedback(f, restore=True)
+        if works:
+            _no_entry(f, *f.before_veto)
+        with closing(_reader(f)) as peer:
+            original = f.pair_events, f.pair_rows
+            _prior_feedback_rows(f, peer)
+            assert (f.pair_events, f.pair_rows) == original
+            assert peer.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='fanout_join'",
+                                (f.parent,)).fetchall() == [f.saved_join]
+            assert not peer.execute("SELECT 1 FROM audit_log WHERE task_id=? AND "
+                                    "action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused'",
+                                    (f.parent,)).fetchone()
+        if pair == 'claim':
+            owner, = prepared
+            assert owner.prepare_complete and owner.commit_entered and reservations == [owner]
+            assert [p for p in prices if p != 'save'] == ['initial', 'ordinal-zero', 'claim']
+        else:
+            assert not prices and not reservations and not any(o.journal_entered for o in prepared)
+        assert len(prepared) == int(pair != 'select')
+        assert len(works) == len(dispatches) == int(not (tagged and pair == 'select'))
+        assert all(w.tick_returned and not w.failures for w in works)
+        assert not any(o.admitted or o.launch_observed or o.attempt_committed for o in dispatches)
+        assert len(f.atomic_turns) == 1 and f.puts.count(f.parent) == f.takes.count(f.parent) == 4 + len(works)
+        assert len(f.deliveries) == int(tagged and pair != 'select')
+        print('HISTORY restored after veto', f.mode, 'takes', len(works), 'prices', prices, flush=True)
+        return
     if f.gate == 'tagged-put-other':
         assert f.put_order == ['registered', 'callback', 'put']
     work, = works
@@ -10308,6 +10542,8 @@ async def _custody_cut(f: Any):
         assert owner.return_reason == 'producer' and not owner.launch_observed
         if f.gate == 'late-claim':
             assert owner.commit_entered and prices.count('initial') == 1 and reservations == [owner]
+            if feedback:
+                assert prices.count('claim') == 1 and owner.prepare_complete
         else:
             assert not owner.journal_entered and not prices and not reservations
         print('CUSTODY lost between proof and action', f.mode, f.custody_reads, flush=True)
@@ -10332,6 +10568,261 @@ async def _custody_cut(f: Any):
         assert 'claim' in f.custody_reads and not _unread(f)
 
 
+def _observe_feedback(stack: ExitStack, f: Any) -> None:
+    """Watch real writes and submissions. A separate WAL reader still sees the preceding owner."""
+    from dataclasses import replace
+    from runtime.infrastructure.db.tasks import LostClaim
+    from runtime.orchestrator.ordinary_return import _Dispatch
+    from runtime.orchestrator.task_pause import TaskInvocation
+
+    f.feedback_writes, f.atomic_turns, f.producers, f.pair_losses = [], [], [], []
+    write, admit = f.db._retry_feedback_uncommitted, f.db.admit_retry_feedback
+    submit, business = f.queue._submit, TaskInvocation._business_uncommitted
+    display = _Dispatch.join_display
+
+    def historical(proof: Any, member: tuple, selection: tuple, report: Any, joined: int) -> tuple:
+        if member[0] != getattr(f, 'sibling', None) or getattr(f, 'damaged', None):
+            return display(proof, member, selection, report, joined)
+        try:
+            return display(proof, member, selection, report, joined)
+        except ValueError as exc:
+            if 'pair-' in f.gate:
+                assert member[1] == f.db.get_task(f.sibling).current_session_id
+                assert member[2] == (f.pair_rows[0][0] if f.prior in PRIOR_CANCEL else None)
+                assert member[3] == f.terminal_id < joined == f.old_join
+                f.pair_losses.append(getattr(exc, 'code', str(exc)))
+            print('HISTORY display refused after terminal', f.mode, member[0], 'scoped', member[2],
+                  'terminal', member[3], 'join', joined, getattr(exc, 'code', str(exc)), flush=True)
+            raise
+
+    def image(conn: sqlite3.Connection, key: str) -> tuple:
+        return tuple(conn.execute("SELECT status,block_kind,current_session_id,orchestration_step_count,"
+            "revision_count,(SELECT max(id) FROM task_results WHERE task_id=tasks.id),"
+            "(SELECT count(*) FROM audit_log WHERE task_id=tasks.id AND action='orchestration_step') "
+            "FROM tasks WHERE id=?", (key,)).fetchone())
+
+    def writing(claim: Any, reason: str, *args: Any) -> Any:
+        assert f.db._lock._is_owned() and f.conn.in_transaction and claim.task_id == f.sibling
+        assert (claim.current_session_id, claim.result_row_id) == f.entries[-1][2:]
+        pending = write(claim, reason, *args)
+        with closing(_reader(f)) as peer:
+            assert image(peer, f.sibling) == ('in_progress', None, claim.current_session_id, claim.step,
+                                              0, claim.result_row_id, 2 * claim.step - 1)
+        assert image(f.conn, f.sibling) == ('pending', None, claim.current_session_id, claim.step,
+                                           0, pending.result_id, 2 * claim.step)
+        return pending
+
+    def admitting(pending: Any, enqueue: Any) -> Any:
+        claim = pending.claim
+        before = f.conn.total_changes, len(f.puts)
+        assert isinstance(f.db.try_retry_feedback(claim, pending.feedback), LostClaim)
+        assert isinstance(admit(replace(pending, result_id=claim.result_row_id), enqueue), LostClaim)
+        assert admit(pending, None) == 'not_configured'
+        assert before == (f.conn.total_changes, len(f.puts))
+
+        def publishing() -> None:
+            assert f.db._lock._is_owned() and f.conn.in_transaction
+            with closing(_reader(f)) as peer:
+                assert image(peer, f.sibling) == image(f.conn, f.sibling) == (
+                    'pending', None, claim.current_session_id, claim.step, 0, pending.result_id, claim.step * 2)
+            enqueue()
+            f.feedback_writes.append(pending.result_id)
+
+        result = admit(pending, publishing)
+        assert result == 'enqueued' and f.conn.total_changes == before[0]
+        return result
+
+    def submitted(dispatcher: Any, item: tuple) -> Any:
+        work = submit(dispatcher, item)
+        if hasattr(f, 'bound_posts'):
+            assert work in f.queue._native_work and work in f.org._native_task_users
+            f.producers.append(work)
+        return work
+
+    def claimed(owner: Any, entry: dict, manager: Any = None) -> Any:
+        result = business(owner, entry, manager)
+        task = owner.task
+        if task.id == f.parent and task.orchestration_step_count in (3, 4):
+            assert f.db._lock._is_owned() and f.conn.in_transaction
+            turn = task.orchestration_step_count + 1
+            statement = ("SELECT block_kind,current_session_id,orchestration_step_count,active_fanout,"
+                         "(SELECT count(*) FROM authority_policy_v2_session_bindings WHERE root_task_id=? "
+                         "AND manager_session_id=?),(SELECT count(*) FROM audit_log WHERE task_id=? AND "
+                         "action='session_start' AND json_extract(payload,'$.session_id')=?),"
+                         "(SELECT count(*) FROM audit_log WHERE task_id=? AND action='fanout_join') "
+                         "FROM tasks WHERE id=?")
+            args = (f.parent, owner.session_id) * 2 + (f.parent, f.parent)
+            with closing(_reader(f)) as peer:
+                assert peer.execute(statement, args).fetchone() == (
+                    'delegated', task.current_session_id, turn - 1, task.active_fanout, 0, 0, int(turn == 5))
+            assert tuple(f.conn.execute(statement, args).fetchone()) == (None, owner.session_id, turn, None, 1, 1, 1)
+            f.atomic_turns.append((turn, owner.session_id))
+        return result
+
+    stack.enter_context(patch.object(f.db, '_retry_feedback_uncommitted', writing))
+    stack.enter_context(patch.object(f.db, 'admit_retry_feedback', admitting))
+    stack.enter_context(patch.object(_Dispatch, 'join_display', historical))
+    stack.enter_context(patch.object(f.queue, '_submit', submitted))
+    stack.enter_context(patch.object(TaskInvocation, '_business_uncommitted', claimed))
+
+
+def _feedback_worker(f: Any, sid: str) -> Any:
+    work, = [w for w in f.producers if w.invocation and w.invocation.session_id == sid]
+    assert work.run.done() and work.tick_returned and work.task.done() and not work.failures
+    assert not work.run.cancelled() and not work.task.cancelled()
+    assert work.preparation.done() and work.preparation.result() is work.owner is None
+    assert work.retirement is None  # Only visit work has a separate worker_finished owner.
+    assert work not in f.queue._native_work and work not in f.org._native_task_users
+    assert (work.invocation.identity, sid) not in work.invocation.store._promises
+    return work
+
+
+def _feedback_released(f: Any, sid: str) -> None:
+    _settled(f, sid)
+    work = _feedback_worker(f, sid)
+    assert work.released[0] == work.invocation.identity and work.released[4] == sid
+
+
+def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
+    """Compare the exact writer pairs to frozen HTTP inputs, independently of join rendering."""
+    from runtime.models import CompletionReport, NextStep
+
+    key = f.sibling
+    count = 3 if f.prior == 'marked-feedback' else 1
+    cancelled = f.prior in PRIOR_CANCEL
+    accepted = [(row, sid) for _, task, sid, row in f.entries if task == key]
+    assert len(f.bound_posts) == len(accepted) == len({sid for _, sid in accepted}) == count
+    rows = peer.execute('SELECT id,agent,session_id,status,confidence_score,output_summary,risks_flagged,'
+                        'decision_json,verdict,learnings,duration_seconds,token_count,estimated_cost,output_dir,'
+                        'waiting_on_job_ids,local_ci,created_at FROM task_results WHERE task_id=? ORDER BY id',
+                        (key,)).fetchall()
+    assert len(rows) == count * 2
+    # The supported schema rejects NULL before selection. The actual
+    # system writer uses the distinct, literal empty string.
+    assert peer.execute("SELECT \"notnull\" FROM pragma_table_info('task_results') WHERE name='session_id'").fetchone() == (1,)
+    assert f.feedback_writes == ([] if f.prior == 'late-feedback' else [r[0] for r in rows[1::2]])
+    assert [c.kwargs['result_row_id'] for c in f.consume.call_args_list if c.args[1] == key] == [
+        p for p, _ in accepted]
+    events = [(i, a, k, json.loads(p), stamp) for i, a, k, p, stamp in peer.execute(
+        "SELECT id,agent,action,payload,timestamp FROM audit_log WHERE task_id=? AND action IN "
+        "('session_start','session_end','completion_report','orchestration_step','task_cancelled') ORDER BY id",
+        (key,))]
+    assert len(events) == count * 5 + (1 if cancelled else 2)
+    assert f.spawn_id < events[0][0] < f.hole < events[3][0]
+    assert not peer.execute('SELECT id FROM audit_log WHERE id=?', (f.hole,)).fetchone()
+    turns = [sid for task, agent, sid in f.inputs if task == key and agent == MANAGER]
+    assert len(set(turns)) == len(turns) == count + int(not cancelled)
+    assert f.takes.count(key) == f.puts.count(key) == count + 1
+    assert peer.execute('SELECT manager_session_id FROM authority_policy_v2_session_bindings '
+                        'WHERE root_task_id=? AND manager_agent=? ORDER BY manager_session_id',
+                        (key, MANAGER)).fetchall() == [(s,) for s in sorted(turns)]
+    for sid in turns:
+        _feedback_released(f, sid)
+    for child in (*f.pipeline_legs, *([f.inner] if f.prior == 'late-feedback' else [])):
+        child_sid, = [s for task, _, s in f.inputs if task == child]
+        _feedback_released(f, child_sid)
+    assert len([e for e in f.db.get_audit_logs(f.carrier) if e['action'] == 'chain_auto_advance']) == 1
+    for n, body in enumerate(f.bound_posts):
+        step = n + 1
+        posted, system = rows[2*n:2*n+2]
+        start, end, report, applied, feedback = events[5*n:5*n+5]
+        assert [e[1:3] for e in (start, end, report, applied, feedback)] == [
+            (MANAGER, 'session_start'), (MANAGER, 'session_end'), (MANAGER, 'completion_report'),
+            ('orchestrator', 'orchestration_step'), ('orchestrator', 'orchestration_step')]
+        pid, sid = accepted[n]
+        assert turns[n] == start[3]['session_id'] == body['session_id'] == sid
+        assert start[3]['invocation_purpose'] == 'manager_decision' and 'session_id' not in end[3]
+        assert posted[:6] == (pid, MANAGER, sid, 'completed', 63, 'Private return') and posted[8] is None
+        raw = json.loads(posted[7])
+        assert raw.pop('_manager_self_evaluation') == body['manager_self_evaluation']
+        action = NextStep(**body['decision'])
+        assert NextStep(**raw) == action
+        expected = CompletionReport(task_id=key, **{k: v for k, v in body.items() if k != 'session_id'})
+        assert report[3] == dict(expected.model_dump(), _result_row_id=pid, _result_session_id=sid)
+        assert applied[3] == dict(step_number=step, decision=action.model_dump(exclude_none=True))
+        assert pid < system[0]
+        marker = {}
+        if f.prior == 'late-feedback':
+            reason = "Invalid task attributes: {'then[0].attributes.label': ['archived_key']}; no next leg created"
+            assert feedback[0] == f.feedback and f.reason == reason
+        elif f.prior == 'marked-feedback' and step in (1, 3):
+            reason = ('Invalid initial decision attachments: task_attachment_not_found '
+                      f'storage_key="absent-{step}". Correct the reference or upload the permitted source anew '
+                      'before delegating. Correct in a genuinely new authorized session/result; never replay the '
+                      'consumed result. At most two committed attachment-error feedback opportunities are shared '
+                      'by this task across sessions and initial delegate/fanout decisions. Committed feedback '
+                      'spends a chance even when enqueue is lost; current authority and revision limits still '
+                      'govern. Keep task-only evidence in output_dir/recall, not Shared Artifacts.')
+            marker['attachment_correction'] = dict(version=1, opportunity=1 if step == 1 else 2,
+                accepted_result_id=pid, accepted_session_id=sid, feedback_result_id=system[0],
+                error_code='task_attachment_not_found')
+        else:
+            reason = ("Invalid revisit_of_task_id: FAILED child retry for 's3_alt': retry_not_failed "
+                      "(revisit_of_task_id required and must identify a valid failed predecessor). When "
+                      "re-delegating to an agent with a FAILED child under this parent, you MUST set "
+                      "revisit_of_task_id to that failed predecessor's task id.")
+        assert system[1:-1] == (MANAGER, '', 'completed', 0, reason, '[]', *([None] * 9)), system[1:-1]
+        assert type(system[4]) is int
+        for stamp in (posted[-1], system[-1], feedback[4]):
+            dt = datetime.fromisoformat(stamp)
+            assert dt.tzinfo == timezone.utc and dt.isoformat() == stamp
+        payload = dict(step_number=step, decision=dict(action='feedback', reason=reason), **marker)
+        assert json.dumps(feedback[3], sort_keys=True) == json.dumps(payload, sort_keys=True)
+        print('HISTORY pair', f.mode, step, pid, system[0], feedback[0],
+              marker.get('attachment_correction', {}).get('opportunity'), flush=True)
+    state, block, active, owner, number, revision, done, stop, note = peer.execute(
+        'SELECT status,block_kind,active_chain,current_session_id,orchestration_step_count,revision_count,'
+        'completed_at,cancelled_at,note FROM tasks WHERE id=?', (key,)).fetchone()
+    assert done and block is active is None and (owner, number, revision) == (turns[-1], len(turns), 0)
+    if cancelled:
+        assert state == 'cancelled' and done == stop and note == 'cancelled by founder: Private terminal case'
+        assert events[-1][1:4] == ('founder', 'task_cancelled', dict(rationale='Private terminal case', cascade=False))
+    else:
+        assert state == 'failed' and stop is None and note == 'agent session failed (rc=7)'
+        assert events[-2][1:3] == (MANAGER, 'session_start') and events[-2][3]['session_id'] == owner
+        assert events[-2][3]['invocation_purpose'] == 'manager_decision'
+        assert events[-1][1:3] == (MANAGER, 'session_end') and 'session_id' not in events[-1][3]
+    assert not peer.execute('SELECT 1 FROM task_completion_recoveries WHERE task_id=?', (key,)).fetchone()
+    assert not peer.execute('SELECT 1 FROM manager_supersessions').fetchone()
+    assert not peer.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='task_native_launch_boundary' "
+                            "AND json_extract(payload,'$.kind')='refused'", (key,)).fetchone()
+    assert peer.execute('SELECT id FROM tasks WHERE parent_task_id=?', (key,)).fetchall() == (
+        [(f.inner,)] if f.prior == 'late-feedback' else [])
+    f.pair_events, f.pair_rows = events, rows
+    f.terminal_id = events[-1][0]
+    print('HISTORY terminal', f.mode, state, number, 'POSTs', count, 'latest', rows[-1][0], flush=True)
+
+
+async def _feedback_terminal(f: Any, first_done: bool, shell: dict | None) -> None:
+    key = f.sibling
+    count = 3 if f.prior == 'marked-feedback' else 1
+    for step in range(1, count + 1):
+        if step != 1 or not first_done:
+            await _advance(f, 'inner-delegate')
+        action, task, sid, _ = f.entries[-1]
+        assert (action, task) == ('inner-delegate', key)
+        _settled(f, sid)
+        _fanout_parked(f)
+        assert not f.queue.untagged_pending('scratch', f.parent)
+        if f.prior == 'late-feedback':
+            await _terminal_chain(f, key, f.inner)
+            _settled(f, f.entries[-1][2])
+            _fanout_parked(f)
+        else:
+            t = f.db.get_task(key)
+            assert (t.status, t.block_kind, t.current_session_id, t.orchestration_step_count,
+                    t.revision_count) == ('pending', None, sid, step, 0)
+            assert not f.db.get_children(key)
+        assert list(f.queue._queue._queue) == [('scratch', key, None)]
+    if f.prior in PRIOR_CANCEL:
+        await _cancel_pending(f, key, queued=True)
+    elif f.prior in PRIOR_OVERLAP:
+        assert shell is not None
+        await _closing_join(shell, f, key)
+    else:
+        await _without_callback(f, key)
+
+
 def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
     """Compare both actual provider inputs with the peer's facts, never the renderer."""
     with closing(_reader(f)) as peer:
@@ -10345,11 +10836,16 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
             if key:
                 assert f'delegate [{key}]' not in prompt
         assert f.pages[sid] == dict(notifications=[], cursor=None) and not _unread(f)
+        if f.prior in PRIOR_FEEDBACK:
+            assert len(f.atomic_turns) == f.step - 2 and f.atomic_turns[-1] == (f.step + 1, sid)
+            assert 'Invalid revisit_of_task_id:' not in prompt and 'task_attachment_not_found' not in prompt
+            if f.prior == 'late-feedback':
+                assert f.reason not in prompt
+        _prior_steps(f, prompt)
         if f.step == 4:
             assert saved == f.saved_join and 'FAN-OUT JOIN CONTEXT' not in prompt
             assert '[orchestrator] chain summary' not in prompt and 'Chain aborted at' not in prompt
             return
-        _prior_steps(f, prompt)
         assert f.step == 3 and saved[1] == 'orchestrator'
         f.old_join, f.saved_join = saved[0], saved
         start, = peer.execute("SELECT id FROM audit_log WHERE task_id=? AND action='session_start' "
@@ -10365,10 +10861,19 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
             result = peer.execute('SELECT id,session_id,verdict,confidence_score FROM task_results '
                                   'WHERE task_id=? ORDER BY id DESC LIMIT 1', (key,)).fetchone()
             posts = [(row, session) for _, task, session, row in f.entries if task == key]
-            assert posts == ([result[:2]] if result else [])
+            feedback = f.prior in PRIOR_FEEDBACK and key == f.sibling
+            if feedback:
+                _prior_feedback_rows(f, peer)
+                assert result == (f.pair_rows[-1][0], '', None, 0)
+                assert f.terminal_id < saved[0]
+            else:
+                assert posts == ([result[:2]] if result else [])
             verdict, confidence = result[2:] if result else (None, 80)
             if key == getattr(f, 'peer_worker', None):
                 assert (status, verdict, confidence) == ('completed', 'APPROVE', 0)
+            elif feedback:
+                assert status == ('cancelled' if f.prior in PRIOR_CANCEL else 'failed')
+                assert not output
             elif key == getattr(f, 'sibling', None):
                 assert (status, verdict, confidence) == ('failed', None, 80 if f.prior == 'absent' else 63)
                 assert (result is None) == (f.prior == 'absent')
@@ -10397,6 +10902,8 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
             'will deny the delegate and ask you to retry with the field set.',
             '=========================================',
         ])
+        if f.prior in PRIOR_FEEDBACK:
+            assert display == [80, 0]
         assert json.loads(saved[2]) == dict(width=width, children_ids=f.members, context_markdown='\n'.join(lines))
         assert prompt.count('\n'.join('    ' + line for line in lines)) == 1
         assert prompt.count('FAN-OUT JOIN CONTEXT') == 1
@@ -10455,7 +10962,10 @@ async def _prior_display(shell: dict, f: Any) -> None:
     assert list(f.queue._queue._queue) == [('scratch', first, None), ('scratch', f.sibling, None)]
     # Delay one taken item before submission. Only the other branch and
     # its descendants can reach a provider until that branch is terminal.
-    manager_first = f.prior == 'manager-first'
+    manager_first = f.prior in ('manager-first', 'feedback-first', 'cancel-feedback-first')
+    f.bound_posts = []
+    if f.variant == 'plain-prior-stop':
+        f.older = f.carrier
     delayed = first if manager_first else f.sibling
     f.children.append(delayed)
     f.held_peer, f.peer_taken = asyncio.Event(), asyncio.Event()
@@ -10517,7 +11027,7 @@ async def _prior_terminal(shell: dict, f: Any) -> None:
             await _prior_display(shell, f)
         else:
             await _prior_workers(f)
-        if f.prior not in ('subscribe-first', 'release-first'):
+        if f.prior not in PRIOR_OVERLAP:
             _fanout_parked(f)
             assert list(f.queue._queue._queue) == [('scratch', f.parent, None)]
             await _advance(f, 'delegate')
@@ -10528,9 +11038,12 @@ async def _prior_terminal(shell: dict, f: Any) -> None:
             steps, results = _step_records(peer, f.parent)
             assert steps[-1][0] > f.old_join and steps[-1][2]['step_number'] == 4
             assert steps[-1][2]['decision']['action'] == 'delegate' and f.entries[-1][3] == results[-1][0]
+            if f.prior in PRIOR_FEEDBACK:
+                _feedback_released(f, f.entries[-1][2])
+                assert sum(c.kwargs.get('result_row_id') == results[-1][0] for c in f.consume.call_args_list) == 1
             assert results[-1][2] == f.entries[-1][2] != f.previous
-            if f.prior in PRIOR_WORKERS:
-                fields = ('team', 'assigned_agent', 'brief', 'session_timeout_seconds',
+            if f.prior in PRIOR_WORKERS or f.variant == 'plain-prior-stop':
+                fields = ('task_type', 'team', 'assigned_agent', 'brief', 'session_timeout_seconds',
                           'model_override', 'reasoning_effort_override', 'override_source')
                 old, current = (f.db.get_task(k) for k in (f.older, f.children[0]))
                 assert all(getattr(old, name) == getattr(current, name) for name in fields)
@@ -10735,6 +11248,10 @@ async def _prefix(shell: dict, f: Any) -> None:
         await _advance(f, 'delegate')
     parent = f.db.get_task(f.parent)
     f.step, f.previous = parent.orchestration_step_count, parent.current_session_id
+    if f.prior in PRIOR_FEEDBACK and f.gate:
+        assert f.step == 4
+        key = f.inner if f.prior == 'late-feedback' else f.sibling
+        f.retired_child = _feedback_worker(f, f.db.get_task(key).current_session_id)
     if f.scenario in ('spent', 'later'):
         assert f.spawn == (f.entries[-1][3], f.children[0])
         f.receipt = (f.generation, f.causal, f.spawn[0])
@@ -10759,8 +11276,14 @@ async def _prefix(shell: dict, f: Any) -> None:
     if f.variant == 'plain-prior-stop':
         assert f.step == 4 and not parent.active_chain and not parent.active_fanout
         current, = f.children
+        if f.gate == 'tagged-pair-select':
+            _move_feedback(f)
         await _advance(f, 'child')
         assert f.db.get_task(current).status == 'completed' and not _unread(f)
+        if f.gate == 'tagged-pair-select':
+            assert f.pair_losses == ['ordinary_feedback_pair'] and f.db.get_task(f.parent) == parent
+            assert f.puts == f.takes and not f.deliveries and not f.queue._pending_counts
+            return
         if f.gate == 'tagged-put-conflict':
             assert f.put_order == ['registered', 'callback'], 'published despite intervening old owner'
             assert not f.queue._queue.qsize() and not f.queue._pending_counts and not f.queue._pending_deliveries
@@ -10774,6 +11297,9 @@ async def _prefix(shell: dict, f: Any) -> None:
         assert f.queue._queue.qsize() == 1, 'missing original tagged return for current worker'
         delivery = _queued_return(f)
         assert not delivery.repair and delivery.identity[11][0] == current and delivery.identity[6] == 4
+        if 'pair-' in f.gate:
+            assert delivery is f.published
+            return
         from runtime.orchestrator.prompt_loader import load_agent_with_revision
         from runtime.orchestrator.canonical_roster import canonical_roster
         with canonical_roster(f.org.orchestrator._paths.root):
@@ -13811,6 +14337,9 @@ def _dispatch_checks(f: Any, task: Any, manager: Any, owner: Any = None,
                         raise AssertionError(('accepted stale delegation', code, *fault))
             if code == 'prior':
                 assert len(reached) == 1 and reached[0].startswith('ordinary_'), (stage, reached, *fault)
+                if fault == ['displaced-feedback']:
+                    assert reached == ['ordinary_feedback_pair'], (stage, reached)
+                    print('HISTORY displaced pairing refused', f.mode, stage, f.hole, flush=True)
             else:
                 assert reached == [code], (code, reached, *fault)
             assert _attempts(f) == before and f.conn.total_changes == writes
@@ -14131,7 +14660,7 @@ async def _finish(f: Any) -> None:
             assert f.scenario in (*RECOVERED_FANOUT, 'direct-terminal', 'joint')
         else:
             assert f.scenario in ('recovered-then', 'recovered-final', 'recovered-last')
-        assert f.phase == 'intact' and f.step == (4 if f.variant in HISTORY else 3) and not _unread(f)
+        assert f.phase == 'intact' and f.step == (4 if f.variant in HISTORY or f.prior else 3) and not _unread(f)
         await _refusals(f, f.parent)
         if f.variant in TERMINAL_CASES:
             if getattr(f, 'drift', None) == 'after-capture':
@@ -14215,7 +14744,13 @@ async def _finish(f: Any) -> None:
             with f.db._lock:
                 _dispatch_checks(f, f.db.get_task(f.parent), manager)
         print('CUSTODY independent tagged boot after veto', f.mode, f.parent, f.older, flush=True)
-    elif f.gate == 'tagged-put-conflict':
+    elif f.gate in ('tagged-put-conflict', 'tagged-pair-select'):
+        await _drained(f)
+        return
+    if 'pair-' in f.gate:
+        f.before_veto = _watermark(f), _attempts(f)
+        await _without_callback(f, f.parent)
+        assert f.db.get_task(f.parent).block_kind == 'delegated' and not _unread(f)
         await _drained(f)
         return
     if f.gate in ('live-retry', 'late-prepare', 'late-claim', 'late-stop'):
@@ -14341,6 +14876,7 @@ async def _finish(f: Any) -> None:
         # Four visits, five manager POSTs, direct worker or pipeline
         # results, plus the distinct feedback row on a rolled-back advance.
         earlier = 1 if f.prior in PRIOR_WORKERS else 2 if f.prior == 'absent' else 4
+        earlier += {'marked-feedback': 4, 'late-feedback': 1}.get(f.prior, 0)
         current = int(f.scenario == 'plain') + 2 * int(f.variant in DIRECT_ARCHIVE)
         assert f.step == 4 and counts == (1, 4, 9 + earlier + current, 1), counts
     elif f.variant == 'plain-prior-stop':
@@ -14375,6 +14911,14 @@ async def _finish(f: Any) -> None:
     _, _, sid, result_id = f.entries[-1]
     assert parent.current_session_id == sid
     print('APPLIED', f.mode, f.parent, f.step, f.step + 1, f.previous, sid, counts, flush=True)
+    if f.prior in PRIOR_FEEDBACK:
+        # D completed, including worker retirement. The independent 65-row
+        # root cleanup refusal below must retain exactly this journal and move.
+        final = _feedback_worker(f, sid)
+        assert final.released is None and final.invocation.identity in f.org.orchestrator._team_moves._reservations
+        assert not parked and workflow and hasattr(f, 'commits')
+        assert f.atomic_turns == [(4, f.previous), (5, sid)]
+        assert f.puts.count(f.parent) == f.takes.count(f.parent) == 5
     if not hasattr(f, 'commits'):
         await _drained(f)
         return
@@ -14437,7 +14981,7 @@ async def _finish(f: Any) -> None:
     if f.prior:
         extra += len(f.members)
         if f.prior in PRIOR_DISPLAY:
-            extra += 2 + int(f.prior != 'absent')
+            extra += 2 + int(f.prior in ('manager-first', 'subscribe-first', 'release-first', 'late-feedback'))
     elif f.variant in TERMINAL_CASES:
         extra += int(f.variant in CARRIER_FAILURES or f.variant in MANAGER_FAILURES and f.variant != 'manager-first-rc')
         extra += int(f.variant.endswith('-later')) + int(f.variant in (*HISTORY, 'carrier-validation'))

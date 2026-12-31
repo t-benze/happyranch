@@ -1216,9 +1216,26 @@ free of a result, completion report, applied decision or recovery for that
 turn. Rebuild an earlier join with the latest result by ID for each
 child across its sessions. Check the earlier POST in its own interval.
 A delegation at confidence 63 still supplies 63 after a later failure
-without POST. Preserve zero and the verdict. Use 80 on absence. Compare
-the complete ordered markdown with the saved join. A display result
-cannot establish the failed turn's binding, end or retirement.
+without POST if no newer result exists. Preserve a reported zero and
+its verdict. Use 80 only on absence. Compare the complete ordered
+markdown with the saved join.
+
+A rejected decision can leave a newer system result at zero with an
+empty session ID. Pair it in task order with the bound report, the
+original action and the same-step feedback audit. Require the exact
+row shape and rejection reason. Only the unowned control or wait
+rejection can write feedback before an original step is recorded.
+Check each attachment correction against its accepted and feedback
+IDs, session, error, timestamps and opportunity. Plain rejections
+spend no attachment opportunity. Check late direct feedback against
+the trigger and winning clear. A passive carrier writes no such result.
+
+The zero remains on display whether a new session fails without a
+POST or the pending correction is cancelled before another start.
+Cancellation retains the preceding session and its report. Prove the
+terminal interval or control separately and require positive producer
+retirement. Recheck the history in the current metered view at each
+dependent action. Feedback grants no additional recovery.
 
 For a pending chain leg, match cancellation to the newest allocation and
 its control record. An inner cancellation fails the carrier and keeps

@@ -214,3 +214,22 @@ an initial observation and the action that depends on it.
 and fair service. The isolated runtime cases check the actual registration
 order, stored join text, release and admission boundaries. The enclosing
 job exited 1 during a later remote revision check.
+
+## System feedback in an earlier fanout
+
+TLC 2.19 (5a47802) ran the two join configurations with the pinned jar,
+OpenJDK 21.0.13.1, one worker, fingerprint 0, seed 1, a 512 MiB heap and
+fresh metadirs. Both started with 1,056 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 162,898 | 68,140 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 57,068 | 23,799 | 5 | A displaced paid chain publishes, violating JoinOwner |
+
+The positive check exhausted the queue. It includes a retry ending
+without a report, cancellation before a retry and two marked corrections
+separated by a plain rejection. The negative check still exercises stale
+publication. The model abstracts feedback order and assumes fair service.
+The isolated cases check actual row identities, emitted timestamps and
+the saved and rendered join. The enclosing job exited 1 at a later remote
+revision check after both model runs finished.

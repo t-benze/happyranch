@@ -4448,7 +4448,9 @@ consideration here. For a repeated delegate, a prior cancellation or
 exhausted refusal can belong to a fanout. Prove the allocating decision,
 the entire ordered batch and its saved join. Exclude it from current
 membership only after proving retirement. The prior join remains in
-history and the new turn receives no copy of its header.
+history and the new turn receives no copy of its header. Reproduce
+[system feedback in that join](task-orchestration.md#workflow-continuation-terminality-s6a)
+from the latest result while proving the terminal turn independently.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.
 Follow a passive carrier through its real inner legs. Read its advances
