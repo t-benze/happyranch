@@ -1,4 +1,5 @@
 /** Workflows list (THR-424 v4): definitions only; no runs, launch, assignment or admission. */
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -8,7 +9,7 @@ import { useSequentialSettingsFence } from '@/hooks/workflows';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
 import type { RetireClaim } from '@/lib/workflowDrafts';
 import { OriginalOperation } from '@/shared/workflows/SequentialSetup';
-import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
+import { errorCode, isSetupUnavailable, ListRetireNotice, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -26,7 +27,22 @@ export function WorkflowList(): JSX.Element {
   // data still refreshing, or on an unreadable list.
   const { q, allowed: canCreate, partial, restart } = useCreateAdmission(slug);
   const pending = usePendingSaves(slug, { includeSending: true });
-  const flash = useLocation().state as SavedFlash | null;
+  // WorkflowsPage remounts per org and view. A late PUT and a journal check
+  // can confirm the same operation, even after the sending row disappears.
+  const { key, state } = useLocation();
+  const active = useRef<string | null>(null);
+  const delivered = useRef(new Set<string>());
+  const [notice, setNotice] = useState<{ key: string; flash: SavedFlash }>();
+  useLayoutEffect(() => {
+    active.current = key;
+    return () => { active.current = null; };
+  }, [key]);
+  const notify = useCallback((operation: string, flash: SavedFlash) => {
+    if (active.current !== key || delivered.current.has(operation)) return;
+    delivered.current.add(operation);
+    setNotice({ key, flash });
+  }, [key]);
+  const flash = notice?.key === key ? notice.flash : state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
   // A withdrawn preset from an older server or cached read is never offered (no row, link or edit).
   const loading = q.isPending || q.isFetching;
@@ -41,7 +57,7 @@ export function WorkflowList(): JSX.Element {
   // even after that workflow is gone (THR-436 recovery, shared memory).
   const runFence = useSequentialSettingsFence();
   const runOriginal = (runFence?.phase === 'uncertain' || runFence?.phase === 'conflict') && runFence.command.definition.identity.startsWith('org/') ? runFence : null;
-  return <div className="max-w-290">
+  return <ListRetireNotice.Provider value={notify}><div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
       actions={<>
@@ -67,7 +83,7 @@ export function WorkflowList(): JSX.Element {
     {rows.length > 0 && <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)}
         shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />)}</ul>}
     {loading && <p role="status" aria-busy="true" className="text-text-muted p-6 text-center">{t('wfa.listLoading')}</p>}
-  </div>;
+  </div></ListRetireNotice.Provider>;
 }
 
 function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slug: string; pending: boolean; retiring: boolean; shownClaim?: RetireClaim }): JSX.Element {

@@ -8306,10 +8306,14 @@ no API change.
   and aliases only when the entry's draft is the revision the confirmation
   discarded (or there is none); a different revision is kept. It also records the
   definition ID in the journal's `confirmedRetirements` (newest first, at most
-  32). The verified identity is dropped from the cached list at once and this
-  page never renders that definition's row again, so a list read already in
-  flight can't bring it back. It lands on the list with "Deleted “name” from
-  this organization…" (Coding: "Removed …"). Later visits to its detail or edit
+  32). This page immediately excludes the confirmed definition from rendered
+  rows, cancels outstanding list reads and invalidates the organization's
+  authoring queries. A late page can't bring the row back. The originating
+  list shows “Deleted ‘name’ from this organization…” once per operation
+  (“Removed …” for Coding), even if a page error already removed the row.
+  A late reply after leaving that list neither redirects the user nor shows
+  the notice elsewhere. Confirmation from an open detail view still lands
+  on the list with the notice. Later visits to its detail or edit
   URL in this page (for example browser Back) land on the list; in a fresh
   document a detail 404 lands on the list only when `confirmedRetirements`
   holds that definition ID. Any other 404 shows the existing "This workflow no

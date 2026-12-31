@@ -8,7 +8,7 @@
  * only action is Check save status, which reads the ORIGINAL operation and can
  * confirm only the submitted revision. Later edits stay a separate dirty draft.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
@@ -550,6 +550,9 @@ export type RetireTarget = Pick<AuthorSummary, 'identity' | 'version' | 'definit
 export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.command.identity, version: c.command.base_version,
   definition_digest: c.command.definition_digest, definition_id: c.definition, origin: c.command.identity.startsWith('release/') ? 'release' : 'org' });
 
+/** A list owns feedback for its rows and journal panel, even when pagination replaces either. */
+export const ListRetireNotice = createContext<((operation: string, flash: SavedFlash) => void) | null>(null);
+
 /**
  * `adopted`: an unresolved claim read from the journal with no live row (the server already hides a
  * committed Delete). The flow is bound to it from the start, so it only ever offers Check status.
@@ -557,6 +560,7 @@ export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.c
 export function useRetire(slug: string, w: RetireTarget, name: string, adopted?: RetireClaim) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const notifyList = useContext(ListRetireNotice);
   const [phase, setPhase] = useState<RetirePhase>({ kind: 'closed' });
   const hold = useRef<EditorHold | null>(null);
   // What the open confirmation covers (draft revision or none, and the locked create aliases).
@@ -589,7 +593,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     return () => retireEvents.removeEventListener('settled', settled);
   }, [slug, w.identity, bind]);
 
-  const done = useCallback(() => {
+  const done = useCallback((operation?: string) => {
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
     // Restart even a first read that has only delivered preview rows. A
@@ -599,10 +603,11 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     retireEvents.dispatchEvent(new Event('settled'));
     release();
     bind(null);
-    if (!live.current) return;
-    setPhase({ kind: 'closed' });
-    navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
-  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
+    if (live.current) setPhase({ kind: 'closed' });
+    const state: SavedFlash = w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name };
+    if (notifyList && operation) notifyList(operation, state);
+    else if (live.current) navigate(`/orgs/${slug}/workflows`, { state });
+  }, [qc, slug, w.definition_id, w.origin, name, navigate, notifyList, bind, release]);
 
   const open = useCallback(async () => {
     if (busy.current) return;
@@ -682,7 +687,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     try {
       const result = await retireAuthorWorkflow(slug, { ...w, name }, covered,
         () => retireEvents.dispatchEvent(new Event('pending')));
-      if (result.receipt) { done(); return; }
+      if (result.receipt) { done(result.claim.key); return; }
       if (result.refusal) {
         // The verified release must refresh same-tab readers even if Back unmounted this dialog.
         retireEvents.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
@@ -725,7 +730,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       // A refusal can end this check while its GET is still in flight. Leave any newer flow alone.
       if (claim.current === original) busy.current = false;
     }
-    if (claim.current === original) done();
+    if (claim.current === original) done(original.key);
   }, [slug, w.identity, done, bind]);
 
   /** Closing is refused while a request or check is in flight. */

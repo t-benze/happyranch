@@ -535,10 +535,10 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     await ready(p, "!document.querySelector('[role=dialog]')", 'closed');
   };
   const confirm = dialog('wfa.retire.confirm');
-  const remove = async (p, row) => {
+  const remove = async (p, row, action = confirm) => {
     await clickSrc(p, erase(row));
-    await ready(p, visible(confirm), 'delete confirmed target');
-    await clickSrc(p, confirm);
+    await ready(p, visible(action), 'delete confirmed target');
+    await clickSrc(p, action);
   };
   if (selected === 'List-actions') {
     beginCase(selected, 'row and nested targets before and after exhaustion');
@@ -629,6 +629,80 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     check('one original PUT', writes(from).map(r => r.body.identity), [a.identity]);
     await closePage(remount);
     endCase();
+
+    for (const view of ['en', 'zh-CN', 'away', 'other-org', 'reopened']) {
+      beginCase(`List-delete-tail-${view}`, 'direct receipt after page two evicts the sending row');
+      reset();
+      const start = ledger.length;
+      const locale = view === 'zh-CN' ? view : 'en';
+      const stayed = locales.includes(view);
+      pages[1] = { status: 503, hold: true };
+      const tab = await open(root, locale, locale === 'en' ? 1440 : 390);
+      await shown(tab, a);
+      await pending(() => held.length === 1, 'page two outstanding');
+      check('initial preview', await order(tab), [a, b, coding].map(w => w.definition_id));
+      let reply;
+      onWrite = (command, send) => { reply = () => send(receipt(command, a)); };
+      await remove(tab, a, button('wfa.retire.confirm', locale, '[role=dialog]'));
+      await pending(() => !!reply, 'original PUT outstanding');
+      check('one uncached target read', ledger.slice(start).filter(r => r.path.endsWith('/' + a.definition_id)).length, 1);
+      const claim = (await journal(tab)).entries[a.identity].pending;
+      check('verified A2 target', [claim.definition, claim.command.base_version, claim.command.definition_digest],
+        [a.definition_id, a.version, a.definition_digest]);
+      release();
+      await ready(tab, text('wfa.listError', locale), '503 before receipt');
+      const fallback = 'section[aria-labelledby=wf-unlisted-retires]';
+      await ready(tab, visible(button('wfa.retire.check', locale, fallback)), 'journal Check status');
+      check('row and dialog evicted, one journal action', await evaluate(tab,
+        `[${links}.length, !!document.querySelector('[role=dialog]'), document.querySelectorAll('${fallback} button').length]`), [0, false, 1]);
+      check('no grant on failure', await noGrant(tab, locale), true);
+
+      let destination = root;
+      if (!stayed) {
+        if (view === 'other-org') {
+          destination = '/orgs/workflow-other/workflows';
+          const foreign = custom('workflow-other', '1', 'Other org');
+          pages = [page([foreign])];
+          await nav(tab, destination);
+          await shown(tab, foreign);
+        } else {
+          destination = `/orgs/${org}/tasks`;
+          await nav(tab, destination);
+          await ready(tab, `location.pathname===${quote(destination)} && !document.querySelector('${fallback}')`, 'left list for Tasks');
+          if (view === 'reopened') {
+            destination = root;
+            pages = [page([b, coding])];
+            await nav(tab, root);
+            await loaded(tab);
+            await ready(tab, visible(button('wfa.retire.check', locale, fallback)), 'new list sees pending Delete');
+          }
+        }
+      }
+      const message = tr(locale, 'wfa.retire.flash', { name: a.name });
+      const notices = `[...document.querySelectorAll('main [role=status]')].filter(el=>el.checkVisibility() && el.innerText.trim()===${quote(message)}).length`;
+      check('no confirmation before receipt', await evaluate(tab, notices), 0);
+      if (destination === root) pages = [page([b, coding], b.identity), { ...page([e]), hold: true }];
+      reply();
+      await ready(tab, `JSON.parse(localStorage.getItem(${key})).journal.confirmedRetirements?.includes(${quote(a.definition_id)})`, 'direct receipt recorded');
+      if (destination === root) {
+        await pending(() => held.length === 1, 'fresh continuation held');
+        await shown(tab, b);
+        check('no early grant or resurrection', [await noGrant(tab, locale), await order(tab)], [true, [b.definition_id, coding.definition_id]]);
+        release();
+        await loaded(tab, locale);
+        check('fresh list complete', await order(tab), [b, coding, e].map(w => w.definition_id));
+        check('journal action gone', await evaluate(tab, `!document.querySelector('${fallback}')`), true);
+      }
+      await sleep(350);
+      const settled = await journal(tab);
+      check('confirmed A once, no pending', [settled.confirmedRetirements, settled.entries[a.identity]?.pending ?? null], [[a.definition_id], null]);
+      check('one original PUT', writes(start).map(r => [r.method, r.path.endsWith('/retire'), r.body.operation_key]), [['PUT', true, claim.key]]);
+      check('no automatic status lookup', ledger.slice(start).filter(r => r.path.endsWith('/operations')).length, 0);
+      check('stay on chosen route', await evaluate(tab, 'location.pathname'), destination);
+      check('one visible localized confirmation only on originating list', await evaluate(tab, notices), stayed ? 1 : 0);
+      await closePage(tab);
+      endCase();
+    }
     return;
   }
   if (selected === 'List-recovery') {
