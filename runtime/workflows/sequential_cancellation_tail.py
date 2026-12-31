@@ -101,6 +101,16 @@ def settle_cancellation(org: Any, run_id: str, *, settlement: bool) -> None:
                     from runtime.workflows.sequential_jobs import no_launch_closure
                     if no_launch_closure(conn, run, visit, budget) is None:
                         return
+                    # A closed wait may still owe its host publication. The
+                    # original recovery writer or deadline will recheck it.
+                    from runtime.workflows.sequential_cancel_teardown import positive_witness
+                    from runtime.workflows.sequential_refusals import HistoryRefusal
+                    try:
+                        positive_witness(conn, run, visit, budget)
+                    except HistoryRefusal as exc:
+                        if exc.code == 'hold_unsettled':
+                            return
+                        raise
                 from runtime.workflows.sequential_jobs import job_drain_ready
                 if not job_drain_ready(conn, run, visit, budget, db=org.db):
                     return

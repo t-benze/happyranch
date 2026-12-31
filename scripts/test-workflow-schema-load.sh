@@ -124,7 +124,7 @@ SEQUENTIAL_CASES = (
     'callback_bounds', 'controls', 'mixed_return', 'replay', 'ledgers',
     'retired_routes', 'hashes', 'prompts', 'settings_isolation', 'setup_list',
     'setup_procedure', 'launch', 'render', 'scratch', 'rediscovery',
-    'successor', 'stale_queue', 'launch_refusals', 'never_launched', 'close_scope',
+    'successor', 'stale_queue', 'controlled_preparation', 'launch_refusals', 'never_launched', 'close_scope',
     'parser_budget', 'final_policy', 'allocation', 'allocation_race', 'retained_ids',
     'numbering', 'ordinary_return', 'ordinary_usage',
 )
@@ -197,7 +197,8 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s7a='):
     s7a_case = sys.argv[1].split('=', 1)[1]
     assert s7a_case in ('all', 'views', *S7A_CASES)
     sys.argv[1:] = ['--assignments']
-S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
+S6B_CASES = ('cancel_rotating_wait', 'cancel_prior_terminal', 'cancel_pending_terminal',
+    'cancel_wait_host', 'cancel_accumulated', 'cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'initiator_unavailable', 'pause_resume', 'unknown_effect_kept',
     'selection_visit', 'selection_carrier', 'selection_source', 'selection_parent',
     'selection_retry', 'selection_batches', 'selection_descendant',
@@ -2648,10 +2649,12 @@ if sys.argv[1:] in ([], ['--assignments']):
         return f.call(submit_completion(f.task_id, CompletionBody(**value), f.org))
 
     def visit_job_close(f, *, terminal_reason=None, running=None, receipt=None):
+        visit_job_terminal(f, terminal_reason=terminal_reason, running=running, receipt=receipt)
+        visit_job_release(f)
+
+    def visit_job_terminal(f, *, terminal_reason=None, running=None, receipt=None):
         from runtime.platform.session_backend import CleanupStatus, TerminalReason, Receipt
         from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
-        from runtime.orchestrator.task_pause import release_live, settle_live
-        from runtime.orchestrator.team_move import _task_tail
         invocation = f.invocation
         request = AdmissionRequest(org=f.org.slug, invocation_kind='task', logical_id=invocation.draft_request_key,
             executor_profile='synthetic-native', enqueued_at=1.0, agent_id=f.agent, retry_attempt=0)
@@ -2666,6 +2669,11 @@ if sys.argv[1:] in ([], ['--assignments']):
         assert f.dispatcher.terminal_proof_first(invocation, outcome, expected_request=request)
         invocation.host_terminal(outcome)
         f.org.sessions.clear_if_active_session(f.task_id, f.agent, f.sid)
+
+    def visit_job_release(f):
+        from runtime.orchestrator.task_pause import release_live, settle_live
+        from runtime.orchestrator.team_move import _task_tail
+        invocation = f.invocation
         tail = []
         token = _task_tail.set(tail)
         try:
@@ -2791,16 +2799,17 @@ if sys.argv[1:] in ([], ['--assignments']):
             print('PASS C4 worktree held=', held, flush=True)
         return check
 
-    def visit_job_conflicts(f):
+    def visit_job_conflicts(f, *, prefix=''):
         # An independent source already has a Held member and a queued one.
         # A third source requests a fresh Start in that same workspace.
         from runtime.workflows.sequential_engine import SequentialRefusal
         def source(label, names):
+            label = prefix + label
             task = TaskRecord(id='c4-'+label, assigned_agent=f.source.assigned_agent, team='engineering',
                 task_type='task', status='in_progress', current_session_id='c4-session-'+label,
                 brief='Independent private goal')
             f.db.insert_task(task)
-            commands = [dict(f.command, operation_key='c4-'+name) for name in names]
+            commands = [dict(f.command, operation_key='c4-'+prefix+name) for name in names]
             if 'other' in names:
                 commands[names.index('other')]['role_overrides'] = [
                     dict(item, principal='s3_alt') if item['role']=='developer' else item
@@ -5932,6 +5941,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 else:
                                     raise AssertionError('cancellation manufactured launch closure')
                                 p2damage(f, run, task, restart_read)
+                                p2expire(f, f.ids, saved_journal, legacy=False)
+                                restart_read()
                         print('PASS U1 original boundary', boundary, 'five delivery checks; native receipts/no growth; provider NOT RUN', flush=True)
         elif case == 'terminal_fallback':
             with s4fixture() as f:
@@ -6538,6 +6549,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             try:
                 read_sequential_history(copy, expected_org_slug='scratch', startup=True)
             except HistoryRefusal as exc:
+                assert exc.code == 'cancellation_clock_conflict', exc
+            else:
+                raise AssertionError('P2 accepted mismatched clock intent')
+            # Reach the independent Founder-only check with coherent event and
+            # intent digests on this disposable copy. The stamped task is unchanged.
+            intent_id = body.pop('cancel_clock')['intent']
+            intent = json.loads(copy.execute('SELECT payload FROM audit_log WHERE id=?', (intent_id,)).fetchone()[0])
+            intent['body'] = hashlib.sha256(s4bytes(body)).hexdigest()
+            assert copy.execute('UPDATE audit_log SET payload=? WHERE id=?',
+                (s4bytes(intent).decode(), intent_id)).rowcount == 1
+            try:
+                read_sequential_history(copy, expected_org_slug='scratch', startup=True)
+            except HistoryRefusal as exc:
                 assert exc.code == 'launch_failure_unsettled', exc
             else:
                 errors.append('accepted source_terminal')
@@ -6581,7 +6605,50 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert set(read_sequential_history(conn, expected_org_slug='scratch', startup=True).run_ids) == {
                 i.run_id for i in f.batch_ids}
 
-    async def p2pair(layout, exhaust):
+    def p2expire(f, ids, journal, *, legacy):
+        from datetime import datetime, timedelta, timezone
+        from runtime.workflows import sequential_cancel_clock as clock
+        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        run = s4row(f, 'workflow_seq_runs', ids.run_id)
+        fence = s4row(f, 'workflow_seq_events', run['last_event_id'])
+        if legacy:
+            assert 'cancel_clock' not in json.loads(fence['event_bytes'])
+            stamp = f.db.get_task(ids.visit_task_id).cancelled_at
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            start = (stamp - epoch) // timedelta(microseconds=1)
+            anchor = dict(boot=None, utc_us=start, elapsed_us=0)
+        else:
+            observed, = f.conn.execute("SELECT payload FROM audit_log WHERE action='sequential_cancel_observed'")
+            anchor = json.loads(observed[0])['upper']
+        for delta in (59999999, 60000000, 60000001):
+            tick = dict(anchor, elapsed_us=anchor['elapsed_us'] + delta, utc_us=anchor['utc_us'] + delta)
+            with patch.object(clock, '_sample', return_value=tick):
+                settle_cancellation(f.org, ids.run_id, settlement=True)
+            with s5reopen(f) as reader:
+                validate_selected_run_uncommitted(reader, org_slug='scratch', run_id=ids.run_id, scope='cancel')
+                assert ids.run_id in read_sequential_history(reader, expected_org_slug='scratch', startup=True).run_ids
+                assert reader.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                    (f.source.id,)).fetchone()[0] == journal
+                assert clock.retain_worktree(reader, 'scratch', ids.visit_task_id, time.monotonic() + 5)
+                assert tuple(reader.execute('SELECT status,current_session_id,completed_at FROM tasks WHERE id=?',
+                    (ids.visit_task_id,)).fetchone()) == ('cancelled', None, None)
+                notices = reader.execute('SELECT initiator_task_id FROM workflow_seq_inbox WHERE run_id=?',
+                    (ids.run_id,)).fetchall()
+                final = s4row(f, 'workflow_seq_runs', ids.run_id)
+                if delta < 60000000:
+                    assert final == run and not notices
+                    continue
+                assert (final['state'], final['terminal_outcome'], final['active_visit_id']) == (
+                    'finished', 'failed', None), ('P2 expiry rolled back', legacy, final['progress'])
+                assert [row[0] for row in notices] == [f.source.id]
+                evidence = s4row(f, 'workflow_seq_events', final['last_event_id'])
+                assert json.loads(evidence['event_bytes'])['shutdown']['reason'] == 'Shutdown unconfirmed'
+                assert s4row(f, 'workflow_seq_events', fence['id']) == fence
+                assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
+        print('PASS P2 expiry and reopen with original unknown retained', legacy, flush=True)
+
+    async def p2pair(layout, exhaust, *, legacy=False):
         from fastapi import HTTPException
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.orchestrator.task_pause import TaskInvocation, _invocation, settle_live
@@ -6685,7 +6752,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         raise AssertionError('ordinary reader inherited fresh fence')
 
             try:
-                with patch.object(control, 'validate_control_write', observe):
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(control, 'validate_control_write', observe))
+                    if legacy:
+                        append = control._append_event
+                        def pre_clock(*args, **kwargs):
+                            kwargs.pop('deferred_visit')
+                            return append(*args, **kwargs)
+                        stack.enter_context(patch.object(control, '_append_event', pre_clock))
                     reply = await cancel_task(f.source.id, CancelBody(rationale='stop both preparations'), f.org)
             except HTTPException as exc:
                 assert exhaust and exc.status_code == 409 and exc.detail['cause'] == 'call_budget_exhausted', exc
@@ -6706,6 +6780,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 p2preserved(f, reply, before)
                 for key, ids in members.items():
                     assert p2move(f, ids, runs[key]) == moved[key]
+                for ids in members.values():
+                    p2expire(f, ids, raw, legacy=legacy)
             print('PASS P2', layout, first, second,
                 'second read_bytes_exhausted 409 rollback' if exhaust else 'five cancelled, strict inside writer', flush=True)
 
@@ -6716,6 +6792,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         for layout in ('F', 'F-unindexed'):
             for exhaust in (False, True):
                 asyncio.run(p2pair(layout, exhaust))
+            asyncio.run(p2pair(layout, False, legacy=True))
         print('PASS S4b nonrender_launch_failure real private production boundary; native multi-process NOT RUN', flush=True)
 
     # Explicit copied-data opt-in, excluded from every synthetic aggregate.
@@ -9164,7 +9241,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert ids.run_id in read_sequential_history(reopened, expected_org_slug='scratch').run_ids
                 print('PASS T1 committed once, no replacement upper', manager, fault, flush=True)
 
-    def s6bteardown(manager, *, lost=False, clean=False, missed_bind=False, stripped=False, offset=None):
+    def s6bteardown(manager, *, lost=False, clean=False, missed_bind=False, stripped=False, offset=None,
+                     wait=False, closed=False):
         from dataclasses import replace
         from types import SimpleNamespace
         from runtime.orchestrator.host_supervisor import AdmissionRequest
@@ -9205,28 +9283,54 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if missed_bind:
                         interruptions.enter_context(patch.object(f.dispatcher, '_writer', side_effect=sqlite3.OperationalError('busy')))
                     bound = recovery.bind(armed, running)
-            if offset is not None:
-                visit_job_queue(f)
+            def fence_visit():
                 start = time.time_ns() // 1000
                 f.call(cancel_task(f.task_id, CancelBody(), f.org))
-                anchor = json.loads(s6bclock(f, ids, start)[1])['upper']
+                return json.loads(s6bclock(f, ids, start)[1])['upper']
+
+            if offset is not None:
+                visit_job_queue(f)
+                if wait:
+                    job = visit_job_submit(f)['id']
+                    visit_job_finish(f, job)
+                    visit_job_report(f, [job])
+                    pending_step = f.batch_ids[1].visit_task_id
+                if not closed:
+                    anchor = fence_visit()
             elif manager:
                 s6land(f, 's6b-failure', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
             else:
                 assert s6bcancel(f, ids.carrier_task_id)['ok']
-            pending = s4row(f, 'workflow_seq_runs', ids.run_id)
-            assert pending['progress'] == 'cancelling'
-            fence = json.loads(s4row(f, 'workflow_seq_events', pending['last_event_id'])['event_bytes'])
-            if missed_bind:
-                assert 'host' not in fence['cancel_clock']
-            else:
-                assert fence['cancel_clock']['host']['receipt'] > 0
+            def assert_fenced():
+                pending = s4row(f, 'workflow_seq_runs', ids.run_id)
+                assert pending['progress'] == 'cancelling'
+                fence = json.loads(s4row(f, 'workflow_seq_events', pending['last_event_id'])['event_bytes'])
+                if missed_bind:
+                    assert 'host' not in fence['cancel_clock']
+                else:
+                    assert fence['cancel_clock']['host']['receipt'] > 0
+                return pending
+
+            if not closed:
+                pending = assert_fenced()
 
             def delayed_host_finish(receipt):
+                nonlocal anchor
                 visit_job_close(f, terminal_reason=TerminalReason.CANCELLED, running=running, receipt=receipt)
+                if closed:
+                    anchor = fence_visit()
+                    assert_fenced()
                 with s5reopen(f) as other:
-                    assert other.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id=? "
-                        "AND kind IN ('outer','terminal')", (ids.visit_id,)).fetchone()[0] == 2
+                    if wait:
+                        actions = [r[0] for r in other.execute("SELECT action FROM audit_log WHERE task_id=? "
+                            "AND action IN ('workflow_sequential_job_wait_closed','sequential_host_expected',"
+                            "'sequential_host_bound','sequential_host_finish') ORDER BY id", (f.task_id,))]
+                        assert actions == ['workflow_sequential_job_wait_closed', 'sequential_host_expected'], (
+                            'T2 lost host dependency at wait closure', closed, actions)
+                        assert not f.dispatcher.queue_admission_allowed(pending_step)
+                    else:
+                        assert other.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id=? "
+                            "AND kind IN ('outer','terminal')", (ids.visit_id,)).fetchone()[0] == 2
                     assert other.execute("SELECT progress FROM workflow_seq_runs WHERE id=?",
                         (ids.run_id,)).fetchone()[0] == 'cancelling', 'T2 missing host result mistaken for closure'
                     assert not other.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_confirmed'").fetchall()
@@ -9272,6 +9376,28 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     reopened.clock[0] += 60
                     reopened.recovery.turn()
                     drain_source_cancellations(f.org, f.source.id)
+                if wait:
+                    if offset >= 0:
+                        clocks.observe_drain(f.org, ids.run_id)
+                    with s5reopen(f) as reader:
+                        notice, = reader.execute('SELECT notification_bytes FROM workflow_seq_inbox WHERE run_id=?',
+                            (ids.run_id,))
+                        assert json.loads(notice[0])['terminal_outcome'] == ('cancelled' if offset < 0 else 'failed')
+                        assert reader.execute('SELECT orchestration_step_count FROM tasks WHERE id=?',
+                            (f.task_id,)).fetchone()[0] == 1
+                        assert not clocks.retain_worktree(reader, 'scratch', f.task_id, time.monotonic()+5)
+                    assert f.dispatcher.queue_admission_allowed(pending_step)
+                    from scripts.workflow_cancel_recovery_cases import _reopen, _queue_loop
+                    with _reopen(f) as cold, _queue_loop(cold):
+                        assert cold.dispatcher.queue_admission_allowed(pending_step)
+                        next_inv = cold.dispatcher.queue_started(pending_step)['invocation']
+                        next_inv.publish_binding = lambda: cold.org.sessions._set_active_locked(
+                            pending_step, f.agent, next_inv.session_id, org_slug='scratch', recovery=False)
+                        assert next_inv.agent == f.agent and next_inv.commit()
+                        with s5reopen(cold) as reader:
+                            assert reader.execute('SELECT t.current_session_id,v.session_id FROM tasks t '
+                                'JOIN workflow_seq_visits v ON v.task_id=t.id WHERE t.id=?',
+                                (pending_step,)).fetchone()[:] == (next_inv.session_id, next_inv.session_id)
                 with s5reopen(f) as other:
                     assert len(other.execute(finish).fetchall()) == 1
                     outcome = other.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?',
@@ -9290,7 +9416,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 pass
                             else:
                                 raise AssertionError('T2 accepted stripped host expectation after confirmation')
-                print('PASS T1 T2 delayed host finish after outer', missed_bind, offset, flush=True)
+                print('PASS T1 T2 delayed host finish after outer', missed_bind, offset, wait, closed, flush=True)
 
             if stripped:
                 with f.conn:
@@ -9567,7 +9693,21 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
             print('PASS T1 final job before delayed recheck', running, offset, lost, finalizing, missed, flush=True)
 
-    def s6blate_close(*, terminal_first):
+    def s6bprior_terminal(f, status):
+        from runtime.platform.session_backend import TerminalReason
+        if status == 'completed':
+            assert visit_job_node(f)['ok']
+        visit_job_terminal(f, terminal_reason=TerminalReason.SUCCESS if status == 'completed' else TerminalReason.FAILURE)
+        with s5reopen(f) as reader:
+            task = reader.execute("SELECT status,completed_at,cancelled_at FROM tasks WHERE id=?", (f.task_id,)).fetchone()
+            assert task[0] == status and task[1] and task[2] is None, tuple(task)
+            assert reader.execute("SELECT progress FROM workflow_seq_runs WHERE id=?",
+                (f.ids.run_id,)).fetchone()[0] == 'result_pending_settlement'
+            assert [r[0] for r in reader.execute('SELECT kind FROM workflow_seq_evidence WHERE visit_id=?',
+                (f.ids.visit_id,))] == ['terminal']
+            return tuple(task)
+
+    def s6blate_close(*, terminal_first, prior=None, manager=False):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         from runtime.platform.session_backend import TerminalReason
         from runtime.workflows import sequential_cancel_clock as clocks
@@ -9575,8 +9715,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
         with visit_job_fixture() as f:
             visit_job_queue(f)
+            if prior:
+                original_task = s6bprior_terminal(f, prior)
             start = time.time_ns() // 1000
-            f.call(cancel_task(f.task_id, CancelBody(), f.org))
+            if manager:
+                s6land(f, 'terminal-controller', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+            else:
+                f.call(cancel_task(f.ids.carrier_task_id if prior else f.task_id, CancelBody(), f.org))
             anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
             due = dict(anchor, utc_us=anchor['utc_us']+60000000, elapsed_us=anchor['elapsed_us']+60000000)
             frozen = []
@@ -9620,12 +9765,25 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 return result
             if not terminal_first:
                 expire()
-            with patch.object(f.dispatcher, 'terminal_proof_first', publish):
-                visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
+            if prior:
+                expire()
+                with s5reopen(f) as reader:
+                    assert clocks.retain_worktree(reader, 'scratch', f.task_id, time.monotonic() + 5)
+                visit_job_release(f)
+                clocks.observe_drain(f.org, f.ids.run_id)
+            else:
+                with patch.object(f.dispatcher, 'terminal_proof_first', publish):
+                    visit_job_close(f, terminal_reason=TerminalReason.CANCELLED)
             with s5reopen(f) as other:
                 assert business(other) == frozen, 'C2 late cleanup changed failure or notice'
-                assert other.execute("SELECT status,completed_at IS NOT NULL FROM tasks WHERE id=?",
-                    (f.task_id,)).fetchone()[:] == ('cancelled', 1)
+                if prior:
+                    assert tuple(other.execute("SELECT status,completed_at,cancelled_at FROM tasks WHERE id=?",
+                        (f.task_id,)).fetchone()) == original_task
+                    assert not clocks.retain_worktree(other, 'scratch', f.task_id, time.monotonic() + 5), (
+                        'C2 retained after original outer', prior, manager)
+                else:
+                    assert other.execute("SELECT status,completed_at IS NOT NULL FROM tasks WHERE id=?",
+                        (f.task_id,)).fetchone()[:] == ('cancelled', 1)
                 proofs = other.execute('SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? '
                     'ORDER BY kind', (f.ids.visit_id,)).fetchall()
                 assert [(k, json.loads(raw)['invocation_id']) for k, raw in proofs] == [
@@ -9633,7 +9791,90 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert not other.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_confirmed'").fetchall()
                 validate_selected_run_uncommitted(other, org_slug='scratch', run_id=f.ids.run_id, scope='cancel')
                 assert f.ids.run_id in read_sequential_history(other, expected_org_slug='scratch').run_ids
-            print('PASS C2 original close after failure terminal_first=', terminal_first, flush=True)
+            print('PASS C2 original close after failure terminal_first=', terminal_first, prior, manager, flush=True)
+
+    def s6brotating_wait(manager):
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.orchestrator.host_supervisor import CancellationToken
+        from runtime.workflows import sequential_cancel_clock as clock
+        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
+        from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+        with visit_job_fixture() as f:
+            queue = visit_job_queue(f)
+            job = visit_job_submit(f)['id']
+            visit_job_finish(f, job)
+            visit_job_report(f, [job])
+            visit_job_close(f)
+            assert f.call(queue._queue.get())[:2] == (f.org.slug, f.task_id)
+            owner = f.dispatcher.queue_started(f.task_id)
+            inv = owner['invocation']
+            context = inv.sequential_job_wait
+            assert inv.session_id != f.sid == context['origin_session_id']
+            assert not inv.admitted and inv.move_reservation.session_id == inv.session_id
+            token = CancellationToken()
+            inv.cancel_control = token.cancel
+            from runtime.orchestrator.host_supervisor import AdmissionRequest
+            inv.coding_request = AdmissionRequest(f.org.slug, 'task', inv.draft_request_key, 'synthetic',
+                agent_id=f.agent, cancellation=token, move_reservation=inv.move_reservation)
+            before = s4row(f, 'tasks', f.task_id)
+            def charged(reader):
+                return [tuple(row) for row in reader.execute(
+                    "SELECT * FROM audit_log WHERE task_id=? AND action GLOB 'workflow_sequential_job_wait*' ORDER BY id",
+                    (f.task_id,))]
+            saved = charged(f.conn)
+            assert len(saved) == 2
+            def cancel():
+                if manager:
+                    s6land(f, 'rotated-controller', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                else:
+                    assert f.call(cancel_task(f.task_id, CancelBody(), f.org))['ok']
+            if not manager:
+                from fastapi import HTTPException
+                before_damage = s5snap(f)
+                substitute = CancellationToken()
+                for fault in (patch.dict(context, origin_session_id=inv.session_id),
+                              patch.dict(context, wait_result_id=context['wait_result_id'] + 1),
+                              patch.dict(context, closed_digest='0' * 64),
+                              patch.object(inv, 'cancel_control', substitute.cancel),
+                              patch.dict(owner, invocation=None)):
+                    with fault:
+                        try:
+                            cancel()
+                        except HTTPException as exc:
+                            assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                        else:
+                            raise AssertionError('V21 substituted continuation owner accepted')
+                    assert not token.cancelled and not substitute.cancelled
+                    assert s5snap(f) == before_damage and charged(f.conn) == saved
+                    assert not f.conn.execute("SELECT 1 FROM audit_log WHERE action='sequential_cancel_stop_taken'").fetchone()
+            start = time.time_ns() // 1000
+            cancel()
+            assert token.wait(3)
+            with s5reopen(f) as reader:
+                task = reader.execute('SELECT status,current_session_id,orchestration_step_count FROM tasks WHERE id=?',
+                    (f.task_id,)).fetchone()
+                assert tuple(task) == ('cancelled', f.sid, before['orchestration_step_count'])
+                assert charged(reader) == saved
+                assert reader.execute('SELECT session_id FROM workflow_seq_visits WHERE id=?',
+                    (f.ids.visit_id,)).fetchone()[0] == f.sid
+                take, = reader.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                    "AND action='sequential_cancel_stop_taken'", (f.task_id,))
+                assert json.loads(take[0])['invocation'] == hashlib.sha256(s4bytes([inv.identity, inv.session_id])).hexdigest()
+                validate_selected_run_uncommitted(reader, org_slug='scratch', run_id=f.ids.run_id, scope='cancel')
+            assert not f.dispatcher.queue_admission_allowed(f.task_id)
+            anchor = json.loads(s6bclock(f, f.ids, start)[1])['upper']
+            tick = dict(anchor, elapsed_us=anchor['elapsed_us']+60000000, utc_us=anchor['utc_us']+60000000)
+            with patch.object(clock, '_sample', return_value=tick):
+                settle_cancellation(f.org, f.ids.run_id, settlement=True)
+            with s5reopen(f) as reader:
+                assert charged(reader) == saved
+                assert reader.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?',
+                    (f.ids.run_id,)).fetchone()[0] == 'failed'
+                assert reader.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?',
+                    (f.ids.run_id,)).fetchone()[0] == 1
+                assert clock.retain_worktree(reader, 'scratch', f.task_id, time.monotonic()+5)
+                assert f.ids.run_id in read_sequential_history(reader, expected_org_slug='scratch').run_ids
+            print('PASS V21 cancellation between reservation and bind', manager, flush=True)
 
     def s6bouter_commit(wait, offset):
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
@@ -11444,6 +11685,26 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 else:
                     raise AssertionError(case + ': membership drift accepted')
                 assert s5snap(f) == broken, case + ': refused drift wrote rows'
+        elif case == 'cancel_prior_terminal':
+            for prior in ('completed', 'failed'):
+                for manager in (False, True):
+                    s6blate_close(terminal_first=True, prior=prior, manager=manager)
+        elif case == 'cancel_pending_terminal':
+            from scripts.workflow_cancel_recovery_cases import pending_cases
+            for prior in ('completed', 'failed'):
+                pending_cases(globals(), prior=prior)
+        elif case == 'cancel_rotating_wait':
+            for manager in (False, True):
+                s6brotating_wait(manager)
+        elif case == 'cancel_wait_host':
+            for closed in (False, True):
+                for offset in (-1, 0, 1):
+                    s6bteardown(False, clean=True, lost=True, missed_bind=True, offset=offset,
+                                wait=True, closed=closed)
+        elif case == 'cancel_accumulated':
+            from scripts.workflow_cancel_recovery_cases import release_cases
+            for checkpoints in (False, True):
+                release_cases(globals(), checkpoints=checkpoints, accumulated=True)
         elif case == 'cancel_vs_retry':
             from scripts.workflow_cancel_recovery_cases import release_cases, pending_cases
             release_cases(globals(), checkpoints=False)
@@ -19740,6 +20001,150 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert all(row[2] == 3 and row[3] == 'held' for row in observed), 'refusal cap failed to hold at three'
         assert all(row[4] == [row[5]] for row in observed), 'wake must address only recorded initiator'
 
+    async def dr_controlled_preparation(manager, *, late=False, missing=False, lost_guardian=False):
+        """The real queue and supervisor own this pending handle. No provider may start."""
+        import threading
+        from runtime.daemon.dispatcher import Dispatcher
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        from runtime.daemon.sessions import OrgFenceGuardian
+        from runtime.daemon.state import DaemonState
+        from runtime.orchestrator.host_supervisor import AdmissionLease
+        from runtime.orchestrator.task_scratch import ScratchRootCreation
+        from runtime.workflows import sequential_cancel_clock as clock
+        from runtime.workflows.sequential_cancellation_tail import settle_cancellation
+        async with seq_fixture(launch=True) as f:
+            run = await queued_run(f)
+            dr_select(f, run['id'])
+            task = f.db.get_task(f.ids.visit_task_id)
+            with f.db._task_pause_store.writer(f.source.id) as (root, _):
+                f.db._task_pause_store.ensure_uncommitted(root['id'])
+            workspace = f.root / 'workspaces' / task.assigned_agent
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / 'AGENTS.md').write_text('Private synthetic preparation.\n')
+            (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
+            supervisor = f.org.orchestrator._host_supervisor
+            backend = supervisor._backend
+            entered, resume = threading.Event(), threading.Event()
+            pending, abandoned, guardians, leases, scratch = [], [], [], [], []
+            prepare, abandon = backend.prepare, backend.abandon
+            close, release = OrgFenceGuardian.close_confirmed, AdmissionLease.release
+            discard = ScratchRootCreation.discard_if_unstarted
+            def blocked(request, policy):
+                handle = prepare(request, policy)
+                pending.append((request, handle))
+                entered.set()
+                assert resume.wait(15)
+                return handle
+            def retire(handle):
+                abandon(handle)
+                abandoned.append(handle)
+            def confirmed(guardian):
+                close(guardian)
+                guardians.append(guardian.original_owner)
+                if lost_guardian:
+                    raise OSError('private guardian reply lost after actual close')
+            def released(lease):
+                release(lease)
+                leases.append(lease.ctx)
+            def discarded(creation, *, session_started):
+                if missing and creation.root is not None:
+                    (creation.root / 'retained').write_text('private')
+                discard(creation, session_started=session_started)
+                scratch.append((creation.root, creation.identity, creation._root_fd, session_started))
+            state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
+            state.orgs['scratch'] = f.org
+            try:
+                f.dispatcher.notify_queued(task.id, f.queue)
+                item = f.queue._queue.get_nowait()
+                f.queue._record_dequeue(item)
+                with (patch.object(backend, 'prepare', blocked), patch.object(backend, 'abandon', retire),
+                      patch.object(backend, 'launch', side_effect=AssertionError('launch forbidden')) as launch,
+                      patch('runtime.orchestrator.executors._run_command', side_effect=AssertionError('no provider')) as provider,
+                      patch.object(OrgFenceGuardian, 'close_confirmed', confirmed),
+                      patch.object(AdmissionLease, 'release', released),
+                      patch.object(ScratchRootCreation, 'discard_if_unstarted', discarded)):
+                    worker = asyncio.create_task(f.queue._consume(Dispatcher(state), item))
+                    try:
+                        assert await asyncio.to_thread(entered.wait, 10), 'A4 did not reach host prepare'
+                        work, = f.queue._native_work
+                        owner, = f.dispatcher._queue_live[task.id].values()
+                        inv = owner['invocation']
+                        request, handle = pending[0]
+                        assert request is inv.coding_request and request.move_reservation is inv.move_reservation
+                        assert inv.cancel_control == request.cancellation.cancel and not inv.admitted
+                        assert supervisor.active_count() == 1
+                        if manager:
+                            await f.sid('controlled-manager')
+                            await dr_post(f, dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                        else:
+                            await cancel_task(f.ids.carrier_task_id, CancelBody(), f.org)
+                        assert await asyncio.to_thread(request.cancellation.wait, 3)
+                        assert not abandoned and not inv.commit_entered and not launch.called
+                        with s5reopen(f) as reader:
+                            assert clock.retain_worktree(reader, 'scratch', task.id, time.monotonic()+5)
+                            observed, = reader.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                                "AND action='sequential_cancel_observed'", (task.id,))
+                            anchor = json.loads(observed[0])['upper']
+                            assert reader.execute("SELECT count(*) FROM audit_log WHERE task_id=? "
+                                "AND action='sequential_cancel_stop_taken'", (task.id,)).fetchone()[0] == 1
+                        def at(delta):
+                            return patch.object(clock, '_sample', return_value=dict(anchor,
+                                elapsed_us=anchor['elapsed_us']+delta, utc_us=anchor['utc_us']+delta))
+                        if late:
+                            with at(60000000):
+                                settle_cancellation(f.org, run['id'], settlement=True)
+                            assert s4row(f, 'workflow_seq_runs', run['id'])['terminal_outcome'] == 'failed'
+                    finally:
+                        resume.set()
+                        await worker
+                    launch.assert_not_called()
+                    provider.assert_not_called()
+                assert len(abandoned) == 1 and abandoned[0] is handle and handle.request_id == request.logical_id
+                assert len(guardians) == len(leases) == 1 and guardians[0] is leases[0] and not supervisor.active_count()
+                (path, identity, fd, started), = scratch
+                assert identity and fd is None and not started and path.exists() == missing
+                assert not inv.admitted and not inv.launch_observed and not inv.attempt_committed
+                assert not f.dispatcher._queue_live and not f.queue._native_work and not f.org._native_task_users
+                assert work.run.done() and work.retirement.done() and not work.failures
+                f.queue.assert_native_idle()
+                with s5reopen(f) as reader:
+                    actions = [r[0] for r in reader.execute("SELECT action FROM audit_log WHERE task_id=? "
+                        "AND (action GLOB 'sequential_cancel_prepared_*' OR action='sequential_cancel_stop_returned') "
+                        "ORDER BY id", (task.id,))]
+                    assert actions.count('sequential_cancel_stop_returned') == 1
+                    unresolved = missing or lost_guardian
+                    assert ('sequential_cancel_prepared_retired' in actions) is not unresolved, (
+                        'A4 controlled handle retirement', manager, late, missing, lost_guardian, actions)
+                with at(59999999):
+                    if not late:
+                        clock.observe_confirmation(f.dispatcher, run['id'])
+                with at(60000001):
+                    settle_cancellation(f.org, run['id'], settlement=True)
+                    if late or unresolved:
+                        clock.observe_drain(f.org, run['id'])
+                with s5reopen(f) as reader:
+                    assert run['id'] in read_sequential_history(reader, expected_org_slug='scratch', startup=True).run_ids
+                    assert clock.retain_worktree(reader, 'scratch', task.id, time.monotonic()+5) is unresolved
+                    assert reader.execute("SELECT status,current_session_id,completed_at FROM tasks WHERE id=?",
+                        (task.id,)).fetchone()[:] == ('cancelled', None, None)
+                    message, = reader.execute('SELECT notification_bytes FROM workflow_seq_inbox WHERE run_id=?',
+                        (run['id'],))
+                    assert json.loads(message[0])['terminal_outcome'] == ('failed' if late or unresolved else 'cancelled')
+                    if not unresolved:
+                        from runtime.workflows.sequential_refusals import HistoryRefusal
+                        assert reader.execute("UPDATE audit_log SET payload=? WHERE task_id=? "
+                            "AND action='sequential_cancel_prepared_registered'", ('x' * 2049, task.id)).rowcount == 1
+                        try:
+                            clock.retain_worktree(reader, 'scratch', task.id, time.monotonic()+5)
+                        except HistoryRefusal as exc:
+                            assert exc.code == 'cancelled_preparation_conflict', exc.code
+                        else:
+                            raise AssertionError('A4 oversized original registration accepted')
+                print('PASS A4 controlled abandonment and retirement', manager, late, missing, lost_guardian, flush=True)
+            finally:
+                state.metrics_store.close()
+                state.direct_connect_authority_store.close()
+
     async def dr_cancel_queue_preparation(context, origin, cut, *, late=None, finish_source=False):
         import threading
         import time
@@ -20562,6 +20967,13 @@ with guardian_test_scope():
                     asyncio.run(run_scope_cases(seq_fixture, start_pair, dr_inventory, s7legacy, classic=pr2_classic))
                 elif case == 'launch_refusals':
                     asyncio.run(dr_refused_launches())
+                elif case == 'controlled_preparation':
+                    with patch('runtime.org_secrets.store.OSKeyring.read', return_value=bytes(32)):
+                        for manager in (False, True):
+                            asyncio.run(dr_controlled_preparation(manager))
+                            asyncio.run(dr_controlled_preparation(manager, late=True))
+                            asyncio.run(dr_controlled_preparation(manager, missing=True))
+                            asyncio.run(dr_controlled_preparation(manager, lost_guardian=True))
                 elif case == 'stale_queue':
                     asyncio.run(dr_cancelled_launch())
                     for context in (seq_fixture, installed_run):

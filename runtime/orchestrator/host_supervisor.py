@@ -887,7 +887,7 @@ class AdmissionController:
             # the drain must no longer see it. Keyed by lease id so a retry's
             # re-acquire never collides with a stale record.
             if lease._lease_id is not None:
-                self._ownerships.pop(lease._lease_id, None)
+                lease.ctx._original_released = self._ownerships.pop(lease._lease_id, None) is lease.ctx
             self._refresh_locked()
             self._cv.notify_all()
 
@@ -2015,6 +2015,15 @@ class HostSessionSupervisor:
                         self._residue.note_measurement_failure("cleanup_return_unavailable", cause_id=record.record_id,
                             scope=AdmissionScope(), owner=record.owner, revision=record)
                 lease.release()
+            # Only this attempt can attest to its actual pending handle. An
+            # absent running handle or an empty controller is insufficient.
+            if (task_invocation is not None and task_invocation.owner == 'sequential'
+                    and getattr(task_invocation, '_cancelled_prebind', None) is outcome
+                    and getattr(lease.ctx, '_org_guardian_closed', False)
+                    and getattr(lease.ctx, '_original_released', False)
+                    and lease.ctx._org_abandoned and not lease.ctx._org_launch_started
+                    and getattr(lease.ctx, '_abandoned_handle', None) is not None):
+                task_invocation._abandoned_handle = lease.ctx._abandoned_handle
             if (
                 allow_retries and outcome.retry_worthy
                 and attempt < retry_limit
@@ -2104,6 +2113,7 @@ class HostSessionSupervisor:
                     and ctx.cleanup_error() is None):
                 try:
                     guardian.close_confirmed()
+                    ctx._org_guardian_closed = True
                 except Exception:
                     # Keeper uncertainty cannot replace the original native
                     # winner, receipt or caller's terminal callback semantics.
@@ -2378,6 +2388,8 @@ class HostSessionSupervisor:
         SHUTDOWN first it stays the primary reason; the error text names the
         actual winner. The caller returns the outcome via ``_outcome``."""
         ctx._org_abandoned = self._safe_abandon(self._backend, pending, reservation)
+        if ctx._org_abandoned:
+            ctx._abandoned_handle = pending
         winner = ctx.terminal_reason() or ctx.freeze_terminal(TerminalReason.CANCELLED)
         ctx.set_error(
             "cancelled before launch"

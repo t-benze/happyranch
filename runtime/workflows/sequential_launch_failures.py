@@ -82,23 +82,30 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
 
 
 def require_preparation_fence(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget,
-                              *, fresh: bool = False) -> None:
+                              *, fresh: bool = False, expired_fence: str | None = None) -> None:
     """Validate retained uncertainty for history only. Never supply a closure."""
     rows = history(conn, run, visit, budget)
     _require(len(rows) == 1 and rows[0][1]['stage'] == 'unsettled'
         and rows[0][1]['boundary'] == 'preparation_effects'
-        and run['state'] == 'running' and run['progress'] in ('queued', 'cancelling')
-        and run['active_visit_id'] == visit['id'] and visit['state'] == 'queued'
-        and visit['selected'] == 1 and visit['session_id'] is None and visit['result_id'] is None,
-        'launch_failure_unsettled')
-    cancelling = run['progress'] == 'cancelling'
+        and visit['session_id'] is None and visit['result_id'] is None, 'launch_failure_unsettled')
+    if expired_fence is not None:
+        # Only the validated shutdown receipt can name this predecessor.
+        _require(not fresh and run['state'] == 'finished' and run['terminal_outcome'] == 'failed'
+            and run['progress'] is None and run['active_visit_id'] is None
+            and visit['ordinal'] == run['visit_count'] and visit['state'] == 'cancelled'
+            and visit['selected'] == 0, 'launch_failure_unsettled')
+    else:
+        _require(run['state'] == 'running' and run['progress'] in ('queued', 'cancelling')
+            and run['active_visit_id'] == visit['id'] and visit['state'] == 'queued'
+            and visit['selected'] == 1, 'launch_failure_unsettled')
+    cancelling = expired_fence is not None or run['progress'] == 'cancelling'
     if cancelling:
         # Replay has authenticated the projection. Restrict this exception to
         # the Founder fence for this visit, including on checkpointed reads.
         from runtime.workflows.sequential_engine import _engine_rows
         from runtime.workflows.sequential_history import _decode, _hashed
         events = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?',
-                              (run['last_event_id'], run['id']))
+                              (expired_fence or run['last_event_id'], run['id']))
         _require(len(events) == 1 and events[0]['kind'] == 'cancelled', 'launch_failure_unsettled')
         event = _decode(_hashed(events[0]['event_bytes'], events[0]['event_digest']), budget)
         origin = event.get('origin')

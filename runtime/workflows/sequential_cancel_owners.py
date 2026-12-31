@@ -162,6 +162,7 @@ class CancelOwners:
     pending_stops: int = 0
     dispatched: bool = False
     stops: dict[str, InitialStop] = field(default_factory=dict)
+    rotating: dict[str, str] = field(default_factory=dict)
     custody: dict[str, dict] = field(default_factory=dict)
     prepared: list[tuple] = field(default_factory=list, repr=False)
 
@@ -200,7 +201,8 @@ class CancelOwners:
                     if tracker.get_cancel_control(key, principal) is not control:
                         sid = None
                     original = (None, sid)
-                clock.stops[key] = self.stops[key] = InitialStop(key, principal, control, *original)
+                clock.stops[key] = self.stops[key] = InitialStop(key, principal, control, *original,
+                    previous_session=self.rotating.get(original[0]))
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
@@ -326,11 +328,55 @@ class CancelOwners:
         budget.reserve(1024 * (len(originals) + len(journals)))
         custody = {key: _custody(org, entries, budget) for key, entries in preparations.items()}
         capture = cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs, custody=custody)
+        # A parked visit still names its charged session until bind. Require
+        # the same registered reservation and the original unconsumed wait
+        # before allowing its new control to stand for that visit.
+        for identity, (kind, inv) in originals.items():
+            budget.step()
+            if kind != 'seq_visit' or getattr(inv, 'cancel_control', None) is None:
+                continue
+            key = inv.task.id
+            task = tasks[key]
+            sid = task['current_session_id']
+            if sid is None or sid == inv.session_id:
+                continue
+            from runtime.workflows.sequential_jobs import closed_wait, accepted_wait
+            entry = journals.get(identity)
+            context = getattr(inv, 'sequential_job_wait', None)
+            _check(entry is not None and entry['phase'] == 'prepared' and not inv.admitted
+                   and inv.prepare_complete and not inv.attempt_committed and not inv.launch_observed
+                   and task['status'] == 'in_progress' and task['block_kind'] == 'blocked_on_job'
+                   and task['assigned_agent'] == inv.agent and inv.task.current_session_id == sid
+                   and _custody(org, [entry], budget).get('queue') == 'registered')
+            request = getattr(inv, 'coding_request', None)
+            if request is not None:
+                _check(request.cancellation.cancel == inv.cancel_control
+                       and request.move_reservation is inv.move_reservation
+                       and request.logical_id == inv.draft_request_key and request.agent_id == inv.agent
+                       and request.org == org.slug and request.retry_attempt == 0)
+            _, visit_id, run_id = bindings[key]
+            visits = _engine_rows(conn, 'workflow_seq_visits', budget,
+                "id=? AND run_id=? AND task_id=? AND principal=? AND session_id=? "
+                "AND engine_version=2 AND selected=1 AND state='running' AND result_id IS NULL",
+                (visit_id, run_id, key, inv.agent, sid))
+            runs = _engine_rows(conn, 'workflow_seq_runs', budget,
+                "id=? AND org_slug=? AND engine_version=2 AND active_visit_id=? AND progress='executing'",
+                (run_id, org.slug, visit_id), columns=('id', 'org_slug'))
+            _check(len(visits) == len(runs) == 1)
+            wait = closed_wait(conn, runs[0], visits[0], budget)
+            _check(wait is not None and wait[2]['receipt']['terminal_reason'] == 'success'
+                   and context == dict(wait_result_id=wait[0]['id'], closed_id=wait[1],
+                       closed_digest=_digest(wait[2]), origin_session_id=sid,
+                       native_fingerprint=entry['fingerprint']))
+            accepted = accepted_wait(conn, runs[0], visits[0], wait[0], budget)
+            _check(accepted is not None and accepted[1]['origin_count'] == task['orchestration_step_count']
+                   == entry['fingerprint']['count'] and task['blocked_on_job_ids'] == wait[0]['waiting_on_job_ids'])
+            capture.rotating[identity] = sid
         for key, census in custody.items():
             if 'owner' in census:
                 owner, = org.workflow_sequential_dispatch._queue_live[key].values()
                 inv = owner['invocation']
-                capture.prepared.append((owner, inv, inv.move_reservation))
+                capture.prepared.append((owner, inv, inv.move_reservation, preparations[key][0]))
         return capture
 
     @property

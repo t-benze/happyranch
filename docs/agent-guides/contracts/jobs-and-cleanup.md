@@ -1155,8 +1155,11 @@ empty waiter page replaces a pair. Per org this costs at most 21 rows plus
 four selections, two waiter rows and four pending discovery rows. Pending
 discovery takes at most two keys from a fixed upper rowid, rotating the first
 lane and org. These keys only hint at work. Under the root gate and DB lock
-the existing rejection writer must match the cancelled step, original
-submission, journal, audit and visit pins with registration excluded. A
+the existing rejection writer must match the fenced step, original
+submission, journal, audit and visit pins with registration excluded.
+The native step must carry its cancellation stamp or a completed or
+failed terminal with the original immutable proof and no cancellation
+stamp. Either ordering permits rediscovery after business closure. A
 refusal or lost response leaves each other pending job independently
 eligible. Rejection cannot start a job or spend a Stop attempt.
 One second stops admission of new
@@ -1207,6 +1210,16 @@ readiness evidence; native consume rechecks pins/eligibility and atomically
 rotates both SIDs for the same visit. PR2013 job death proof/CAS and ordinary
 waiters remain unchanged. Held/cancelled/terminal visit completions are quiet
 no-op wakes. Running cancellation requires authentic original job/native drain.
+
+Between continuation reservation and binding, the visit retains its
+previous SID and charged wait. Both cancellation writers authenticate
+the closed wait and result, reserved invocation, queue binding and control
+before delivering Stop. They leave the original charge in place.
+If that wait owes a host finish, the wait writer pins the expectation in
+the close transaction, even when host binding publication was lost.
+The original host recovery must commit the matching finish before a
+positive observation. Recovery at or after the deadline can clear custody
+but cannot reverse a failed shutdown.
 See [visit ownership](reusable-workflows.md#current-engine-2-visit-job-ownership).
 
 

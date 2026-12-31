@@ -4,14 +4,25 @@ CONSTANT BorrowClose
 
 \* Cut the clock down to before/due. SettlementDeadline checks the exact
 \* observation boundary. Here the race is against a real second wait.
-VARIABLES frozen, retired, due, decision, released
-extra == <<frozen, retired, due, decision, released>>
+VARIABLES frozen, retired, due, decision, released, host
+extra == <<frozen, retired, due, decision, released, host>>
 all == <<vars, extra>>
 Start == Init /\ frozen = <<>> /\ retired = FALSE /\ due = FALSE
-         /\ decision = "none" /\ released = FALSE
+         /\ decision = "none" /\ released = FALSE /\ host = "none"
+(* A lost bind and finish still leave an expectation in the closed wait.
+   The closure may precede the fence or be the original retirement after it. *)
+WaitDependency ==
+    IF phase = "reported" /\ phase' = "closed"
+    THEN host' \in {"none", "expected"}
+    ELSE IF phase' = "launched" THEN host' = "none" ELSE UNCHANGED host
+HostReturn ==
+    /\ host = "expected" /\ host' = "recovered"
+    /\ UNCHANGED <<vars, frozen, retired, due, decision, released>>
+IgnoreHost == FALSE
+MissingExpectation == TRUE
 Admission == <<generation, consumed, node>>
 BeforeFence ==
-    /\ control # "cancelling" /\ Next
+    /\ control # "cancelling" /\ Next /\ WaitDependency
     /\ IF control' = "cancelling"
        THEN /\ frozen' = Admission
             /\ retired' = (closure = "closed" /\ phase \notin {"prepared", "bound"})
@@ -32,32 +43,33 @@ Retirement ==
     /\ ~retired
     /\ \/ CancelNativeClose \/ CloseWait \/ FailureOuterClose
        \/ (phase = "prepared" /\ UNCHANGED vars)
-    /\ retired' = TRUE
+    /\ retired' = TRUE /\ WaitDependency
     /\ UNCHANGED <<frozen, due, decision, released>>
-Drained == retired /\ closure = "closed" /\ jobs = {1,2}
+OriginalReady == retired /\ closure = "closed" /\ jobs = {1,2} /\ host # "expected"
+Drained == OriginalReady \/ (IgnoreHost /\ retired /\ closure = "closed" /\ jobs = {1,2})
 Clear ==
-    /\ ~released /\ (Drained \/ (BorrowClose /\ closure = "closed" /\ jobs = {1,2}))
+    /\ ~released /\ (Drained \/ (BorrowClose /\ host # "expected" /\ closure = "closed" /\ jobs = {1,2}))
     /\ released' = TRUE
-    /\ UNCHANGED <<vars, frozen, retired, due, decision>>
+    /\ UNCHANGED <<vars, frozen, retired, due, decision, host>>
 Clock ==
     /\ ~due /\ due' = TRUE
-    /\ UNCHANGED <<vars, frozen, retired, decision, released>>
+    /\ UNCHANGED <<vars, frozen, retired, decision, released, host>>
 Writer ==
     /\ decision = "none"
     /\ IF due
        THEN /\ decision' = "Failed" /\ UNCHANGED vars
        ELSE /\ Drained /\ CancelClose /\ decision' = "Cancelled"
-    /\ UNCHANGED <<frozen, retired, due, released>>
+    /\ UNCHANGED <<frozen, retired, due, released, host>>
 AfterFence ==
     /\ control = "cancelling"
     /\ Contender \/ Retirement \/ Clear \/ Clock \/ Writer
-Step == BeforeFence \/ AfterFence \/ UNCHANGED all
+Step == BeforeFence \/ HostReturn \/ AfterFence \/ UNCHANGED all
 DeadlineSpec == Start /\ [][Step]_all /\ WF_all(Clock /\ control = "cancelling")
                 /\ WF_all(Writer /\ control = "cancelling") /\ WF_all(Clear)
 FrozenAdmission ==
     frozen # <<>> => control = "cancelling" /\ Admission = frozen
                      /\ phase \notin {"final", "held"}
-OriginalOnly == (released \/ decision = "Cancelled") => Drained
+OriginalOnly == (released \/ decision = "Cancelled") => OriginalReady
 NoNewLaunch ==
     [][control # "cancelling" \/ phase' \notin {"prepared", "bound", "launched"}
        \/ phase' = phase]_all

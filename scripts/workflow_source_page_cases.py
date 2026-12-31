@@ -254,6 +254,10 @@ def _pending_manager(ns: dict) -> None:
         invocation = TaskInvocation(f.org.orchestrator, previous, agent, sid, owner='v2',
             metadata={'authority_v2_generation': publication.generation_id})
         invocation.prepare()
+        from runtime.orchestrator.run_step import _build_agent_prompt
+        before = tuple(f.conn.iterdump())
+        preliminary = _build_agent_prompt(f.org.orchestrator, previous, agent)
+        assert first[0]['notification_id'] not in preliminary and tuple(f.conn.iterdump()) == before
         claim = invocation._claim_and_bind_uncommitted
         def damage(entry):
             claim(entry)
@@ -270,6 +274,12 @@ def _pending_manager(ns: dict) -> None:
                   or ('UPDATE tasks' in q and 'current_session_id' in q)]
         assert writes[0] == 'INSERT' and 'UPDATE' in writes, writes
         assert ns['s5page'](f, sid)['notifications'] == first
+        final = _build_agent_prompt(f.org.orchestrator, invocation.task, agent)
+        assert final.count('Workflow events (stored delivery for this session):') == 1
+        notice, = json.loads(final.splitlines()[-1])['page']['notifications']
+        assert all(notice[key] == value for key, value in first[0].items())
+        executable = f.org.orchestrator._build_agent_prompt('codex', agent, source, sid, previous.brief, final)
+        assert notice['notification_id'] in executable and sid in executable
         _close_source(f, invocation)
         with ns['s5reopen'](f) as conn:
             assert conn.execute('SELECT current_session_id FROM tasks WHERE id=?', (source,)).fetchone()[0] == sid
@@ -437,9 +447,14 @@ def _retained_failure(ns: dict, mode: str) -> None:
         delivered = ns['s5page'](f, invocation.session_id)['notifications']
         assert [item['notification_id'] for item in delivered] == [failure], (
             'retained wait starved shutdown failure', len(delivered), delivered[0]['kind'] if delivered else None)
-        prompt = f.db._workflow_continuation.prompt_context(f.db.get_task(source))
+        from runtime.orchestrator.run_step import _build_agent_prompt
+        prompt = _build_agent_prompt(f.org.orchestrator, invocation.task, principal)
         notice, = json.loads(prompt.splitlines()[-1])['page']['notifications']
         assert notice['notification_id'] == failure and notice['cause'] == 'Shutdown unconfirmed'
+        executable = f.org.orchestrator._build_agent_prompt(
+            'codex', principal, source, invocation.session_id, invocation.task.brief, prompt)
+        assert all(value in executable for value in (
+            failure, notice['run_id'], notice['step_task_id'], 'Shutdown unconfirmed', invocation.session_id))
         last_wait = dict(action='workflow_wait', run_ids=[target.run_id], consume_notifications=[failure])
         last_sid = invocation.session_id
         if mode == 'late':

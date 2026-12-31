@@ -73,6 +73,7 @@ class ScratchRootCreation:
     root: Path | None = None
     identity: tuple[int, int] | None = None
     _root_fd: int | None = None
+    removed_empty: bool = False
 
     def mkdir(self, root: Path) -> None:
         self.root = root
@@ -120,6 +121,7 @@ class ScratchRootCreation:
                 except OSError:
                     result += ":close_failed"
                 self._root_fd = None
+        self.removed_empty = result == "removed_empty"
         logger.info("task scratch pre-session cleanup root=%s result=%s", self.root, result)
 
 

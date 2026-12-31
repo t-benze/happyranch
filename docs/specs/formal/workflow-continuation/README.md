@@ -54,6 +54,10 @@ variables with explicit ordering and no symmetry reduction.
   wrap to obtain example traces for both orders.
 
 `Expire` abstracts the Failed outcome and addressed notice commit.
+`Preliminary` prepares without a live read while the old SID and page
+remain unchanged. Both manager scenarios require the preliminary prompt
+to omit the page. In `negative-preclaim.cfg`, requiring a current delivery
+at that point prevents the manager from reaching admission.
 `BindPage` represents `retained_wait_cursor` and `admission_delivery`.
 It treats the staged page, native claim and live recipient check as one
 committed admission. The private runtime cases also check rollback.

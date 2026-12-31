@@ -115,11 +115,13 @@ class InitialStop:
     receipt: tuple[int, str, bytes] | None = None
     attempt: Any = field(default=None, repr=False)
     spent: int = 0
+    previous_session: str | None = field(default=None, repr=False)
 
     def take(self, conn: sqlite3.Connection, visit: dict, link: dict, target: str) -> None:
         _require(self.receipt is None and self.task_id == visit['task_id']
             and self.principal == visit['principal'] and bool(self.session)
-            and (self.session == visit['session_id'] or (self.identity is not None and visit['session_id'] is None)), _CONFLICT)
+            and (self.session == visit['session_id'] or
+                 (self.identity is not None and self.previous_session == visit['session_id'])), _CONFLICT)
         from runtime.orchestrator.host_supervisor import CancellationToken
         token = getattr(self.control, '__self__', None)
         if isinstance(token, CancellationToken) and self.control == token.cancel:
@@ -504,10 +506,12 @@ def _restore_elapsed(conn: sqlite3.Connection, visit: dict, link: dict, bracket:
 
 
 def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
-           budget: _ReadBudget, *, recover: bool = False) -> tuple[dict, dict | None]:
+           budget: _ReadBudget, *, recover: bool = False,
+           descriptors: dict | None = None) -> tuple[dict, dict | None]:
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_history import _hashed
-    rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (key, run['id']))
+    rows = _engine_rows(conn, 'workflow_seq_events', budget, 'id=? AND run_id=?', (key, run['id']),
+                        descriptors=descriptors)
     _require(len(rows) == 1 and rows[0]['kind'] in ('cancelled', 'control'), _CONFLICT)
     fence = rows[0]
     body = _decode(_hashed(fence['event_bytes'], fence['event_digest']), budget)
@@ -653,7 +657,7 @@ def failure_time(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget,
 
 
 def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dict,
-                    body: dict, budget: _ReadBudget) -> str:
+                    body: dict, budget: _ReadBudget, *, descriptors: dict | None = None) -> str:
     """Authenticate expiry or definitive failure and return the original carrier state."""
     from runtime.workflows.sequential_engine import _identity
     value = body.get('shutdown')
@@ -661,7 +665,7 @@ def validate_expiry(conn: sqlite3.Connection, run: dict, visit: dict, event: dic
         and type(value.get('receipt')) is int and 0 < value['receipt'] < 2**63
         and value.get('carrier') in ('cancelled', 'pending')
         and _sample_valid(value.get('observed')), _CONFLICT)
-    fence, bracket = _fence(conn, run, visit, value['fence'], budget)
+    fence, bracket = _fence(conn, run, visit, value['fence'], budget, descriptors=descriptors)
     # Late original proofs have no enclosing business replay. Verify the
     # final event against its actual predecessor before accepting that link.
     _require(type(fence['sequence']) is int and type(run['cas']) is int
@@ -846,7 +850,7 @@ def observe_drain(org: Any, run_id: str) -> None:
 
 
 def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: str,
-              budget: _ReadBudget) -> bool:
+              budget: _ReadBudget, descriptors: dict) -> bool:
     """Authenticate the original owner and the two linked cancellation events.
 
     A grant needs proof of release, not the definition, admission batch and
@@ -867,7 +871,8 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
         return False
     visits = _engine_rows(conn, 'workflow_seq_visits', budget,
         "task_id=? AND id=? AND principal=? AND engine_version=2 AND selected=0",
-        (task_id, owner, principal), columns=('id', 'run_id', 'task_id', 'principal', 'session_id',
+        (task_id, owner, principal), descriptors=descriptors,
+        columns=('id', 'run_id', 'task_id', 'principal', 'session_id',
             'assignment_id', 'assignment_generation', 'input_selection_digest', 'ordinal', 'state', 'selected'))
     _require(len(visits) == 1, _CONFLICT)
     visit = visits[0]
@@ -877,7 +882,8 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
     runs = _engine_rows(conn, 'workflow_seq_runs', budget,
         "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND progress IS NULL "
         "AND active_visit_id IS NULL AND visit_count=? AND terminal_outcome IN ('cancelled','failed')",
-        (visit['run_id'], org_slug, visit['ordinal']), columns=('id', 'org_slug', 'state', 'progress',
+        (visit['run_id'], org_slug, visit['ordinal']), descriptors=descriptors,
+        columns=('id', 'org_slug', 'state', 'progress',
             'terminal_outcome', 'event_count', 'last_event_id', 'cas', 'source_task_id', 'carrier_task_id'))
     _require(len(runs) == 1, _CONFLICT)
     run = runs[0]
@@ -896,7 +902,8 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
     events = _engine_rows(conn, 'workflow_seq_events', budget,
         "id=? AND run_id=? AND engine_version=2 AND kind='cancellation_finished' AND sequence=? "
         "AND source_visit_id IS NULL AND source_result_id IS NULL AND operation_key=?",
-        (run['last_event_id'], run['id'], sequence, 'cancel-finished-' + str(run['cas'] - 1)))
+        (run['last_event_id'], run['id'], sequence, 'cancel-finished-' + str(run['cas'] - 1)),
+        descriptors=descriptors)
     _require(len(events) == 1, _CONFLICT)
     event = events[0]
     body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
@@ -904,9 +911,10 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
     if run['terminal_outcome'] == 'failed':
         if _drain_row(conn, visit, budget) is None:
             return False
-        validate_expiry(conn, run, visit, event, body, budget)
+        validate_expiry(conn, run, visit, event, body, budget, descriptors=descriptors)
         return True
-    fence, bracket = _fence(conn, run, visit, _identity('event', run['id'], str(sequence - 1)), budget)
+    fence, bracket = _fence(conn, run, visit, _identity('event', run['id'], str(sequence - 1)),
+                            budget, descriptors=descriptors)
     if bracket is None:
         # An authentic pre-clock close may not have any clock receipts.
         return not _retained(conn, org_slug, task_id, budget)
@@ -975,8 +983,12 @@ def require_workspace(conn: sqlite3.Connection, org_slug: str, principal: str, b
             _require(row[0] is not None, _CONFLICT)
             tasks[row[0]] = None
     with _sql_budget(conn, budget):
+        # Share only the charged column descriptors inside this read loop.
+        # Reacquiring all four layouts per release can exhaust the writer's
+        # row allowance on metadata alone. Never carry proofs across grants.
+        descriptors: dict = {}
         for task_id in tasks:
-            if not _released(conn, org_slug, principal, task_id, budget):
+            if not _released(conn, org_slug, principal, task_id, budget, descriptors):
                 raise SequentialRefusal('cancellation_cleanup_pending')
 
 

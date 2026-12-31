@@ -1732,9 +1732,13 @@ step with the writer's UTC `cancelled_at` (seconds or six fractional digits,
 `+00:00`) and no completion timestamp. Both stages require the verified
 `founder_cancel` event for that source and active visit, the original pending
 fingerprint, the recorded failure and the matching unknown journal entry.
-The visit stays queued and unbound. Redispatch, native closure and automatic
-finish stay blocked. A queued-only reader rejects committed cancellation
-history. Keep a compatible reader on rollback and preserve the journal.
+Until the original deadline the visit stays queued and unbound. At expiry
+the run finishes Failed with one addressed **Shutdown unconfirmed** notice.
+Replay follows the shutdown receipt back to the same Founder fence and
+requires the deselected Cancelled visit and the original step stamp. The
+unknown journal remains intact. Redispatch, positive native closure and
+workspace reuse stay blocked. A queued-only reader rejects committed
+cancellation history. Keep a compatible reader on rollback.
 
 An intent/unsettled/closed disposition awaiting settlement, or an unresolved native
 owner, fences fresh queue delivery **before** another SID/reservation/preparation.
@@ -2111,8 +2115,12 @@ Queue admission runs again under the launch writer. An indexed native
 task lookup checks for an active fence or a failed cancellation missing
 drain. Indexed audit actions identify original tasks for selected replay,
 including human closes and returned or outstanding Stop attempts.
-A drain row alone cannot authorize reuse. The probe and selected replays
-share the caller's read budget and deadline. An unavailable index,
+A drain row alone cannot authorize reuse. Within one grant check, visit,
+run and event reads share charged column metadata on the same connection
+and ledger. Each original still requires its own linked events, receipts,
+native proofs and any late drain. The launch writer repeats the check
+even when the queue reader just cleared that workspace. The probe and
+selected replays share the caller's read budget and deadline. An unavailable index,
 unreadable proof or exhausted budget cannot establish release.
 
 A state/selection/observation change is not damaged history: only explicitly
@@ -2423,7 +2431,11 @@ opaque Stop controls for delivery outside locks. Launched/prepared members keep
 their outstanding visit and Running/cancelling state; pristine/Held members need
 one event slot. A native overlay does not invent a visit completion timestamp.
 Original terminal/outer observation and the unchanged S4a finish writer close a
-launched member; cancellation-only closure does not parse business output.
+launched member. Cancellation-only closure does not parse business output.
+A completed or failed step whose terminal proof committed first keeps its
+status and completion timestamp. Its own outer writer may still retire
+custody after expiry by joining that proof to the same invocation,
+assignment, visit and SID. It cannot replace the outcome or notice.
 
 A registered queue shell alone has no reservation or journal entry. For @2
 the preparation writer checks the native step cancellation stamp before
@@ -2454,6 +2466,16 @@ stamp, the historical journal commitment and the current binding.
 This also applies if dispatch observes the stamp after routing began.
 A failed worker or skipped run retains the existing uncertain fallback.
 
+If Stop reaches the original host during preparation, the reserved SID
+still cannot identify a launched visit. The original supervisor must
+abandon its exact pending handle, confirm guardian closure, run the
+terminal hook and release that attempt's lease. The same worker must
+confirm empty scratch removal and descriptor close, complete its effect
+inventory and verify any original repository obligations. The registration
+audit binds these observations to the captured queue entry, reservation
+and Stop. A missing observation retains custody. Only a matching returned
+Stop and the full retirement chain qualify for release.
+
 After a safe outer cleanup, the journal writer rechecks ownership and
 records registration and close in the same transaction that removes
 the entry. The two step audits link to the intent and to each other
@@ -2472,8 +2494,7 @@ Loss before publication leaves retirement unconfirmed. A direct automatic
 finish without a committed witness must remain unsettled before expiry,
 both before release and while the released worker is still returning.
 
-For a worker that retired before any preparation effects, the confirmation
-writer checks the committed registration, close, release and retirement
+For both preparation paths, the confirmation writer checks the committed registration, close, release and retirement
 chain against the original cancellation intent. It rechecks the cancelled
 step, absence of admission and jobs, and the root journal. Only then does
 it sample the clock. An observation strictly before the deadline can finish
@@ -2485,7 +2506,7 @@ human close nor an executor session or completion time.
 If expiry or an eligible human close wins first, the cleanup scan still
 visits the original unbound step. After the worker retires, a separate
 writer can record one drain against the terminal receipt, the exact
-retirement and the original fence. It checks the same no-effects proof
+retirement and the original fence. It checks the same original evidence
 as timely confirmation. The outcome, event, human receipt and manager
 notice stay unchanged. This observation cannot issue Stop or start a retry.
 

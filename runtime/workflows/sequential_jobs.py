@@ -110,15 +110,17 @@ def _receipt(conn: sqlite3.Connection, task_id: str, action: str, result_id: int
     return identity, value
 
 
-def _append(conn: sqlite3.Connection, action: str, value: dict) -> int:
+def _append(conn: sqlite3.Connection, action: str, value: dict) -> tuple[int, bool]:
+    """Return the receipt ID and whether this transaction inserted it."""
     _require(conn.in_transaction and len(_bytes(value)) <= 16384, 'job_wait_receipt_bounds')
     prior = _receipt(conn, value['task_id'], action, value['wait_result_id'])
     if prior is not None:
         _require(prior[1] == value, 'job_wait_receipt_conflict')
-        return prior[0]
-    return conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
+        return prior[0], False
+    identity = conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
         (value['task_id'], value['principal'], action, _bytes(value).decode('utf8'),
          datetime.now(timezone.utc).isoformat())).lastrowid
+    return identity, True
 
 
 def job_ids(value: Any) -> list[str]:
@@ -705,6 +707,8 @@ def _pending_original(org: Any, conn: sqlite3.Connection, task_id: str, jid: str
     records = clock._receipts(conn, task_id, budget)
     if clock._INTENT not in records:
         return None
+    from runtime.workflows.sequential_proof import require_fenced_task
+    require_fenced_task(conn, run, visit, budget, allow_prior=True)
     control = db._task_pause_store.row_uncommitted(root)
     entries = [] if control is None else [e for e in control['journal']['entries']
         if e['owner'] == 'job' and e['owner_identity'].get('job_id') == jid]
@@ -761,7 +765,8 @@ def retire_pending_job(org: Any, task_id: str, jid: str, *, deadline: float | No
     if store is None or not db._lock.acquire(blocking=initial):
         return
     try:
-        task = db.execute("SELECT 1 FROM tasks WHERE id=? AND status='cancelled' AND cancelled_at IS NOT NULL",
+        task = db.execute("SELECT 1 FROM tasks WHERE id=? AND ((status='cancelled' AND cancelled_at IS NOT NULL) "
+                          "OR (status IN ('completed','failed') AND completed_at IS NOT NULL AND cancelled_at IS NULL))",
                           (task_id,)).fetchone()
         if task is None or classify_task(db, task_id, org_slug=org.slug).kind != 'seq_visit':
             return
@@ -1035,7 +1040,7 @@ def continuation_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare
     positive = (unconsumed and not invocation.admitted and not invocation.launch_observed
         and not invocation.unsettled and not invocation.preparation_effects_entered and (p0 or p1))
     with invocation.store.writer(invocation.task.id):
-        intent_id = _append(invocation.store.db._conn, FAILURE + '_intent', body)
+        intent_id, _ = _append(invocation.store.db._conn, FAILURE + '_intent', body)
     if not positive:
         invocation.sequential_failure_retained = True
         if reservation is not None:
@@ -1134,12 +1139,19 @@ def outer_wait(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
                 and (native_entry['id'], native_entry['task_id'], native_entry['agent'], native_entry['session_id'], native_entry['owner'])
                     == (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id, 'sequential')
                 and running.request_id == request.logical_id, 'job_wait_native_owner_conflict')
-            _append(conn, CLOSED, dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
+            closed = dict(format='workflow-sequential-job-wait-closed@1', **_pins(run, visit, invocation.session_id),
                 wait_result_id=identity, result_digest=_digest(row), invocation_id=invocation.identity,
                 request=capture['request'], receipt=receipt,
                 handle_digest=_digest(dict(token=running.token, request_id=running.request_id, backend=running.backend)),
                 positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
-                release_removed=True, execution_unknown=False))
+                release_removed=True, execution_unknown=False)
+            record_id = getattr(invocation, 'sequential_host_record_id', None)
+            _, inserted = _append(conn, CLOSED, closed)
+            if inserted and record_id is not None:
+                # The wait bypassed terminal_proof. Preserve its own host
+                # dependency in the same commit, before any fence can observe it.
+                from runtime.workflows.sequential_cancel_teardown import expect_finish
+                expect_finish(conn, run, visit, record_id, invocation.refusal_attempt_id, closed)
             if run['state'] == 'running' and run['progress'] == 'executing' and visit['state'] == 'running':
                 conn.execute("UPDATE tasks SET block_kind='blocked_on_job',blocked_on_job_ids=?,executor_pid=NULL "
                     "WHERE id=? AND status='in_progress' AND current_session_id=? AND cancelled_at IS NULL",

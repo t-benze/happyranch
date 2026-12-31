@@ -28,11 +28,12 @@ metadirs. Expected counterexamples and reachability witnesses stop early.
 
 | Configuration | Exit | Generated / distinct | Observation |
 | --- | --- | --- | --- |
-| delivery | 0 | 76 / 64 | Depth 28, queue empty. Immutable page, next admission, eventual prompt, single consumption and wrap |
-| negative-prefix | 13 | 42 / 34 | Temporal violation, states 4–15 cycle through both SIDs with F pending |
-| trace-early | 12 | 46 / 40 | NoEarlyWrap violated, depth 18 |
-| trace-late | 12 | 48 / 42 | NoLateWrap violated, depth 18 |
-| sole | 0 | 128 / 69 | Depth 19, queue empty. One F edge on SID 2, genuine done on SID 3 |
+| delivery | 0 | 87 / 74 | Depth 33, queue empty. Immutable page, next admission, eventual prompt, single consumption and wrap |
+| negative-prefix | 13 | 49 / 40 | Temporal violation, states 5–18 cycle through both SIDs with F pending |
+| negative-preclaim | 13 | 7 / 4 | Requiring a live delivery before admission leaves the manager queued with F pending |
+| trace-early | 12 | 53 / 46 | NoEarlyWrap violated, depth 21 |
+| trace-late | 12 | 55 / 48 | NoLateWrap violated, depth 21 |
+| sole | 0 | 136 / 75 | Depth 21, queue empty. One F edge on SID 2, genuine done on SID 3 |
 | negative-stale | 12 | 6 / 6 | SoleSafety violated, depth 3. Empty SID 1 accepts done after F arrives with no report or edge |
 | negative-return | 12 | 1791 / 563 | SourceFinalOnly violated, depth 6 |
 | negative-sum | 12 | 6 / 3 | NoCountRefusal violated, depth 2 |

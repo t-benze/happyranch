@@ -58,6 +58,32 @@ def _visit(conn: Any, dispatcher: Any, invocation: Any, *, require_active: bool 
     return run, visit
 
 
+def require_fenced_task(conn: Any, run: dict, visit: dict, budget: Any, *, allow_prior: bool) -> None:
+    """A native terminal committed before cancellation is never restamped."""
+    from runtime.workflows.sequential_business_hold import _proof
+    from runtime.workflows.sequential_history import _native_rows, _require
+    from runtime.workflows.sequential_launch_failures import _writer_stamp
+
+    rows = _native_rows(conn, 'tasks', ('parent_task_id', 'assigned_agent', 'current_session_id',
+        'status', 'cancelled_at', 'completed_at'), (('text',), ('text',), ('text', 'null'),
+        ('text',), ('text', 'null'), ('text', 'null')), visit['task_id'], budget)
+    _require(len(rows) == 1 and rows[0][:3] == (run['carrier_task_id'], visit['principal'], visit['session_id']),
+             'generic_native_session_conflict')
+    status, cancelled, completed = rows[0][3:]
+    if status == 'cancelled':
+        _require(cancelled is not None, 'generic_native_session_conflict')
+        return
+    _require(allow_prior and cancelled is None and _writer_stamp(completed) and bool(visit['session_id'])
+        and status in ('completed', 'failed'), 'generic_native_session_conflict')
+    terminal, _ = _proof(conn, run['id'], visit['id'], 'terminal', budget)
+    _require(terminal.get('format') == 'workflow-sequential-terminal@1'
+        and (terminal.get('task_id'), terminal.get('principal'), terminal.get('session_id')) ==
+            (visit['task_id'], visit['principal'], visit['session_id'])
+        and terminal.get('classification') in ('success', 'failed', 'blocked', 'unknown')
+        and (terminal['classification'] == 'success') == (status == 'completed')
+        and bool(terminal.get('invocation_id')), 'generic_terminal_conflict')
+
+
 def _proof_visit(conn: Any, dispatcher: Any, invocation: Any, *, outer: bool = False) -> tuple[dict, dict] | None:
     """Only the original proof writers can follow a deselected shutdown visit."""
     from runtime.workflows.sequential_dispatch import _check
@@ -82,12 +108,9 @@ def _proof_visit(conn: Any, dispatcher: Any, invocation: Any, *, outer: bool = F
             _check(outer)
             return None
         visit = shutdown_visit(conn, run, visit['id'], budget)
-        task = _row(conn, 'tasks', 'id', invocation.task.id,
-            ('parent_task_id', 'assigned_agent', 'current_session_id', 'status', 'cancelled_at'))
-        _check(task['parent_task_id'] == run['carrier_task_id'] and task['status'] == 'cancelled'
-            and task['cancelled_at'] is not None and visit['task_id'] == invocation.task.id
-            and (task['assigned_agent'], task['current_session_id']) ==
-                (visit['principal'], visit['session_id']) == (invocation.agent, invocation.session_id)
+        require_fenced_task(conn, run, visit, budget, allow_prior=outer)
+        _check(visit['task_id'] == invocation.task.id
+            and (visit['principal'], visit['session_id']) == (invocation.agent, invocation.session_id)
             and bool(invocation.session_id) and invocation.draft_request_key ==
                 hashlib.sha256(_bytes(dict(visit_id=visit['id'], invocation_id=invocation.identity))).hexdigest())
     return run, visit

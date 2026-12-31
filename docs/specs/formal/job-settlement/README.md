@@ -122,7 +122,9 @@ Immediate Held cancellation keeps its original semantics.
 
 After the fence, stale publication and admission actions still use their
 original predicates. Generation, consumed waits and node result must stay
-fixed. A closed predecessor cannot retire a newly prepared reservation
+fixed. Closing a wait can leave a pending host expectation, including
+when both host publications were lost before the fence. Only recovery of
+the original attempt discharges it. A closed predecessor cannot retire a newly prepared reservation
 or the bound owner. Both job bits and positive original retirement are
 required for release, including after expiry. The model collapses time to
 before and due, with the successful original observation and decision in
@@ -131,13 +133,16 @@ separates receipt, observation and publication. Weak fairness applies to
 clock, writer and eligible release. Jobs and Stop can remain stuck.
 
 TLC 2.19 and OpenJDK 21.0.13.1, 2026-12-31. Counts are generated / distinct.
-Small traces use `dev_agent/output/TASK-24939/tlc2-<config>.log`.
+See `dev_agent/output/TASK-25026/tlc-separated.txt` for the current runs.
+The two negative cases isolate a borrowed predecessor and a missing host
+expectation so one violation cannot mask the other.
 
 | Configuration without .cfg | Exit | States | Result |
 | --- | --- | --- | --- |
-| visit-deadline-safe | 0 | 1390 / 420 | Complete at depth 21 |
-| visit-deadline-borrow | 12 | 782 / 223 | OriginalOnly, reserved preparation borrows a closed receipt |
-| visit-deadline-rotated | 13 | 1360 / 414 | NoRotatedDrain witness, both waits consumed before the fence, Failed persists across release at depth 19 |
+| visit-deadline-safe | 0 | 2356 / 694 | Complete at depth 21 |
+| visit-deadline-borrow | 12 | 1019 / 283 | OriginalOnly, reserved preparation borrows a closed receipt |
+| visit-deadline-host | 12 | 663 / 197 | OriginalOnly, release with host recovery still pending |
+| visit-deadline-rotated | 13 | 2287 / 679 | NoRotatedDrain witness, both waits consumed before the fence, Failed persists across release at depth 19 |
 
 The rotated witness negates a reachable transition in the safe model.
 The original `VisitJobWait` configurations retained their results.

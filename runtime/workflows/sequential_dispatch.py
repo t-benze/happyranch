@@ -498,6 +498,9 @@ class SequentialDispatcher:
                         (task_id, agent, session_id) and completion_result_payload_matches(result, **payload))
 
     def terminal_proof_first(self, invocation: Any, outcome: Any, *, expected_request: Any) -> bool:
+        from runtime.workflows.sequential_cancel_prepared import controlled_terminal
+        if controlled_terminal(self, invocation, outcome, expected_request):
+            return True
         from runtime.workflows.sequential_jobs import terminal_wait
         if terminal_wait(self, invocation, outcome, expected_request):
             return True
@@ -1199,7 +1202,15 @@ class SequentialDispatcher:
                 raise
         finally:
             _invocation.reset(token)
-            release_live(invocation, failed=failed)
+            try:
+                if not failed and getattr(invocation, '_cancelled_prebind', None) is not None:
+                    from runtime.workflows.sequential_cancel_prepared import controlled_return
+                    controlled_return(invocation)
+            except BaseException:
+                failed = True
+                raise
+            finally:
+                release_live(invocation, failed=failed)
 
     async def _commit_pause_launch(self, invocation: Any, ctx: Any) -> bool:
         _check(self.queue_admission_allowed(invocation.task.id, invocation=invocation), 'sequential_queue_unavailable')

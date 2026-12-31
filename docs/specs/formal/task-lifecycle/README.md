@@ -802,12 +802,17 @@ These model runs are review evidence, never a new CI gate.
 Run the [pinned TLC command](#run-tlc) with the modules below, one fresh
 private metadir per configuration. Each row names the file without `.cfg`.
 TLC 2.19, OpenJDK 21.0.13.1, 2026-12-31. Counts are generated / distinct.
-The complete small traces are in `dev_agent/output/TASK-24939/tlc2-<config>.log`.
+The current settlement runs are in `dev_agent/output/TASK-25026/tlc.txt`.
+The earlier human-close traces are in `dev_agent/output/TASK-24939/tlc2-<config>.log`.
 
 ### Original settlement
 
 `SettlementDeadline` extends `SequentialSettlement` from a cancelled P1
-owner. The three clock values stand for one tick before, at and one tick
+owner or an unresolved P2 preparation. P2 keeps its original unknown
+journal through failure. A controlled original records abandonment,
+guardian closure, lease release and scratch cleanup before outer close.
+Worker retirement follows the receipt. Missing observations can stall
+each stage independently of the deadline. The three clock values stand for one tick before, at and one tick
 after D. Execution failure alone leaves the decision open. Definitive
 teardown failure wins immediately at the writer. Clean closure needs both
 the committed original receipt and a timely observation. The observation
@@ -825,13 +830,14 @@ for prompt and consumption.
 
 | Configuration | Exit | States | Result |
 | --- | --- | --- | --- |
-| deadline-safe | 0 | 1859 / 500 | Complete at depth 13 |
-| deadline-equal | 12 | 751 / 252 | StrictDeadline, observation at D wins incorrectly |
-| deadline-late | 12 | 913 / 301 | StrictDeadline, observation after D wins incorrectly |
-| deadline-absence | 12 | 216 / 91 | Custody, removal without a receipt |
-| deadline-lost | 13 | 1667 / 500 | Stutters after reopen with Stop pending, sibling done and clock past D |
-| deadline-drain | 13 | 757 / 254 | NoLateDrain witness, Failed persists across release |
-| deadline-saved | 12 | 1109 / 353 | NoDelayedPublication witness, timely observation still pending past D without a hint |
+| deadline-safe | 0 | 3683 / 984 | Complete at depth 15 |
+| deadline-equal | 12 | 1624 / 513 | StrictDeadline, observation at D wins incorrectly |
+| deadline-late | 12 | 1957 / 610 | StrictDeadline, observation after D wins incorrectly |
+| deadline-absence | 12 | 500 / 203 | Custody, removal without a receipt |
+| deadline-join | 12 | 2402 / 720 | Custody, release before the original worker returns |
+| deadline-lost | 13 | 3315 / 984 | Stutters after reopen with Stop pending, sibling done and clock past D |
+| deadline-drain | 13 | 1630 / 515 | NoLateDrain witness, Failed persists across release |
+| deadline-saved | 12 | 2153 / 662 | NoDelayedPublication witness, timely observation still pending past D without a hint |
 
 The last two configurations negate reachable states or transitions in
 the safe model. The lost-hint mutant disables durable rediscovery. The

@@ -124,10 +124,20 @@ Stage(fromStage, toStage) ==
     /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
 
 Rediscover == /\ inbox \ consumed # {} /\ Stage("parked", "queued")
+(* Preparation retains the old SID and immutable page but cannot present it.
+   Requiring a live audience here strands the Pending manager before claim. *)
+ReadBeforeClaim == FALSE
+RequireCurrent == TRUE
+Preliminary ==
+    /\ turn.stage = "queued"
+    /\ IF ReadBeforeClaim THEN UNCHANGED turn
+       ELSE turn' = [turn EXCEPT !.stage = "prepared", !.prompt = {}]
+    /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
+PreclaimEmpty == turn.stage = "prepared" => turn.prompt = {}
 PrefixOnly == FALSE
 BrokenSelection == TRUE
 BindPage ==
-    /\ turn.stage = "queued"
+    /\ turn.stage = "prepared"
     /\ LET seek == turn.wait = turn.sid /\ turn.sid # 0 /\ turn.page = {"H"}
            higher == (inbox \ consumed) \ {"H"}
            chosen == IF ~PrefixOnly /\ seek /\ higher # {} THEN higher ELSE {"H"}
@@ -159,7 +169,7 @@ CommitWait ==
 (* Original retirement followed by loss of every volatile publication. *)
 Retire == Stage("wait", "offline")
 Reopen == Stage("offline", "parked")
-Service == Rediscover \/ BindPage \/ Prompt \/ Report \/ CommitWait \/ Retire \/ Reopen
+Service == Rediscover \/ Preliminary \/ BindPage \/ Prompt \/ Report \/ CommitWait \/ Retire \/ Reopen
 PageFrame == UNCHANGED <<batch, results, receipts, released, closed, recovered,
                          allowed, ordinary, sourceDone, genuineDone>>
 PageNext == (Expire \/ Interrupt \/ Service) /\ PageFrame
@@ -169,6 +179,7 @@ Delivery ==
     /\ WF_allVars(Service /\ PageFrame)
 
 PageSafety ==
+    /\ PreclaimEmpty
     /\ phase["H"] = "held" /\ closed = {"H"} /\ ~sourceDone /\ recovered = {}
     /\ ("F" \in inbox) = ("F" \in carrierDone)
     /\ "H" \in inbox \ consumed
@@ -218,7 +229,8 @@ SoleAdmission ==
     /\ turn.pause # "paused"
     /\ \/ /\ inbox # consumed \/ (consumed = {"F"} /\ turn.wait = turn.sid)
           /\ Stage("parked", "queued")
-       \/ /\ turn.stage = "queued"
+       \/ Preliminary
+       \/ /\ turn.stage = "prepared"
           /\ turn' = [turn EXCEPT !.stage = "bound", !.sid = @ + 1,
                        !.page = inbox \ consumed, !.prompt = {}, !.wait = 0]
           /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
@@ -240,6 +252,7 @@ Sole ==
     /\ WF_allVars(PauseChange /\ PageFrame)
     /\ WF_allVars(SoleService \/ AcceptDone)
 SoleSafety ==
+    /\ PreclaimEmpty
     /\ closed = {} /\ recovered = {}
     /\ (phase["F"] = "finished") = ("F" \in inbox)
     /\ turn.sid \in 1..3 /\ turn.count = Cardinality(consumed)

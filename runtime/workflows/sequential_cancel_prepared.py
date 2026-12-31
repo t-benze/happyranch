@@ -1,4 +1,4 @@
-"""Original queue return and proof before any preparation effects."""
+"""Proof of original queue retirement before admission, including controlled abandonment."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -10,7 +10,7 @@ from weakref import ref
 
 from runtime.workflows.sequential_cancel_clock import _digest, _fence, _insert, _link
 from runtime.workflows.sequential_engine import _engine_rows, _identity
-from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require, _sql_budget
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require, _sql_budget
 
 _CONFLICT = 'cancelled_preparation_conflict'
 _CLOSE = ('sequential_cancel_prepared_registered', 'sequential_cancel_prepared_closed')
@@ -19,9 +19,12 @@ _RETIRED = 'sequential_cancel_prepared_retired'
 _STAGES = (*_CLOSE, _RELEASE, _RETIRED)
 
 
-def _payload(stage: str, custody: dict, previous: int, raw: bytes) -> bytes:
-    return _bytes(dict(version=1, stage=stage, owner=custody['owner'], generation=custody['generation'],
-                       previous=previous, digest=hashlib.sha256(raw).hexdigest()))
+def _payload(stage: str, custody: dict, previous: int, raw: bytes, *, abandoned: str | None = None) -> bytes:
+    value = dict(version=1, stage=stage, owner=custody['owner'], generation=custody['generation'],
+                 previous=previous, digest=hashlib.sha256(raw).hexdigest())
+    if abandoned is not None:
+        value['abandoned'] = abandoned
+    return _bytes(value)
 
 
 def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: bytes, budget: _ReadBudget) -> None:
@@ -41,10 +44,21 @@ def validate_close(conn: sqlite3.Connection, visit: dict, link: dict, intent: by
                 break
             budget.candidate()
             key, own, kind, payload = row
-            _require(count < len(_STAGES) and kind == _STAGES[count] and own == 1 and key > previous
-                     and custody is not None and 'owner' in custody and 'stop' not in link
-                     and 'host' not in link and not custody['repositories']['count'], _CONFLICT)
-            raw = _payload(('registered', 'closed', 'released', 'retired')[count], custody, previous, raw)
+            _require(payload is not None and count < len(_STAGES) and kind == _STAGES[count] and own == 1 and key > previous
+                     and custody is not None and 'owner' in custody and 'host' not in link, _CONFLICT)
+            abandoned = None
+            if 'stop' in link:
+                _require(link.get('invocation') == custody['owner'] and custody['queue'] == 'registered'
+                         and key > link['stop'], _CONFLICT)
+                if count == 0:
+                    value = _decode(payload.encode(), budget)
+                    abandoned = value.get('abandoned')
+                    _require(type(abandoned) is str and len(abandoned) == 64
+                             and all(c in '0123456789abcdef' for c in abandoned), _CONFLICT)
+            else:
+                _require(not custody['repositories']['count'], _CONFLICT)
+            raw = _payload(('registered', 'closed', 'released', 'retired')[count], custody, previous, raw,
+                           abandoned=abandoned)
             _require(payload == raw.decode(), _CONFLICT)
             previous = key
             count += 1
@@ -105,7 +119,93 @@ def _retirement(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, bu
     _require(generation >= custody['generation'], _CONFLICT)
     # Other owners may still update this journal. Bind only the original
     # commitment, native step and exact retirement, never unrelated entries.
-    return _digest([link, task, root, row[0], row[1]]), row[0], row[1]
+    proof = [link, task, root, row[0], row[1]]
+    if 'stop' in link:
+        from runtime.workflows.sequential_cancel_clock import _receipts, _RETURNED
+        returned = _receipts(conn, visit['task_id'], budget).get(_RETURNED)
+        if returned is None or returned[0] >= before:
+            return None
+        value = _decode(returned[2], budget)
+        if value['take'] != link['stop'] or value['result'] != 'returned':
+            return None
+        proof.extend((returned[0], _digest(value)))
+    return _digest(proof), row[0], row[1]
+
+
+def controlled_terminal(dispatcher: Any, inv: Any, outcome: Any, request: Any) -> bool:
+    """Route only the captured unbound terminal away from bound session proof."""
+    from runtime.platform.session_backend import TerminalReason
+    if (inv is None or inv.owner != 'sequential' or inv.metadata.get('engine_version') != 2
+            or inv.admitted or inv.commit_entered or inv.task.current_session_id is not None
+            or outcome is None or outcome.terminal_reason != TerminalReason.CANCELLED):
+        return False
+    for captured in getattr(inv, '_sequential_cancel_owners', ()):
+        stop = captured.stops.get(inv.task.id)
+        if (captured.org is dispatcher.org and captured.committed and stop is not None
+                and stop.receipt is not None and stop.control is inv.cancel_control
+                and stop.identity == inv.identity and stop.session == inv.session_id
+                and captured.originals[inv.identity][1] is inv
+                and request is inv.coding_request and outcome.request is request
+                and request.move_reservation is inv.move_reservation
+                and request.cancellation.cancel == stop.control and request.cancellation.cancelled
+                and request.logical_id == inv.draft_request_key and request.agent_id == inv.agent
+                and request.org == dispatcher.org.slug and request.retry_attempt == outcome.attempt == 0
+                and outcome.cleanup_error is None and outcome.receipt is None):
+            inv._cancelled_prebind = outcome
+            return True
+    return False
+
+
+def controlled_return(inv: Any) -> None:
+    """Join host and scratch returns in the original queue worker before release_live."""
+    from runtime.daemon.queue import _worker_frame
+    from runtime.orchestrator.team_move import _task_tail
+
+    work = getattr(_worker_frame, 'work', None)
+    handle = getattr(inv, '_abandoned_handle', None)
+    scratch = getattr(inv, '_discarded_scratch', None)
+    request = inv._cancelled_prebind.request
+    reservation = inv.move_reservation
+    terminal = getattr(inv, 'native_terminal_capture', None)
+    if (work is None or work.owner is None or _task_tail.get() is None
+            or work.owner[0] is not inv.workflow_dispatcher or work.owner[1]['invocation'] is not inv
+            or work.attachment is not inv.workflow_dispatcher.org or work not in work.attachment._native_task_users
+            or work.item[:2] != (request.org, inv.task.id) or not scratch or handle is None
+            or handle.request_id != request.logical_id or not handle.backend or not handle.token
+            or not terminal or terminal['terminal_reason'] != 'cancelled' or terminal['attempt'] != 0
+            or terminal['request']['logical_id'] != request.logical_id or terminal['receipt'] is not None
+            or terminal['cleanup_error'] is not None or inv.unsettled or inv.commit_unknown
+            or reservation.cleanup_failed or reservation.possible_launch or inv.preparation_cause
+            or inv._repository_worker_active
+            or inv._repository_preparations.keys() != reservation.repository_obligations.keys()
+            or reservation.repository_evidence.keys() != reservation.repository_obligations.keys()
+            or any(not closed or not inv._repository_preparations[key].closed
+                   or inv._repository_preparations[key] is not reservation.repository_evidence[key]
+                   or inv._repository_preparations[key].owner is not inv
+                   for key, closed in reservation.repository_obligations.items())):
+        inv.failed_cleanup()
+        return
+    owner = work.owner[1]
+    original = owner.get('cancelled_original')
+    if original is None or original[1] is not inv or original[2] is not reservation:
+        inv.failed_cleanup()
+        return
+    from runtime.orchestrator.workspace_adapters import _repo_effect_inventory
+    from runtime.infrastructure.thread_admission import ClosedInventory
+    # Materialized workspace files remain. Authenticate the original closed
+    # intervals and scratch manifest outside the DB writer, without retaining paths.
+    inventory = ClosedInventory.model_validate_json(_bytes(_repo_effect_inventory(inv)), strict=True)
+    inv._abandonment_digest = _digest([inv.identity, inv.session_id, inv.refusal_attempt_id,
+        request.logical_id, handle.backend, handle.token, scratch, inventory.model_dump(mode='json'),
+        reservation.repository_obligations])
+    with inv.workflow_dispatcher._reader() as conn:
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            _require(inv.store._live.get(inv.identity) is inv and len(inv.store.live_for_task(inv.task.id)) == 1,
+                     _CONFLICT)
+            entry = inv._entry(inv.store.row_uncommitted(inv.store.root_uncommitted(inv.task.id)['id']))
+            _, link = _original(inv.workflow_dispatcher, conn, owner, inv, entry, budget)
+            inv._cancelled_preparation = (work, owner, reservation, _digest(link))
 
 
 def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, entry: dict,
@@ -117,24 +217,34 @@ def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, 
     owners = dispatcher._queue_live.get(key, {})
     reservation = inv.move_reservation
     original = owner.get('cancelled_original')
-    _require(original is not None and original[0] is owner and original[1] is inv
+    _require(original is not None, _CONFLICT)
+    controlled = getattr(inv, '_abandonment_digest', None) is not None
+    captured = original[3]
+    if controlled:
+        _require(captured['phase'] == 'prepared' and captured['retry'].get('boundary') == 'host'
+                 and captured['retry'].get('ordinal') == 0 and entry == dict(captured, phase='result_processing')
+                 and inv._cancelled_prebind.request is inv.coding_request
+                 and inv.cancel_control == inv.coding_request.cancellation.cancel, _CONFLICT)
+    else:
+        _require(entry == captured and not inv.preparation_effects_entered and not getattr(inv, 'cancel_control', None)
+                 and not inv._repository_preparations and not inv._repository_effect_intervals
+                 and not inv._repository_retained_effects and not reservation.repository_obligations and not reservation.repository_evidence, _CONFLICT)
+    _require(original[0] is owner and original[1] is inv
              and original[2] is reservation and owner['invocation'] is inv
              and (not owners if retired else len(owners) == 1 and owners.get(id(owner)) is owner)
              and owner['binding'] == dict(owner_id=inv.identity, claim_identity=inv.identity,
-                 queue_generation=entry['generation'], native=entry)
+                 queue_generation=entry['generation'], native=dict(captured, retry={}) if controlled else entry)
              and entry['id'] == inv.identity and entry['session_id'] == inv.session_id
-             and entry['agent'] == inv.agent and entry['task_id'] == key and entry['phase'] == 'prepared' and not entry['context']
-             and inv.prepare_complete and not inv.preparation_effects_entered and not inv.commit_entered
+             and entry['agent'] == inv.agent and entry['task_id'] == key and captured['phase'] == 'prepared' and not entry['context']
+             and inv.prepare_complete and not inv.commit_entered
              and not inv.admitted and not inv.attempt_committed and not inv.unsettled and not inv.launch_observed
              and not inv.preparation_cause and not getattr(inv, 'sequential_failure', False)
-             and not getattr(inv, 'cancel_control', None) and not inv._repository_preparations
-             and not inv._repository_worker_active and not inv._repository_effect_intervals
-             and not inv._repository_retained_effects and reservation.owner_live is (not released)
+             and not inv._repository_worker_active
+             and reservation.owner_live is (not released)
              and reservation.coordinator is inv.orch._team_moves and reservation.owner_id == inv.identity
              and reservation.session_id == inv.session_id and reservation.identity.agent_id == inv.agent
              and reservation.identity.org_slug == org.slug and reservation.task_id == key
              and not reservation.cleanup_failed and not reservation.possible_launch
-             and not reservation.repository_obligations and not reservation.repository_evidence
              and (inv.identity not in inv.orch._team_moves._reservations if released else
                   inv.orch._team_moves._reservations.get(inv.identity) is reservation)
              and org.sessions is inv.orch._sessions and org.sessions.get_active(key, inv.agent) is None
@@ -158,7 +268,13 @@ def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, 
     link = _link(fence, bracket, budget)
     task = _native_task(conn, key)
     _require(task['cancelled_at'] is not None and task['status'] == 'cancelled'
-             and 'host' not in link and 'stop' not in link, _CONFLICT)
+             and 'host' not in link and ('stop' in link) == controlled, _CONFLICT)
+    if controlled:
+        custody = link['custody']
+        _require(custody['queue'] == 'registered' and custody['owner'] == link['invocation']
+            == _digest([inv.identity, inv.session_id]) and custody['generation'] == entry['generation']
+            and custody['repositories'] == dict(count=len(reservation.repository_obligations),
+                digest=_digest(reservation.repository_obligations)), _CONFLICT)
     with closing(conn.execute('SELECT 1 FROM jobs WHERE task_id=? LIMIT 1', (key,))) as rows:
         budget.candidate()
         _require(rows.fetchone() is None, _CONFLICT)
@@ -222,14 +338,15 @@ def record_close(inv: Any, entry: dict, cleanup: Any) -> None:
         budget = _ReadBudget()
         with _sql_budget(conn, budget):
             visit, link = _original(dispatcher, conn, owner, inv, entry, budget)
-            _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)]), _CONFLICT)
+            _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(owner['cancelled_original'][3])]), _CONFLICT)
             with closing(conn.execute('SELECT 1 FROM audit_log INDEXED BY idx_audit_log_task_id '
                     'WHERE task_id=? AND action IN (?,?,?,?) LIMIT 1', (inv.task.id, *_STAGES))) as rows:
                 budget.candidate()
                 _require(rows.fetchone() is None, _CONFLICT)
             previous, _, raw = _receipts(conn, inv.task.id, budget)[_INTENT]
             for action, stage in zip(_CLOSE, ('registered', 'closed'), strict=True):
-                raw = _payload(stage, link['custody'], previous, raw)
+                raw = _payload(stage, link['custody'], previous, raw,
+                    abandoned=getattr(inv, '_abandonment_digest', None) if stage == 'registered' else None)
                 previous = _insert(conn, visit, action, raw.decode())
             budget.check()
             # This pin alone cannot establish that the enclosing journal writer
@@ -277,7 +394,7 @@ def _record_return(inv: Any, owner: dict, entry: dict, saved: str, previous: int
         budget = _ReadBudget()
         with _sql_budget(conn, budget):
             visit, link = _original(dispatcher, conn, owner, inv, entry, budget, released=True, retired=retired)
-            _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(entry)])
+            _require(_digest(link) == saved and link['custody']['journal'] == _digest([_digest(owner['cancelled_original'][3])])
                      and not inv.store.live_for_task(inv.task.id) and not inv.move_reservation.quiescent, _CONFLICT)
             row = inv.store.row_uncommitted(inv.store.root_uncommitted(inv.task.id)['id'])
             _require(row is not None, _CONFLICT)

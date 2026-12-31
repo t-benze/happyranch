@@ -1155,6 +1155,7 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
     _require(all(any(visit['id'] == row['visit_id'] and visit['result_id'] is not None for visit in visits)
         for row in selected['workflow_seq_outputs']), 'generic_output_conflict')
     prior_carrier = None
+    expired_fence = None
     if current['terminal_outcome'] == 'failed' and seen_events[-1]['kind'] == 'cancellation_finished':
         from runtime.workflows.sequential_cancel_clock import validate_expiry
         from runtime.workflows.sequential_engine import _engine_rows
@@ -1166,9 +1167,10 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
         body = _decode(_hashed(last['event_bytes'], last['event_digest']), budget)
         _require(body.get('visit_id') == seen_visits[-1]['id'] and 'shutdown' in body, 'cancellation_clock_conflict')
         prior_carrier = validate_expiry(conn, run, seen_visits[-1], last, body, budget)
+        expired_fence = body['shutdown']['fence']
     _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget,
                             closed_visits if continuation is None else set(), resolved, prior_carrier=prior_carrier,
-                            fresh_task_id=fresh_task_id, targeted_ownership=targeted_ownership)
+                            expired_fence=expired_fence, fresh_task_id=fresh_task_id, targeted_ownership=targeted_ownership)
     _auxiliary(conn, selected, {run['id']: run}, {visit['id']: visit for visit in visits},
                {event['id']: event for event in seen_events}, budget, {run['definition_id']: compiled})
 
@@ -1214,7 +1216,7 @@ def generic_result_state(conn: sqlite3.Connection, run: dict, visit: dict, compi
 
 def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[dict],
                             evidence: list[dict], budget: _ReadBudget, closed_visits: set[str], resolved: dict, *,
-                            prior_carrier: str | None, fresh_task_id: str | None = None,
+                            prior_carrier: str | None, expired_fence: str | None, fresh_task_id: str | None = None,
                             targeted_ownership: bool = False) -> None:
     """Bound native sessions and original proof prefixes, including before outer."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
@@ -1263,7 +1265,7 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
                 # A recorded preparation failure can be both valid history and
                 # an active fence. Every consumer needing closure still refuses.
                 from runtime.workflows.sequential_launch_failures import require_preparation_fence
-                require_preparation_fence(conn, run, visit, budget,
+                require_preparation_fence(conn, run, visit, budget, expired_fence=expired_fence,
                     fresh=fresh_task_id == visit['task_id'])
             _require(not proofs and visit['state'] in ('queued', 'held', 'cancelled'), 'generic_native_session_conflict')
             continue

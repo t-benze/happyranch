@@ -509,6 +509,11 @@ class WorkflowContinuation:
                 rows = source_rows(conn, task.id, budget)
                 _require(len(rows) == 1, 'initiator_identity_conflict')
                 task = SimpleNamespace(**rows[0])
+            # A tagged continuation still has its predecessor SID while the
+            # launcher prepares. Only the rebuilt prompt after claim can read
+            # the delivery committed for the newly admitted manager.
+            if task.status == 'pending':
+                return ''
             state = _observed_disposition(self.db, *_observe_in_view(
                 conn, self.db, task.id, ordinary_wake=ordinary_wake, preview=True))
             if state is None:
