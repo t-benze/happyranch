@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from time import monotonic, time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, overload
 
 from runtime.infrastructure.subthread_history import (
     SubthreadHistory, Unavailable, _Projection, _content, encode, identifier, require,
@@ -558,6 +558,21 @@ class _SelectedReading:
     version: int
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Inspection:
+    """Detached facts only. No Start, sender or settlement capability."""
+    child: str
+    phase: str
+    version: int
+    question: str
+    lead: str
+    invitees: tuple[str, ...]
+    replies: tuple[tuple[str, str, str], ...]  # ID, permanent speaker, text
+    count: int
+    summary: tuple[str, str, tuple[str, ...], tuple[str, ...]] | None  # disposition, takeaway, support, issues
+    reason: str
+
+
 def _selected_family(c: sqlite3.Connection, end: float, binding: _Selection,
                      requested: str, valid: Callable[[], None]
                      ) -> tuple[_Discussion, str, tuple[str, str]]:
@@ -578,7 +593,7 @@ def _selected_family(c: sqlite3.Connection, end: float, binding: _Selection,
 
 
 class _SelectedTurns:
-    """Read or deliberately Stop one assignment through the private owner."""
+    """Read, inspect or deliberately Stop one independently bound assignment."""
 
     def __init__(self, store: IntentStore, scope: Scope, current: Callable[[], _Selection],
                  control: _Control) -> None:
@@ -588,10 +603,19 @@ class _SelectedTurns:
     def read(self, child: str) -> _SelectedReading:
         return self._apply("read", child, None)
 
+    def inspect(self, child: str) -> _Inspection:
+        return self._apply("inspect", child, None)
+
     def stop(self, child: str, version: int) -> _SelectedReading:
         return self._apply("stop", child, version)
 
-    def _apply(self, action: str, child: str, version: int | None) -> _SelectedReading:
+    @overload
+    def _apply(self, action: Literal["inspect"], child: str, version: None) -> _Inspection: ...
+
+    @overload
+    def _apply(self, action: Literal["read", "stop"], child: str, version: int | None) -> _SelectedReading: ...
+
+    def _apply(self, action: str, child: str, version: int | None) -> _SelectedReading | _Inspection:
         store = self.store
         control = self.control
         binding = None
@@ -622,6 +646,8 @@ class _SelectedTurns:
                     require(coordinates.child == child and coordinates.claim.original == binding.original_seal
                             and coordinates.generation == proof.rights.generation
                             and coordinates.deadline == proof.deadline and coordinates.claim.version == version)
+            elif action == "inspect":
+                require(version is None and binding.version is None and binding.pending_owner is None)
             else:
                 require(action == "read" and version is None and binding.version is None)
             require(monotonic() < min(limit, acceptance_end, proof.expires))
@@ -670,7 +696,19 @@ class _SelectedTurns:
                         _commit(c, key, confirmed.ledger, step, None, after)
                 committed = action == "stop"
                 valid()
-                reading = _SelectedReading(confirmed.child, after.phase, after.version)
+                # The replay belongs to the complete view confirmed above. Keep
+                # construction inside _owner so its final check covers the copy.
+                reading: _SelectedReading | _Inspection
+                if action == "inspect":
+                    agents = confirmed.ledger.agents
+                    replies = tuple((r.id, r.speaker, r.text) for r in state.replies)
+                    result = state.summary
+                    summary = None if result is None else (
+                        result.disposition, result.takeaway, result.supporting, result.unresolved)
+                    reading = _Inspection(confirmed.child, state.phase, state.version, confirmed.question,
+                                          agents[0], agents[1:], replies, len(replies), summary, state.reason)
+                else:
+                    reading = _SelectedReading(confirmed.child, after.phase, after.version)
             return reading
         except Unavailable:
             if committed:

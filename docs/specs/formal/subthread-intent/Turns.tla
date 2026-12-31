@@ -266,6 +266,168 @@ SelectionReadWitness ==
 SelectionWitness ==
     ~(s.refused /\ s.opened /\ s.lost /\ s.reads = 2 /\ s.work = s.bound.deadline)
 
+\* Separate bounded inspection search. A grows one real opening and
+\* one lead reservation. B is the other completed family at that cutoff.
+BodyGuard == TRUE
+ActionGuard == TRUE
+ViewGuard == TRUE
+AnswerGuard == TRUE
+NoSummaryGuard == TRUE
+DebtGuard == TRUE
+OpeningA == [v |-> 1, phase |-> "opening", answers |-> <<>>, summary |-> <<>>,
+             pending |-> 0, held |-> 0, veto |-> 0, debit |-> 0, nomination |-> ""]
+FinishedB == [v |-> 5, phase |-> "finished", answers |-> << <<22,"keeper","beta">> >>,
+              summary |-> <<"resolved","second",<<22>>,<<>>>>, pending |-> 0,
+              held |-> 4, veto |-> 4, debit |-> 2, nomination |-> ""]
+Questions == [A |-> "Which?", B |-> "Why?"]
+Invitees == [A |-> <<"other">>, B |-> <<"keeper">>]
+InspectionInit ==
+    /\ KeyedInit
+    /\ selection = [stage |-> "build", a |-> OpeningA, b |-> FinishedB,
+                    target |-> "A", request |-> "", permit |-> "", operation |-> "",
+                    indexed |-> 0, window |-> 1, first |-> 0, loaded |-> 0,
+                    prior |-> <<>>, clock |-> "on", work |-> TRUE, invalid |-> FALSE,
+                    exposed |-> FALSE, response |-> <<>>, route |-> <<>>, fresh |-> FALSE]
+
+\* Only these owner transitions change a prefix. A veto survives Stop.
+ReservePrefix ==
+    /\ s.stage = "build" /\ s.a.v \in {1,3}
+    /\ selection' = [s EXCEPT !.a.v = @ + 1, !.a.pending = s.a.v+1,
+                       !.a.held = s.a.v+1, !.a.debit = @ + 1]
+FinishSlot ==
+    /\ s.stage = "build" /\ s.a.pending # 0
+    /\ LET closing == s.a.pending = 4
+       IN selection' = [s EXCEPT !.a.v = @ + 1, !.a.pending = 0, !.a.veto = s.a.held,
+                !.a.phase = IF closing THEN "finished" ELSE "summary",
+                !.a.answers = IF closing THEN @ ELSE Append(@, <<11,"other","alpha">>),
+                !.a.summary = IF closing THEN <<"resolved","first",<<11>>,<<>>>> ELSE @]
+FreezePrefix ==
+    /\ s.stage = "build" /\ s.a.phase \in {"opening","summary"}
+    /\ selection' = [s EXCEPT !.stage = "choose", !.a.v = @ + 1, !.a.phase = "stopped",
+             !.a.pending = 0, !.a.nomination = "", !.a.veto = s.a.held,
+             !.a.debit = IF ~DebtGuard /\ s.a.v = 4 THEN 1 ELSE @]
+
+InspectionDisk == <<s.a,s.b,parent,original>>
+InspectionLive == s.clock = "on"
+BeginInspection ==
+    /\ s.stage \in {"build","choose"}
+    /\ \E args \in {<<"inspect","inspect",s.target>>, <<"read","inspect",s.target>>,
+                     <<"inspect","read",s.target>>, <<"stop","inspect",s.target>>,
+                     <<"inspect","stop",s.target>>, <<"inspect","inspect","B">>} :
+        selection' = [s EXCEPT !.stage = "entry", !.prior = InspectionDisk,
+                !.permit = args[1], !.operation = args[2], !.request = args[3]]
+InspectEntry ==
+    /\ s.stage = "entry" /\ InspectionLive
+    /\ s.request = s.target /\ (ActionGuard => s.permit = s.operation)
+    /\ selection' = [s EXCEPT !.stage = "wait"]
+InspectLayout ==
+    /\ s.stage = "wait" /\ InspectionLive
+    /\ selection' = [s EXCEPT !.stage = "layout"]
+InspectIndex ==
+    /\ s.stage = "layout" /\ InspectionLive
+    /\ Assignments[s.request].intent = Assignments[s.target].intent
+    /\ selection' = [s EXCEPT !.stage = "load", !.indexed = Assignments[s.request].intent]
+InspectLoad ==
+    /\ s.stage = "load" /\ InspectionLive
+    /\ LET id == CHOOSE k \in {"A","B"} : Assignments[k].intent = s.indexed
+           family == IF id = "A" THEN s.a ELSE s.b
+       IN \E right \in (IF s.window = 1 THEN {9} ELSE {9,10}) :
+          LET view == [binding |-> Assignments[id], question |-> Questions[id],
+                       lead |-> "worker", roles |-> Invitees[id], ledger |-> family,
+                       anchors |-> <<7,8>>, edges |-> <<0,right>>]
+          IN /\ view.binding = Assignments[s.target]
+             /\ IF ViewGuard /\ s.window = 2 /\ view # s.first
+                   THEN selection' = [s EXCEPT !.stage = "held", !.loaded = view]
+                   ELSE selection' = [s EXCEPT !.stage = "commit", !.loaded = view]
+InspectCommit ==
+    /\ s.stage = "commit" /\ InspectionLive
+    /\ selection' = [s EXCEPT !.stage = "dispose"]
+InspectDispose ==
+    /\ s.stage = "dispose" /\ InspectionLive
+    /\ selection' = [s EXCEPT !.stage = "validate"]
+InspectValidate ==
+    /\ s.stage = "validate"
+    /\ InspectionLive \/ (s.window = 1 /\ s.clock = "sql" /\ ~SelectionFirstGuard)
+    /\ IF s.window = 1
+          THEN selection' = [s EXCEPT !.stage = "replay", !.first = s.loaded,
+                                       !.invalid = ~InspectionLive]
+          ELSE selection' = [s EXCEPT !.stage = "copy"]
+InspectReplay ==
+    /\ s.stage = "replay" /\ InspectionLive
+    /\ selection' = [s EXCEPT !.stage = "entry", !.window = 2, !.indexed = 0, !.loaded = 0]
+InspectCopy ==
+    /\ s.stage = "copy" /\ InspectionLive
+    /\ LET confirmed == s.loaded
+           replay == s.first.ledger
+           stopped == replay.phase = "stopped"
+           body == IF ~BodyGuard /\ replay.phase = "finished" /\ s.target = "A" THEN s.b ELSE replay
+           rows == IF stopped /\ ~AnswerGuard THEN <<>> ELSE body.answers
+           facts == IF stopped /\ ~NoSummaryGuard THEN s.b.summary ELSE body.summary
+       IN selection' = [s EXCEPT !.stage = "release",
+               !.response = <<confirmed.binding.child,replay.phase,replay.v,confirmed.question,
+                              confirmed.lead,confirmed.roles,rows,Len(rows),facts>>]
+InspectRelease ==
+    /\ s.stage = "release"
+    /\ InspectionLive \/ (~SelectionEndGuard /\ s.clock = "sql")
+    /\ selection' = [s EXCEPT !.stage = "returned", !.exposed = TRUE, !.invalid = ~InspectionLive,
+                              !.route = Append(@,s.response[1])]
+InspectAgain ==
+    /\ s.stage = "returned" /\ InspectionLive /\ s.a.phase = "finished" /\ Len(s.route) < 3
+    /\ selection' = [s EXCEPT !.stage = "choose", !.exposed = FALSE, !.response = <<>>,
+                !.target = IF Len(s.route) = 1 THEN "B" ELSE "A", !.fresh = Len(s.route) = 2,
+                !.window = 1, !.first = 0, !.loaded = 0, !.indexed = 0]
+InspectInterrupt ==
+    \/ /\ s.stage \in {"wait","validate","copy","release","returned"} /\ InspectionLive
+       /\ \E event \in (IF s.stage = "returned" THEN {"loss"}
+                         ELSE IF s.window = 1 THEN {"loss","control","sql"}
+                         ELSE {"loss","control","content","sql","unknown"}) :
+             selection' = [s EXCEPT !.clock = event]
+    \/ /\ s.clock = "loss" /\ selection' = [s EXCEPT !.clock = "regrant"]
+    \/ /\ s.stage = "entry" /\ s.work /\ selection' = [s EXCEPT !.work = FALSE]
+InspectRefuse ==
+    /\ s.stage \notin {"returned","held"}
+    /\ ~InspectionLive \/ (s.stage = "entry" /\ (s.permit # s.operation \/ s.request # s.target))
+    /\ selection' = [s EXCEPT !.stage = "held", !.response = <<>>]
+InspectionNext ==
+    /\ (ReservePrefix \/ FinishSlot \/ FreezePrefix \/ BeginInspection \/ InspectEntry
+        \/ InspectLayout \/ InspectIndex \/ InspectLoad \/ InspectCommit \/ InspectDispose
+        \/ InspectValidate \/ InspectReplay \/ InspectCopy \/ InspectRelease \/ InspectAgain
+        \/ InspectInterrupt \/ InspectRefuse \/ UNCHANGED selection)
+    /\ UNCHANGED <<disk,audit,env,wire>>
+
+\* Oracle uses the cut and independent expected tuples, not the projected view.
+FrozenA == s.a.phase = "stopped"
+CutA == IF FrozenA THEN s.a.v - 1 ELSE s.a.v
+ExpectedA ==
+    LET present == CutA >= 3
+        phase == IF FrozenA THEN "stopped" ELSE IF CutA < 3 THEN "opening"
+                 ELSE IF CutA < 5 THEN "summary" ELSE "finished"
+    IN <<"A",phase,s.a.v,"Which?","worker",<<"other">>,
+         IF present THEN << <<11,"other","alpha">> >> ELSE <<>>, IF present THEN 1 ELSE 0,
+         IF CutA = 5 THEN <<"resolved","first",<<11>>,<<>>>> ELSE <<>>>>
+ExpectedB == <<"B","finished",5,"Why?","worker",<<"keeper">>,<< <<22,"keeper","beta">> >>,
+               1,<<"resolved","second",<<22>>,<<>>>>>>
+InspectionSafety ==
+    /\ ~s.invalid /\ s.b = FinishedB /\ parent = 0
+    /\ (s.stage \notin {"build","choose"} => s.prior = InspectionDisk)
+    /\ (s.stage \notin {"build","choose","entry","held"} =>
+            s.operation = "inspect" /\ s.permit = "inspect" /\ s.request = s.target)
+    /\ (s.window = 2 /\ s.stage \in {"commit","dispose","validate","copy","release","returned"} =>
+            s.first = s.loaded)
+    /\ (s.exposed => s.stage = "returned" /\ s.response = (IF s.target = "A" THEN ExpectedA ELSE ExpectedB))
+    /\ (s.stage = "held" => ~s.exposed /\ s.response = <<>>)
+    /\ (FrozenA => s.a.pending = 0 /\ s.a.nomination = "" /\ s.a.summary = <<>>
+           /\ s.a.debit = (IF CutA = 4 THEN 2 ELSE IF CutA > 1 THEN 1 ELSE 0)
+           /\ s.a.held = (IF CutA = 4 THEN 4 ELSE IF CutA > 1 THEN 2 ELSE 0)
+           /\ s.a.veto = s.a.held)
+PairWitness == ~(s.exposed /\ s.fresh /\ s.route = <<"A","B","A">> /\ s.a.phase = "finished")
+FrozenWitness(v) == ~(s.exposed /\ FrozenA /\ s.a.v = v)
+EmptyWitness == FrozenWitness(2)
+ReservedWitness == FrozenWitness(3)
+AnsweredWitness == FrozenWitness(4)
+SummaryDebtWitness == FrozenWitness(5)
+WithheldWitness == ~(s.stage = "held" /\ s.window = 2 /\ s.clock = "regrant" /\ ~s.work)
+
 \* One possible A opening and summary, with an independently live B opening.
 \* Each packet is identified by its own assignment and reservation version.
 Origins == {"A", "B"}
