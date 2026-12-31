@@ -113,7 +113,10 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           spawned |-> <<"cancel","worker","exhausted">>,
           joined |-> <<"cancel","worker","exhausted">>, retired |-> TRUE,
           results |-> <<0>>, displayed |-> 0, ended |-> TRUE,
-          scoped |-> <<0>>, cancelled |-> FALSE, ordered |-> TRUE, marks |-> <<>>]
+          scoped |-> <<0>>, cancelled |-> FALSE, ordered |-> TRUE, marks |-> <<>>,
+          invalid |-> <<>>, reported |-> "", cuts |-> {""},
+          parks |-> <<>>, resumes |-> <<>>, residue |-> "",
+          triggers |-> <<>>, clears |-> <<>>]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
                   !.results = <<63>>, !.displayed = 63, !.scoped = <<>>]
@@ -121,6 +124,18 @@ AbsentReport == [FailedManager EXCEPT !.results = <<>>, !.displayed = 80]
 RetryFailed == [FailedManager EXCEPT !.results = <<63,0>>, !.displayed = 0, !.marks = <<"plain">>]
 PendingCancel == [RetryFailed EXCEPT !.cancelled = TRUE, !.scoped = <<63>>]
 TwoMarked == [PendingCancel EXCEPT !.results = <<63,0,63,0,63,0>>, !.marks = <<"1","plain","2">>]
+\* The first invalid leg at lookup determines the error, even if the
+\* target fails later. Each possible alias cut explains one complete map.
+LiveTarget == [RetryFailed EXCEPT !.invalid = <<"firstLive","secondLive">>,
+               !.reported = "firstLive", !.cuts = {"firstLive","secondLive"}]
+EarlierFailure == [RetryFailed EXCEPT !.invalid = <<"alreadyFailed">>,
+                   !.reported = "alreadyFailed", !.cuts = {"alreadyFailed"}]
+Rename == [RetryFailed EXCEPT !.cuts = {"prior","current"}, !.reported = "prior"]
+\* Wait entries include the owned outcome. They contribute no feedback mark.
+Waits == [RetryFailed EXCEPT !.parks = <<"A-ok","B-ok">>, !.resumes = <<"A-ok","B-ok">>]
+LegacyWaits == [Waits EXCEPT !.residue = "B-ok"]
+TwoClears == [RetryFailed EXCEPT !.results = <<63,0,63,0>>, !.marks = <<"plain","plain">>,
+              !.triggers = <<"T1","T2">>, !.clears = <<"T1","T2">>]
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
@@ -132,17 +147,33 @@ Prior(k,a) ==
           [RetryFailed EXCEPT !.ordered = FALSE], [RetryFailed EXCEPT !.ended = FALSE],
           PendingCancel, [PendingCancel EXCEPT !.scoped = <<0>>],
           [PendingCancel EXCEPT !.retired = FALSE], [PendingCancel EXCEPT !.ordered = FALSE],
-          TwoMarked, [TwoMarked EXCEPT !.marks[1] = "plain"], [TwoMarked EXCEPT !.marks[3] = "3"]}
+          TwoMarked, [TwoMarked EXCEPT !.marks[1] = "plain"], [TwoMarked EXCEPT !.marks[3] = "3"],
+          LiveTarget, [LiveTarget EXCEPT !.reported = "secondLive"],
+          [LiveTarget EXCEPT !.reported = "alreadyFailed"],
+          EarlierFailure, [EarlierFailure EXCEPT !.reported = "firstLive"],
+          Rename, [Rename EXCEPT !.reported = "prior+current"],
+          Waits, LegacyWaits, [Waits EXCEPT !.resumes[1] = "A-failed"],
+          [LegacyWaits EXCEPT !.residue = "A-ok"],
+          TwoClears, [TwoClears EXCEPT !.clears = <<"T2","T1">>],
+          [TwoClears EXCEPT !.triggers = <<"T1","extra","T2">>]}
     ELSE {Mixed}
 PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\ p.ended
               /\ p.displayed = (IF p.results = <<>> THEN 80 ELSE p.results[Len(p.results)])
+              /\ p.reported \in p.cuts
+              /\ (p.invalid # <<>> => p.reported = Head(p.invalid))
+              /\ p.parks = p.resumes
+              /\ (p.residue # "" => p.residue = p.parks[Len(p.parks)])
+              /\ p.triggers = p.clears
               /\ Len(p.results) > 1 =>
                     /\ p.ordered
                     /\ p.scoped = (IF p.cancelled THEN <<63>> ELSE <<>>)
-                    /\ p.marks = (IF Len(p.results) = 2 THEN <<"plain">> ELSE <<"1","plain","2">>)
+                    /\ p.marks = CASE Len(p.results) = 2 -> <<"plain">>
+                                    [] Len(p.results) = 4 -> <<"plain","plain">>
+                                    [] OTHER -> <<"1","plain","2">>
 Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
 CompleteWitness == handoff.binding \in {"valid","provedPrior"}
-                   /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked}
+                   /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked,
+                                         LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

@@ -133,8 +133,18 @@ the original final return. `Mixed` includes a worker POST at zero.
 In `RetryFailed` and `PendingCancel` the latest result is a system
 zero after 63. The failed retry has no scoped POST. Cancellation keeps
 the preceding POST at 63. `TwoMarked` interleaves a plain rejection
-between opportunities one and two. All six witnesses require an ordered
+between opportunities one and two. All witnesses require an ordered
 batch, a terminal outcome and retired producers.
+
+`LiveTarget` and `EarlierFailure` distinguish the first invalid leg
+at lookup from a target that had already failed. `Rename` allows either
+whole error map around a rename. It excludes a map assembled from
+different versions. `Waits` and `LegacyWaits` require both ordered
+outcomes whether the last list was cleared or retained. A contradictory
+first outcome loses even with a valid second one. `TwoClears` requires
+one matching trigger per clear, in order. These cases abstract the
+evidence at each interval. The component cases check the actual writer
+transactions, version reservations, releases and session identities.
 
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.

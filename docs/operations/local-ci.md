@@ -1023,6 +1023,36 @@ selection, before preparation and inside the claim writer. Exercise
 both the tagged put and the untagged take. Change old producer custody
 separately at the refusal writers and preserve any committed debit.
 
+In the same table, exercise a self-link, a changing external target,
+the already-failed control and the first of two invalid fanout links.
+Check both aliases of one renamed definition against a single version
+cut and prove two independent rollbacks and clears. Run single waits
+with immediate and terminal notification and two disjoint waits. Change
+only the first outcome on both return paths at selection, preparation
+and claim. Observe the uncommitted park, rollback, duplicate hint and
+matching resume ID in the committed launch journal. A stale parent
+producer prevents entry to the DB claim. In the separate `job-loss`
+phase, one listed job changes inside the writer and the claim rolls back.
+
+For cross-version checks use the same private child procedure below,
+with `--sequential=ordinary_failures` and the phase suffix
+`:none:done:direct-terminal:sole-stop+wait-again`. Use the current
+keeper and selector in both roots. In each pair, run the first phase
+on production from `d8b8b29fbb7dbd9196a7ac240a266a3127e4f957` and
+the remaining phases on the candidate. Use a fresh private home for
+each group, close each process before starting the next and verify
+the source hashes, database identity and committed rows.
+
+* Run `old-join` then `read-join`. Check ordinary eligibility against
+  the saved join with the last IDs retained. Substitute the first list,
+  then a different serialization of the last list. Require refusal in
+  each case and restore the exact bytes between checks. Publish no wake.
+* Run `park-b`, `resume-b` and `reopen`. Close the old owner with
+  B parked and one job running. On the new attachment, without a
+  startup sweep, finish that job and notify once. Require B alone on
+  the next input, both wait fields cleared, the original parent return
+  and no replay on reopen.
+
 Hold an unrelated queue reservation across selection, revalidation,
 preparation, claim and the two refusal writers separately. Exercise the
 actual tagged callback and a change to old custody alone before staging.

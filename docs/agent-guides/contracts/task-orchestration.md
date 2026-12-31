@@ -1313,6 +1313,28 @@ IDs, session, error, timestamps and opportunity. Plain rejections
 spend no attachment opportunity. Check late direct feedback against
 the trigger and winning clear. A passive carrier writes no such result.
 
+Check each rejected proposal against the evidence available in its own
+interval. The original retry check tests status before agent identity.
+The rejecting manager could not have observed itself failed. A different
+target can also fail later. An end alone does not date the failure write.
+Use the bound turn and any independent post-failure evidence to constrain
+the possible reasons. Preserve the first invalid leg in fanout order.
+For initial attribute rejection, group reserved spellings by definition
+and check the ordered errors at one possible cut across all versions.
+Successful admissions still require the original validated definitions.
+For successive failed advances, prove each allocation through its own
+trigger and clear. Exclude a later child only after proving its separate
+allocation. An extra child or an unexplained successor blocks the return.
+
+A preceding blocked job report uses one result and no decision, system
+feedback or correction opportunity. For each wait match the session,
+report, reserved evaluation and admission where bound, park, terminal
+jobs, resume receipt and following start. Check every interval even
+when [the claim cleared both wait fields](../../specs/2026-05-28-task-blocked-by-job-design.md).
+An older retained list must match the writer's exact JSON for the
+sorted, distinct IDs of the final wait. Check for active jobs separately,
+including jobs outside the last list.
+
 The zero remains on display whether a new session fails without a
 POST or the pending correction is cancelled before another start.
 Cancellation retains the preceding session and its report. Prove the

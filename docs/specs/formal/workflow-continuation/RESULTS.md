@@ -233,3 +233,20 @@ publication. The model abstracts feedback order and assumes fair service.
 The isolated cases check actual row identities, emitted timestamps and
 the saved and rendered join. The enclosing job exited 1 at a later remote
 revision check after both model runs finished.
+
+## Historical decisions and job waits
+
+TLC 2.19 (5a47802) ran both configurations with the pinned jar,
+OpenJDK 21.0.13.1, one worker, fingerprint 0, seed 1, a 512 MiB heap
+and fresh metadirs. Each started with 1,224 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 223,558 | 94,396 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 65,723 | 27,580 | 5 | A displaced paid chain publishes, violating JoinOwner |
+
+The positive search exhausted the queue. It checks the first invalid
+retry target, one consistent version for both attribute names, paired
+waits with cleared or retained IDs and two ordered rollback intervals.
+The model abstracts storage and assumes fair service. The enclosing
+verification job exited 123 on two separate component checks.

@@ -4456,6 +4456,9 @@ membership only after proving retirement. The prior join remains in
 history and the new turn receives no copy of its header. Reproduce
 [system feedback in that join](task-orchestration.md#workflow-continuation-terminality-s6a)
 from the latest result while proving the terminal turn independently.
+Check the original rejection and every prior job resume in order.
+The last list can be cleared or retained by different writer versions.
+Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.
 Follow a passive carrier through its real inner legs. Read its advances
