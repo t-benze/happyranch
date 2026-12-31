@@ -369,6 +369,83 @@ to inspect a decision cannot renew an old submission. Missing or damaged
 evidence blocks use. Detection of complete history loss requires independent
 provenance outside the affected store. See the [finite model](formal/subthread-intent/README.md).
 
+### First committed membership change
+
+A separate private `MembershipLayout` supports an isolated, current
+synthetic store with a single truthful owner. Start with the original
+rosters at generation zero before enabling any changes. Initialize once
+on a known virgin extension. Check the complete catalog, trigger targets
+and schema cookie. The original disconnected layout remains separate.
+Refuse a mismatch in either direction. No ordinary installation, migration,
+route or public reader uses this layout.
+
+A Start commits its existing `st_child` row and the unique
+`st_dependency(parent,generation,intent)` index entry in the same unit
+as its receipt, event, role order, prefix, budget, initial progress and
+occupancy splice. The digest covers the entire scoped key. A rolled-back
+Start leaves no dependency. Losing a committed Start's return leaves the
+dependency intact. Ordinary appends do not advance the generation.
+
+Under uninterrupted exclusion, route each authorized synthetic change
+through `MembershipOwner`. Keep the original gate before the database
+lock. The two AFTER triggers append a pending `st_loss` row inside the
+actual participant INSERT or DELETE. Record the parent, prior and next
+generation, operation, permanent agent, original membership stamp,
+author, session and watermark. The inclusive ceiling is the prior
+generation. The cursor starts before all registrations. Find the prior
+generation from the last indexed change on that parent. No child walk,
+notice, audit, release or service of the obligation occurs in the trigger.
+
+The live owner excludes every release until the native outcome is known.
+A confirmed success advances the affected parent only. For a reservation
+at generation g, the first intersecting change has prior g. Keep that veto
+through removal and exact restoration. Check it on the original binding
+before assigning transport and on the identical checked packet before
+comparison, clear or byte return. If consumption wins first, the writer
+must still revalidate. An already committed answer stands. Preserve
+claims, prior usage, costs and all pending work in either order.
+
+The standalone add catches an integrity error from INSERT or COMMIT.
+The nested helper catches it only on INSERT. False alone identifies
+neither duplicate nor reversal. A nested refusal must escape the outer
+transaction so an earlier success cannot commit. A standalone failure
+requires the actual owner to prove an active unit before rollback.
+A deletion miss still commits. Never use it for cleanup. Require a clean
+end and the exact independent preimage before an unrelated commit.
+An uncertain outcome holds all affected work and the handle. Invalidation
+ends application SQL, synchronization, reversal, disposition and handover
+under that grant. Existing time limits include acquisition and disposal.
+
+These are direct writer boundaries. On the separate routed path the
+participant change precedes SYSTEM, parent audit and publication. Removal
+also precedes pair discard and special declines. Text compose and new
+discussion escalate nested False. Cleanup report creation can ignore
+it and commit earlier statements. Some standalone creation callers
+also ignore False. None is an admitted owner for this private store.
+
+Each fresh opening uses an independently admitted storage owner and
+a scoped commitment to the expected changes and covered registrations,
+including original and current seals. In place of reopened initialization,
+seek pending rows strictly by parent and prior generation. For each,
+seek the indexed dependencies strictly by generation and intent through
+its ceiling. Seek the earliest intersecting change, check neighbors,
+registration, prefix and progress, and compare the complete result with
+the commitment before admitting the owner. Each ordered page contains at
+most two rows. Each parent has at most 64 changes. A discovery admits
+at most 64 changes in total and 128 change/dependency pairs. A longer
+walk, bad evidence or missing proof withholds the entire opening.
+Never accept a partial result, guess a generation or repair from found
+bytes. Only the pending prefix is examined. A successful opening cannot
+establish clearance of unrelated history or authorize any delivery.
+
+New decision access still requires fresh authority, original membership
+stamps, complete prefix proof and content clearance. A winner can return
+only its status and original ID. Changing a required stamp denies even
+that. Turns still require exact generation and deadline. After restoration,
+a fresh review can include later messages and start beyond both ceilings.
+The earlier reservations stay fenced. See the
+[finite schedules](formal/subthread-intent/README.md#first-membership-change).
+
 ## Private logical turns
 
 An actual reviewed Start also writes the first current obligation in
