@@ -990,6 +990,22 @@ with parser fallback in both closing orders. Retire pending capacity
 refusals before cancellation and challenge both live registrations.
 Keep the parent's count and first cause independent.
 
+Carry cancelled and exhausted fanout members through the actual join
+at step four and a sole stop or matching plain child at step five.
+Damage or retain only the exhausted sibling in a mixed batch. Compare
+the saved and displayed join in both closing orders, including zero,
+the previous delegation's 63 and the absent result's 80. Reverse release
+and subscription when the manager closes last. Check the subsequent
+stop and direct feedback without another join.
+
+Hold an unrelated queue reservation across selection, revalidation,
+preparation, claim and the two refusal writers separately. Exercise the
+actual tagged callback and a change to old custody alone before staging.
+Check a bound thread worker, another attachment with the same local ID,
+live retries, one-sided registration, lost readback and stop after a
+clean observation. Record the initial price and reservation separately
+from ordinal zero, claim and launch upgrades and shrinking saves.
+
 Exercise whole-map attribute drift on direct and passive advances.
 Bracket actual validation and rollback with definition edits. Compare
 the ordered exception to the winning clear and require one possible

@@ -4467,6 +4467,12 @@ For a summary-only legacy manager, verify the native decision against
 the applied step before accepting escalation or supersede denial. A
 parser fallback cannot supply this proof. Preserve distinct manager
 and passive feedback failures when both appear in the same join.
+To verify a past join, reproduce the display from each child's latest
+task-wide result. A prior delegation can supply the displayed confidence
+after the next session fails without a POST. Require separate evidence
+for that session's failure and retirement. Match the entire earlier
+batch, including any never-started siblings, before a repeated delegate
+or a new one-member chain can return.
 
 ## Inline Delegation Chains
 

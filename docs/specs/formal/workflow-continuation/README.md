@@ -80,6 +80,13 @@ A matched sole worker enters the successful class. A mismatch, a
 legacy denial or a stop after a retired child refusal uses the original
 handoff alone. The parent starts at zero charges. Replaced controls or
 retained child custody can invalidate the same accounting key.
+For a retired child, `Inspect` records a clean observation before each
+action. `Intervene` can introduce unrelated work, a conflict, a one-sided
+registration, stop or uncertainty before the effect. A disjoint user
+preserves the take. The next action checks ownership again. A loss after
+debit can prevent failure while preserving the charge. Each price here
+stands for initial admission. The keeper separately observes the other
+price stages and the actual transitions in both registries.
 Even a released debit cannot make these outcomes discoverable. For successful
 worker joins, `BeginPublish` separates the proof in flight from `Publish`,
 which either inserts or matches a generic pending item. A single
@@ -120,6 +127,13 @@ no successor, and the appropriate feedback for a direct manager or a
 passive carrier. A proved prior terminal batch permits selection. A
 missing end, ambiguous member, retained child, parser fallback, impossible
 map, allocation outside its interval or invalid selection prevents it.
+`Prior` varies the history for the sole stop and direct feedback cases.
+`Mixed` represents a cancellation, a completed worker at zero and an
+exhausted sibling. `FailedManager` retains 63 from a previous delegation
+and `AbsentReport` uses 80. Both still require the current end. The
+ordered allocation, spawn and joined members must agree, with all old
+producers retired. Other cases hold this dimension fixed. `JoinOwner`
+checks selection against the three complete witnesses.
 
 For the direct and passive feedback cases, A is already archived.
 After the trigger, `Tighten` makes B invalid. `Rollback` records what
@@ -185,8 +199,12 @@ and `negative-lookup.cfg`. The independent `LookupSpec` follows a changing
 audit ID. Installation and native writes publish a checked key atomically.
 Plain SQL dirties the key or removes the association when the stage leaves.
 A dirty read uses the current physical value. A writer may intervene after
-selection. A later hit cannot undo a committed claim. Fair progress assumes
-a lasting absence of conflicts and sufficient read budget. The controls
+selection. `PutReturn` orders tagged insertion against a registration.
+`StageReturn` and `FreshClaim` each check physical absence and native
+custody again. A disjoint entry leaves the path open. A later hit cannot
+undo a committed claim. This cut permits fresh selection for an eligible
+plain return after a veto. Fair progress assumes release of the competing
+registration, lasting physical absence and sufficient read budget. The controls
 allow a stale promotion or consume a selection without a fresh check.
 SQL shape, byte decoding, real transaction rollback and physical limits
 still require the native keeper.

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -128,6 +129,7 @@ class OrgState:
     _boot_rediscovery: asyncio.Lock = field(init=False, default_factory=asyncio.Lock, repr=False)
     # Queue tokens survive consumer cancellation through native retirement.
     _native_task_users: set[object] = field(init=False, default_factory=set, repr=False)
+    _native_task_lock: threading.Lock = field(init=False, default_factory=threading.Lock, repr=False)
 
     # Diagnostic acquisition is separate from ordinary runner/task busy state.
     # A revoked attachment is never re-admitted by detach refusal or reload.
@@ -196,14 +198,17 @@ class OrgState:
                 self._runner_tasks.remove(task)
 
     def _acquire_native_task(self, owner: object) -> bool:
-        # Like runner registration, submission/close is event-loop-only.
-        if self._runner_admission_closed:
-            return False
-        self._native_task_users.add(owner)
-        return True
+        # The loop owns mutation. Native readers also need a coherent
+        # view of non-queue users, including the attachment's initial pin.
+        with self._native_task_lock:
+            if self._runner_admission_closed:
+                return False
+            self._native_task_users.add(owner)
+            return True
 
     def _release_native_task(self, owner: object) -> None:
-        self._native_task_users.remove(owner)
+        with self._native_task_lock:
+            self._native_task_users.remove(owner)
 
     def _assert_runners_idle(self, *, thread_releases: bool = True) -> None:
         if thread_releases:

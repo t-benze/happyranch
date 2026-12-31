@@ -4444,8 +4444,11 @@ clear winner and a tagged plain delegation keep their own paths.
 An expectation alone, even an empty string, selects the chain path.
 Match the sole worker and the winning clear again at preparation, claim
 and both refusal writers. Only a matched success can qualify for paid
-consideration here. Prove any excluded earlier stop or pipeline join
-before attributing a return to a repeated delegate.
+consideration here. For a repeated delegate, a prior cancellation or
+exhausted refusal can belong to a fanout. Prove the allocating decision,
+the entire ordered batch and its saved join. Exclude it from current
+membership only after proving retirement. The prior join remains in
+history and the new turn receives no copy of its header.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.
 Follow a passive carrier through its real inner legs. Read its advances

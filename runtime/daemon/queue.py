@@ -135,7 +135,8 @@ class _Publication:
             yield
         finally:
             if not self.returned.is_set() or self.has_unretired_puts():
-                org._uncertain_publications.setdefault(task, []).append(self)
+                with org._native_task_lock:
+                    org._uncertain_publications.setdefault(task, []).append(self)
 
     def _puts(self) -> tuple[Future, ...]:
         return tuple(self.task_puts)
@@ -309,6 +310,10 @@ class TaskQueue:
         self._worker_tasks: list[asyncio.Task] = []
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
+        # Leaf order: pending counts (loop mutations only), native work,
+        # attachment users. Native readers never take the pending-count
+        # lock. No database access, callbacks or awaits inside these leaves.
+        self._native_lock = threading.Lock()
         self._native_work: set[_NativeWork] = set()
         self._stop_task: asyncio.Task | None = None
         self._metrics_registry: MetricsRegistry | None = None  # set by daemon wiring
@@ -342,6 +347,61 @@ class TaskQueue:
 
     def join_queue(self) -> TaskQueue:
         return self
+
+    def retired_available(self, org: OrgState, keys: frozenset[str], budget: Any) -> bool:
+        """Order one original action against live registrations and stop.
+
+        A successful cut assigns this action its order. It conveys no
+        clearance for the next action, even on the same invocation.
+        """
+        from runtime.daemon.thread_runner import _InvocationWorker
+        from runtime.orchestrator.thread_move import ThreadPreparation
+
+        with self._native_lock, org._native_task_lock:
+            if (self._stopping or org._runner_admission_closed or org._startup_publication_held
+                    or org._uncertain_publications
+                    or org.orchestrator._queue is not self):
+                return False
+            size = len(self._native_work) + len(org._native_task_users)
+            if size > budget.traversal_limit - budget.traversed:
+                return False
+            budget.work(size)
+            for work in self._native_work:
+                if type(work) is not _NativeWork or type(work.attachment) is not type(org):
+                    return False
+                slug, key, _ = work.item
+                if type(slug) is not str or not slug or type(key) is not str or not key:
+                    return False
+                if work.attachment is org:
+                    if slug != org.slug or key in keys or work not in org._native_task_users:
+                        return False
+                else:
+                    other = work.attachment
+                    if slug == org.slug or slug != other.slug or other.orchestrator._queue is not self:
+                        return False
+                    with other._native_task_lock:
+                        if (other._runner_admission_closed or other._startup_publication_held
+                                or work not in other._native_task_users):
+                            return False
+            for user in org._native_task_users:
+                if type(user) is _NativeWork:
+                    if user not in self._native_work or user.attachment is not org:
+                        return False
+                elif type(user) is _InvocationWorker and type(user.owner) is ThreadPreparation:
+                    owner = user.owner
+                    state = owner.state
+                    if (owner.admission is not org.orchestrator._team_moves.threads
+                            or owner.abort_control.admission is not owner.admission
+                            or state.org_slug != org.slug or user.key != owner.abort_control.key
+                            or user.key != (state.invocation_id, state.agent_id, state.thread_id,
+                                            state.session_id, state.preparation_id)
+                            or user.key[:3] != (owner.inv.id, owner.inv.agent_name, owner.inv.thread_id)):
+                        return False
+                else:
+                    # A dynamic attachment can still publish to this key.
+                    # An opaque pin or unconfirmed put is never an exemption.
+                    return False
+            return True
 
     @contextmanager
     def observe_join(self, slug: str, task_id: str) -> Iterator[tuple]:
@@ -563,9 +623,15 @@ class TaskQueue:
                     "task queue is stopping; refusing %s/%s", slug, task_id,
                 )
                 return
+            delivery = (metadata or {}).get('ordinary_return')
+            if delivery is not None and delivery.custody is not None:
+                # On the bound loop, no submit or retire can interleave
+                # this final check and put. close_admission also owns the
+                # pending-count lock. Never perform a DB read here.
+                if not delivery.custody.current(self):
+                    return
             self._queue.put_nowait((slug, task_id, metadata))
             self._pending_counts[(slug, task_id)] += 1
-            delivery = (metadata or {}).get('ordinary_return')
             if metadata is None or delivery is not None:
                 marker = delivery.pending_key if delivery is not None else None
                 self._pending_deliveries[slug, task_id, marker] += 1
@@ -823,9 +889,9 @@ class TaskQueue:
         if attachment_reader is not None and attachment is None:
             return None
         work = _NativeWork(dispatcher, item, attachment)
-        if attachment is not None and not attachment._acquire_native_task(work):
-            return None
-        with self._admission_lock:
+        with self._admission_lock, self._native_lock:
+            if self._stopping or attachment is not None and not attachment._acquire_native_task(work):
+                return None
             if observation := self._join_observations.get((item[0], item[1])):
                 observation.stamp = object()
             if attachment is not None and item[2] is None:
@@ -904,9 +970,9 @@ class TaskQueue:
                     work.failures.append(exc)
                     logger.exception("native retirement %s/%s failed; retaining close barrier", slug, task_id)
             if not work.failures:
-                if work.attachment is not None:
-                    work.attachment._release_native_task(work)
-                with self._admission_lock:
+                with self._admission_lock, self._native_lock:
+                    if work.attachment is not None:
+                        work.attachment._release_native_task(work)
                     self._native_work.remove(work)
             self._queue.task_done()
             if self._metrics_registry is not None:
@@ -955,7 +1021,7 @@ class TaskQueue:
             } | {work.item[0] for work in self._native_work}
 
     def close_admission(self) -> None:
-        with self._admission_lock:
+        with self._admission_lock, self._native_lock:
             self._stopping = True
 
     def assert_native_idle(self) -> None:

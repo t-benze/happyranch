@@ -106,21 +106,43 @@ StoppedChains == {"cancelled","retiredStop","soleStop","innerCancelled","admissi
 Fanouts == {"fanout","manager","carrier","managerDenied","legacyDenied","managerNoReport",
             "innerCancelled","admissionFailed","carrierFeedback"}
 OriginalKinds == {"then","final","soleMatch","soleMismatch","mismatch","rollback","failed"} \cup Fanouts \cup StoppedChains
-\* Tightening B and failing validation can straddle one another.
-\* The reader sees the same trigger, edit, clear order in either case.
-Bound == handoff.binding \in {"valid","provedPrior"}
-JoinInit == handoff \in {
-    [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE,
+\* The first claim has already cleared this batch. Its old manager
+\* never posted on the failing turn, even when a prior result exists.
+Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
+          spawned |-> <<"cancel","worker","exhausted">>,
+          joined |-> <<"cancel","worker","exhausted">>, retired |-> TRUE,
+          latest |-> <<0>>, displayed |-> 0, ended |-> TRUE]
+FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
+                  !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
+                  !.latest = <<63>>, !.displayed = 63]
+AbsentReport == [FailedManager EXCEPT !.latest = <<>>, !.displayed = 80]
+Prior(k,a) ==
+    IF a = "provedPrior" /\ k \in {"soleStop","directFeedback"}
+    THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
+          [Mixed EXCEPT !.spawned = <<"worker","cancel","exhausted">>],
+          [Mixed EXCEPT !.joined = <<"cancel","worker">>],
+          FailedManager, [FailedManager EXCEPT !.ended = FALSE],
+          [FailedManager EXCEPT !.displayed = 80],
+          AbsentReport}
+    ELSE {Mixed}
+PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\ p.ended
+              /\ p.displayed = (IF p.latest = <<>> THEN 80 ELSE p.latest[1])
+Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
+CompleteWitness == handoff.binding \in {"valid","provedPrior"}
+                   /\ handoff.prior \in {Mixed, FailedManager, AbsentReport}
+JoinInit ==
+    \E k \in OriginalKinds \cup PaidKinds,
+       a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",
+              "missingEnd","fallback","retainedChild","impossibleMap"} :
+    handoff \in {
+    [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE, prior |-> p,
      binding |-> a, original |-> FALSE, advanced |-> 0, claims |-> 0, stale |-> FALSE,
      sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired" ELSE "live",
      validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
      ticks |-> {}, paid |-> k \in PaidKinds, cleared |-> FALSE, feedback |-> "none",
      pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0,
      ordering |-> "noEdit", observed |-> "none", errors |-> "none"] :
-    k \in OriginalKinds \cup PaidKinds,
-    a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",
-          "missingEnd","fallback","retainedChild","impossibleMap"},
-    b \in BOOLEAN, s \in BOOLEAN}
+    p \in Prior(k,a), b \in BOOLEAN, s \in BOOLEAN}
 BootRetry == /\ handoff.busy /\ handoff.phase = "select"
              /\ handoff' = [handoff EXCEPT !.busy = FALSE]
 JoinDrain == /\ ~handoff.busy /\ ~handoff.drained
@@ -150,6 +172,8 @@ Effect(fence) ==
                      [] handoff.kind \in (Fanouts \ StoppedChains) -> "siblings"
                      [] handoff.kind \in PaidKinds -> "wake"
                      [] OTHER -> "clear"]
+\* Tightening B and failing validation can straddle one another.
+\* The reader sees the same trigger, edit, clear order in either case.
 Tighten == /\ handoff.phase = "trigger" /\ handoff.kind \in FeedbackKinds
            /\ handoff.ordering = "noEdit"
            /\ handoff' = [handoff EXCEPT !.ordering =
@@ -221,7 +245,7 @@ UncheckedJoin ==
 JoinOwner ==
     /\ ~handoff.stale /\ handoff.advanced \in 0..1 /\ handoff.claims \in 0..1
     /\ (handoff.advanced = 1 => handoff.kind = "then")
-    /\ (handoff.selected = 1 => handoff.binding \in {"valid","provedPrior"})
+    /\ (handoff.selected = 1 => CompleteWitness)
     /\ IF handoff.cleared /\ handoff.kind \in FeedbackKinds
        THEN handoff.errors = (IF handoff.ordering = "rollbackFirst" THEN "A" ELSE "A+B")
        ELSE handoff.errors = "none"
@@ -243,7 +267,7 @@ JoinPublication ==
     /\ IF handoff.kind \in PaidKinds THEN handoff.puts \in 0..2
        ELSE handoff.puts \in 0..handoff.selected
 JoinProgress == <>(~handoff.current \/ handoff.validation \in {"invalid","exhausted"}
-                    \/ ~Bound \/ handoff.producer = "unsafe"
+                    \/ ~CompleteWitness \/ handoff.producer = "unsafe"
                     \/ handoff.claims = 1)
 KeepTake == (handoff.original /\ handoff.phase = "published" /\ ~handoff.pending)
             => handoff.taken

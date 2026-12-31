@@ -1213,8 +1213,12 @@ attempt, binding, result and audit order. The parent remains ineligible
 for paid repair. The receipt grants no delivery or admission.
 An executor failure without POST needs the current failure and an interval
 free of a result, completion report, applied decision or recovery for that
-turn. A prior delegation can supply the confidence shown in the fanout
-prompt. It cannot release the parent. With no result the display uses 80.
+turn. Rebuild an earlier join with the latest result by ID for each
+child across its sessions. Check the earlier POST in its own interval.
+A delegation at confidence 63 still supplies 63 after a later failure
+without POST. Preserve zero and the verdict. Use 80 on absence. Compare
+the complete ordered markdown with the saved join. A display result
+cannot establish the failed turn's binding, end or retirement.
 
 For a pending chain leg, match cancellation to the newest allocation and
 its control record. An inner cancellation fails the carrier and keeps
@@ -1229,14 +1233,18 @@ verdict or cancellation control, policy and payments. With neither an
 expectation nor later legs, require a tagged return for the current worker.
 
 In both selectors, a terminal child's current session start before the
-decision proves earlier insertion. Without a start, prove the earlier
-allocation and cancellation or complete no-launch failure, or match a
-passive pipeline to its ordered spawn, inner outcomes and earlier join.
+decision proves earlier insertion. Without a start, identify the
+allocating manager decision even when a control exists. For a fanout,
+match the unique ordered spawn and every member to the one winning
+join before the next manager start. Check cancellations, their refusal
+prefixes, exhausted workers and passive pipeline outcomes separately.
+Retain retirement evidence for the whole batch. A conflicting sibling
+can invalidate the proof even if only one worker matches the new request.
 Keep these children in prompt history without repeating a join. Exclude
 workflow carriers by their own membership. Exhaust the metered parent
 range and require unique membership. A delayed start, a task ID or the
 delegate note cannot resolve a rival. Reconstruct retry selection against
-the population before insertion. Revision accounting still counts the
+the population before insertion in both retry queries. Revision accounting still counts the
 earliest completed or failed direct child, including a workflow carrier.
 
 A future attribute can validate at proposal time and fail on advance.

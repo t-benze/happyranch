@@ -276,7 +276,8 @@ def _refusal_owner(invocation, prepared, expected=None):
                 return True
             from runtime.workflows.coding_start_history import same
             history = _history(invocation, _logical_owner(invocation))
-            return bool(history and same(history[0], expected))
+            return bool(history and same(history[0], expected)
+                        and (not _manager_owner(invocation) or invocation.return_current()))
 
         yield current
 
@@ -509,6 +510,8 @@ def settle_refusal(invocation, exc: Exception, *, prepared: bool) -> bool:
                        "session_id": invocation.session_id, "count": count,
                        "first_cause": first, "refusal": safe_cause("native_admission", exc),
                        "disposition": "unclosed_preparation" if prepared else "bounded_admission"}
+            if _manager_owner(invocation) and not invocation.return_current():
+                return False
             db.insert_audit_log(invocation.task.id, invocation.agent, _ACTION, payload)
         capacity = not prepared and getattr(exc, "capacity_owner", None) is invocation
         if capacity:

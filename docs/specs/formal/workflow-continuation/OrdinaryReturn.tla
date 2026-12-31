@@ -27,11 +27,12 @@ NewAccount(shape) == [count |-> 0, first |-> 0, attempt |-> 1, phase |-> "take",
                held |-> FALSE, resumed |-> FALSE, priced |-> 0,
                shape |-> shape, purpose |-> shape, evidence |-> "complete",
                rival |-> "none", custody |-> "active", generation |-> 0,
-               lost |-> FALSE, effect |-> "none",
+               lost |-> FALSE, effect |-> "none", sampled |-> FALSE, unrelated |-> FALSE,
                debt |-> 0, pending |-> 0, acknowledged |-> 0, claims |-> 0]
 Initial(shape) ==
         /\ account = NewAccount(shape)
         /\ storage \in {[raw |-> v, key |-> "gone", ready |-> FALSE,
+                         route |-> "idle", user |-> "clear",
                          prepared |-> FALSE, claimed |-> FALSE, wrong |-> FALSE] :
                          v \in {"gone","miss","hit"}}
         /\ due = 1 /\ epoch = 0 /\ sent = Boot /\ retired = Boot
@@ -116,6 +117,17 @@ Progress == <>(due = 3)
 \* establish membership, absence of mail, custody or authority to retry.
 Owns == account.current /\ account.purpose = account.shape /\ account.evidence = "complete"
 Available == Owns /\ ~account.held
+\* Split the original observation from each effect. A disjoint entry
+\* preserves the take. A competing registration or stop can win even
+\* after a clean sample, including between debit and conditional failure.
+Inspect == /\ account.shape = "retiredChild" /\ Available /\ ~account.sampled
+           /\ account.phase \in {"take","prepared","debit","fail"}
+           /\ account' = [account EXCEPT !.sampled = TRUE]
+Intervene == /\ account.sampled /\ Available /\ ~account.unrelated
+             /\ \/ account' = [account EXCEPT !.unrelated = TRUE]
+                \/ \E u \in {"conflict","halfRegistered","stop","unknown"} :
+                       account' = [account EXCEPT !.evidence = u]
+Observed == account.shape # "retiredChild" \/ account.sampled
 \* A charge on a cancelled child never seeds its parent's allowance.
 SingleDelivery == {"originalOnly","managerFailure","legacyDenial","cancelledLeg","carrierAdmission",
                    "directFeedback","carrierFeedback","soleMismatch","retiredChild"}
@@ -134,18 +146,18 @@ Change == /\ Available /\ account.phase \notin {"failed","done"}
                 /\ account' = [account EXCEPT !.evidence = "replacedMember"]
              \/ /\ account.shape \in {"directFeedback","carrierFeedback","carrierAdmission"}
                 /\ account' = [account EXCEPT !.evidence = "incompleteRange"]
-Fault == /\ account.phase = "take" /\ Available
+Fault == /\ account.phase = "take" /\ Observed /\ Available
          /\ \E preparedFault \in BOOLEAN :
               account' = [account EXCEPT !.phase = "debit", !.sticky = preparedFault,
-                              !.priced = @+1]
+                              !.priced = @+1, !.sampled = FALSE]
 \* Capacity can return before any new fault. A claim still requires the
 \* original purpose. A spent take never reaches this action.
-Admit == /\ account.phase = "take" /\ Available /\ account.count < 3
-         /\ account' = [account EXCEPT !.phase = "prepared", !.priced = @+1]
-Claim == /\ account.phase = "prepared" /\ Available
-         /\ account' = [account EXCEPT !.phase = "done", !.claims = @+1]
-Debit == /\ account.phase = "debit" /\ Available
-         /\ account' = [account EXCEPT !.count = @+1,
+Admit == /\ account.phase = "take" /\ Observed /\ Available /\ account.count < 3
+         /\ account' = [account EXCEPT !.phase = "prepared", !.priced = @+1, !.sampled = FALSE]
+Claim == /\ account.phase = "prepared" /\ Observed /\ Available
+         /\ account' = [account EXCEPT !.phase = "done", !.claims = @+1, !.sampled = FALSE]
+Debit == /\ account.phase = "debit" /\ Observed /\ Available
+         /\ account' = [account EXCEPT !.count = @+1, !.sampled = FALSE,
                          !.first = IF @ = 0 THEN account.attempt ELSE @,
                          !.custody = IF account.sticky THEN "unknown" ELSE "live",
                          !.phase = IF account.sticky \/ account.count = 2 THEN "fail" ELSE "paid"]
@@ -167,7 +179,7 @@ LoseDebit == /\ account.rival = "priced" /\ account.count = 3
 Pause == /\ Available /\ account.phase \in {"paid","publishing","pending","fail"}
          /\ account.generation = 0 \/ (account.phase = "pending" /\ account.generation = 2)
          /\ account' = [account EXCEPT !.held = TRUE, !.phase = "paid", !.generation = @+1,
-                                        !.pending = 0, !.debt = 0, !.effect = "none"]
+                                        !.pending = 0, !.debt = 0, !.effect = "none", !.sampled = FALSE]
 Resume == /\ account.held
           /\ account' = [account EXCEPT !.held = FALSE, !.resumed = TRUE,
                           !.generation = @+1, !.debt = account.generation+1]
@@ -192,13 +204,15 @@ Retake(fenced) ==
        IN account' = [account EXCEPT !.phase = IF spent THEN "fail" ELSE "take",
                          !.pending = 0, !.custody = "active", !.effect = "none",
                          !.attempt = IF spent THEN @ ELSE @+1]
-Fail == /\ account.phase = "fail" /\ ~account.held /\ (Owns \/ ~FinalFence)
-        /\ account' = [account EXCEPT !.phase = "failed", !.wrong = ~Owns]
+Fail == /\ account.phase = "fail" /\ Observed /\ ~account.held /\ (Owns \/ ~FinalFence)
+        /\ account' = [account EXCEPT !.phase = "failed", !.sampled = FALSE, !.wrong = ~Owns]
 RefusalNext(fenced) == Fault \/ Change \/ Admit \/ Claim \/ Debit \/ Duplicate \/ Retire
+                       \/ Inspect \/ Intervene
                        \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ BeginPublish \/ Withdraw \/ Publish \/ Ack
                        \/ Retake(fenced) \/ Fail
 AccountInit == \E shape \in Successful \cup SingleDelivery : Initial(shape)
 AccountFair == /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Claim) /\ WF_account(Fail)
+               /\ WF_account(Inspect)
                /\ WF_account(Resume) /\ WF_account(Retire) /\ WF_account(LoseDebit)
                /\ WF_account(BeginPublish) /\ WF_account(Publish) /\ WF_account(Ack)
 RefusalSpec ==
@@ -209,7 +223,9 @@ RepriceSpec ==
     /\ AccountInit
     /\ [][RefusalNext(FALSE) /\ UNCHANGED <<vars, storage>>]_<<vars, account, storage>>
     /\ AccountFair /\ WF_account(Retake(FALSE))
-OnlyOwner == ~account.wrong
+OnlyOwner == /\ ~account.wrong
+             /\ (account.phase \in {"done","failed"} => Owns)
+             /\ (account.sampled => account.phase \in {"take","prepared","debit","fail"})
 BoundedDebit ==
     /\ account.count \in 0..3 /\ account.priced \in 0..3
     /\ account.first = (IF account.count = 0 THEN 0 ELSE 1)
@@ -264,16 +280,32 @@ Promote == /\ storage.ready /\ storage.key = "dirty"
            /\ \E proposed \in {"miss","hit"} :
                 /\ proposed = storage.raw \/ ~Repair
                 /\ storage' = [storage EXCEPT !.key = proposed]
+NativeClear == storage.user # "conflict"
+Register == /\ storage.ready /\ storage.user = "clear"
+            /\ \E u \in {"conflict","unrelated"} : storage' = [storage EXCEPT !.user = u]
+Release == /\ storage.user = "conflict"
+           /\ storage' = [storage EXCEPT !.user = "retired"]
 SelectReturn == /\ storage.ready /\ ~storage.prepared /\ ~storage.claimed /\ Absent
-                /\ storage' = [storage EXCEPT !.prepared = TRUE]
+                /\ storage.route = "idle" /\ NativeClear
+                /\ storage' = [storage EXCEPT !.route = "selected"]
+\* Only the loop registration check belongs to the actual put. The
+\* roster and physical proof are checked afresh inside both writers.
+PutReturn == /\ storage.route = "selected"
+             /\ storage' = [storage EXCEPT !.route = IF NativeClear THEN "queued" ELSE "idle"]
+StageReturn == /\ storage.route = "queued"
+               /\ LET stage == NativeClear /\ Absent
+                  IN storage' = [storage EXCEPT !.route = "idle", !.prepared = stage,
+                                  !.wrong = stage /\ (storage.user = "conflict" \/ storage.raw = "hit")]
 FreshClaim == /\ storage.prepared
-              /\ LET win == Absent \/ ~FinalFence
+              /\ LET win == (NativeClear /\ Absent) \/ ~FinalFence
                  IN storage' = [storage EXCEPT !.prepared = FALSE, !.claimed = win,
-                                !.wrong = win /\ storage.raw = "hit"]
-LookupNext == Install \/ Write \/ Promote \/ SelectReturn \/ FreshClaim
+                                !.wrong = win /\ (storage.raw = "hit" \/ storage.user = "conflict")]
+LookupNext == Install \/ Write \/ Promote \/ Register \/ Release
+              \/ SelectReturn \/ PutReturn \/ StageReturn \/ FreshClaim
 LookupSpec == /\ Init
               /\ [][LookupNext /\ UNCHANGED <<vars, account>>]_<<vars, account, storage>>
               /\ WF_storage(Install) /\ WF_storage(SelectReturn) /\ WF_storage(FreshClaim)
+              /\ WF_storage(PutReturn) /\ WF_storage(StageReturn) /\ WF_storage(Release)
 Coverage == storage.ready => (Clean /\ (Absent = (storage.raw # "hit")))
 NoFalseClaim == ~storage.wrong
 LookupProgress == (<>[](storage.raw # "hit")) => <>storage.claimed

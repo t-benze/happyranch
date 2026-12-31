@@ -211,6 +211,7 @@ class TaskInvocation:
     # Comparison witnesses only. Neither changes the durable refusal key.
     event_owner: tuple | None = None
     join_owner: tuple | None = None
+    return_custody: Any = field(default=None, repr=False, compare=False)
     selecting_original: bool = False
     join_overlap: tuple = field(default=(), repr=False)
     join_pending: tuple = field(default=(), repr=False)
@@ -298,7 +299,8 @@ class TaskInvocation:
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
                 raise DeferredRootPause("sequential_queue_unavailable")
         from contextlib import nullcontext
-        roster = self._manager_view() if self.join_owner is not None else nullcontext()
+        delivery = self.metadata.get('ordinary_return')
+        roster = self._manager_view() if self.join_owner is not None or delivery is not None else nullcontext()
         with roster as manager, self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
             self.store.held_uncommitted(self.task.id)
             if self.join_owner is not None:
@@ -306,18 +308,20 @@ class TaskInvocation:
                 if (manager is None or current is None or fingerprint(current) != fingerprint(self.task)
                         or not eligible(self.orch, current, manager=manager, invocation=self)):
                     raise DeferredRootPause("ordinary join changed")
-            delivery = self.metadata.get('ordinary_return')
             if delivery is not None:
                 # A second dequeue may have won since eligibility. Do not
                 # create a control, journal entry or preparation for its loser.
                 current = self.orch._db.get_task(self.task.id)
-                if (row is None or row['generation'] != delivery.identity[12] or current is None
+                if (manager is None or row is None or row['generation'] != delivery.identity[12] or current is None
                         or fingerprint(current) != fingerprint(self.task)
-                        or current.revision_count != self.task.revision_count):
+                        or current.revision_count != self.task.revision_count
+                        or not eligible(self.orch, current, manager=manager, invocation=self)):
                     raise DeferredRootPause("ordinary return changed")
             from runtime.orchestrator.launch_refusals import check_allowance
             self.admission_generation = (root["id"], row["generation"] if row else 0)
             check_allowance(self)
+            if not self.return_current():
+                raise DeferredRootPause("ordinary producer changed")
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)
@@ -449,6 +453,13 @@ class TaskInvocation:
                 raise DeferredRootPause("initiator manager missing")
             yield manager
 
+    def return_current(self) -> bool:
+        """Order this one action after its DB proof, independent of pending counts."""
+        if self.return_custody is None or self.return_custody.current(self.orch._queue):
+            return True
+        self.return_reason = 'producer'
+        return False
+
     def _business_uncommitted(self, entry: dict, manager: Any = None) -> float | None:
         from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
         db = self.orch._db
@@ -499,7 +510,7 @@ class TaskInvocation:
         elif self.owner == "sequential":
             self.workflow_dispatcher._claim_launch_uncommitted(self)
         elif self.owner == "ordinary":
-            if not db._try_claim_for_step_uncommitted(
+            if not self.return_current() or not db._try_claim_for_step_uncommitted(
                     self.task.id, self.task.status, self.task.block_kind, self.task.orchestration_step_count + 1):
                 raise DeferredRootPause("ordinary claim refused")
         else:

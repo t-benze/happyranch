@@ -312,6 +312,22 @@ class _RetryRead(TasksMixin, ThreadsMixin):
 
 
 @dataclass(frozen=True, repr=False)
+class _Retirement:
+    """Keys to check again at this action, never a saved clearance."""
+    org: Any
+    queue: Any
+    keys: frozenset[str]
+    budget: _ReadBudget
+
+    def current(self, queue: Any) -> bool:
+        try:
+            self.budget.check()
+            return queue is self.queue and queue.retired_available(self.org, self.keys, self.budget)
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+
+@dataclass(frozen=True, repr=False)
 class Delivery:
     # A process-local correlation key. Never an admission credential.
     attachment: object
@@ -319,6 +335,7 @@ class Delivery:
     roster: bytes
     repair: bool
     started: int = field(default_factory=time.monotonic_ns, compare=False)
+    custody: _Retirement | None = field(default=None, compare=False)
 
     @property
     def pending_key(self):
@@ -382,6 +399,12 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     binding = reader.get_authority_policy_v2_session_binding(
         root_task_id=task_id, manager_agent=agent, manager_session_id=session)
     proof = _Dispatch(db, conn, task, budget)
+    def verified():
+        identity = proof.prove(row, settled=repair, invocation=invocation)
+        if proof.custody is not None:
+            task['custody'] = proof.custody
+        return identity
+
     if joined:
         proof.join = dependencies
     proof.refusal_check = refusal_check
@@ -398,7 +421,7 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     if binding is None:
         _require(OMISSION_KEY not in decision, 'ordinary_binding_missing')
         proof.absent('authority_policy_v2_attempts WHERE ' + conflict, *args)
-        return proof.prove(row, settled=repair, invocation=invocation)
+        return verified()
 
     _require(binding.team == task['team'], 'ordinary_team')
     reader._authenticate_v2_session_binding_uncommitted(binding)
@@ -409,10 +432,10 @@ def check_omission(db: Any, task: dict, budget: _ReadBudget, *, conn: sqlite3.Co
     if OMISSION_KEY not in decision:
         attempt = _one(proof.rows('authority_policy_v2_attempts', conflict, args), 'ordinary_attempt_missing')
         proof.attempt(attempt, expected, attempt_id, row)
-        return proof.prove(row, settled=repair, invocation=invocation)
+        return verified()
     _require(_marker_matches(decision[OMISSION_KEY], expected), 'ordinary_marker_invalid')
     proof.absent('authority_policy_v2_attempts WHERE ' + conflict, *args)
-    identity = proof.prove(row, settled=repair, invocation=invocation)
+    identity = verified()
     _absence(conn, budget, task_id=task_id, agent=agent, session=session,
              result_id=result_id, attempt_id=attempt_id, binding_id=binding.binding_id)
     return identity
@@ -441,8 +464,11 @@ class _Dispatch:
         self.source_carriers = set()
         self.recoveries = {}
         self.history = []
+        self.prior_spawns = set()
+        self.prior_allocation = False
         self.source_events = []
         self.retired = {}
+        self.custody = None
 
     def rows(self, table: str, where: str, args: tuple, columns: tuple | None = None, *,
              selected_index: str | None = None) -> list[dict]:
@@ -715,6 +741,8 @@ class _Dispatch:
         self.budget.reserve(64 + 16 * len(events))
         rows = [e for e in events if e['action'] == _ACTION]
         if stop is not None and not rows:
+            if self.prior_allocation:
+                self.retired[key] = agent, ()
             return ()
         _require(rows and rows[0]['id'] > step and (
             len(rows) >= _LIMIT if stop is None else rows[-1]['id'] < stop), code)
@@ -747,7 +775,7 @@ class _Dispatch:
             "before an explicit manager retry"), code)
         receipts = tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
                           e['payload']['session_id']) for e in rows)
-        if stop is not None:
+        if stop is not None or self.prior_allocation:
             self.retired[key] = agent, receipts
         return receipts
 
@@ -1116,15 +1144,9 @@ class _Dispatch:
                 self.budget.work(1 + len(store._promises))
                 _require(identity not in store._live and identity not in moves
                          and not any(i == identity or session == sid for i, session in store._promises), code)
-        _require(queue._admission_lock.acquire(blocking=False), code)
-        try:
-            self.budget.work(len(queue._native_work) + len(org._native_task_users))
-            _require(not queue._stopping and not any(
-                work.item[1] in self.retired and (work.attachment is org or work.item[0] == org.slug)
-                for work in queue._native_work) and not any(
-                work.item[1] in self.retired for work in org._native_task_users), code)
-        finally:
-            queue._admission_lock.release()
+        self.budget.reserve(512 + 128 * len(self.retired))
+        self.custody = _Retirement(org, queue, frozenset(self.retired), self.budget)
+        _require(self.custody.current(queue), code)
 
     def producers(self, pause, child, *, settled, invocation, closing_owners=None):
         from runtime.daemon.coding_startup_validation import reason
@@ -1374,6 +1396,7 @@ class _Dispatch:
             special, completion = self.stopped_member(child, stops[0], events, after, result, manager)
             if not fanout:
                 _require(sid is None, code)
+            if sid is None and not carrier and child['status'] == 'cancelled':
                 special = (*special, self.no_launch(child, events, after, stop=completion))
             report = None
         elif carrier:
@@ -1516,30 +1539,31 @@ class _Dispatch:
         events = self.audits(key) if events is None else events
         self.budget.work(len(events))
         controls = [e['id'] for e in events if e['action'] in ('task_cancelled', 'task_native_launch_boundary')]
-        if controls:
-            if controls[-1] >= step:
-                return False
-            marker = controls[0]
-            spawn = None
-        else:
-            # No SID and no control is not enough. Only a prior, joined
-            # pipeline can supply the missing positive membership evidence.
-            rows = self.rows('audit_log', "task_id=? AND action='fanout_spawned' AND id<?", (self.source, step),
-                             ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
-            spawns = []
-            for row in rows:
-                body = row['payload'] = _strict_object(row['payload'], self.budget)
-                self.budget.work(len(body['children_ids']))
-                if key in body['children_ids']:
-                    spawns.append(row)
-            if not spawns:
-                return False
-            spawn = _one(spawns, 'ordinary_history')
-            marker = spawn['id']
+        if controls and controls[-1] >= step:
+            return False
+        # A control closes an interval, but says nothing about who opened
+        # it. A pending ordinary worker and a passive carrier can both
+        # belong to the same earlier batch.
         code = 'ordinary_history'
+        rows = self.rows('audit_log', "task_id=? AND action='fanout_spawned'", (self.source,),
+                         ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+        spawns = []
+        for row in rows:
+            body = row['payload'] = _strict_object(row['payload'], self.budget)
+            _require(type(body['children_ids']) is list, code)
+            self.budget.work(len(body['children_ids']))
+            if key in body['children_ids']:
+                spawns.append(row)
+        if not spawns and not controls:
+            return False
+        spawn = _one(spawns, code) if spawns else None
+        marker = spawn['id'] if spawn else controls[0]
+        if spawn and marker in self.prior_spawns:
+            return True  # All slots already proved together in this observation.
         # Keep the previous claim separate. In particular its pipeline
         # members must not become producers or a new join on this turn.
         previous = _Dispatch(self.db, self.conn, self.task, self.budget)
+        previous.prior_allocation = True
         source = self.source_events
         self.budget.work(5 * len(source))
         before = [e for e in source if e['id'] < marker and e['action'] == 'orchestration_step']
@@ -1585,8 +1609,6 @@ class _Dispatch:
             members, selections, policy, action = previous.chain_members(decision, lower, changes, first)
             _require(action is None and members[-1][0] == key and members[-1][3] == controls[-1], code)
             proof = (tuple(members), policy, tuple(previous.join_selection(*sel, ()) for sel in selections[1:]))
-            if child['status'] == 'failed':
-                previous.retired[key] = child['assigned_agent'], members[-1][6]
         else:
             proof = previous.past_join(decision, lower, spawn, end, key)
             selections = proof[1]
@@ -1610,7 +1632,47 @@ class _Dispatch:
             proof = proof[0]
         self.retired.update(previous.retired)
         self.history.append((lower, result['id'], session, end, proof, selected))
+        if spawn:
+            self.prior_spawns.add(marker)
         return True
+
+    def join_display(self, member: tuple, selection: tuple, report: Any, joined: int) -> tuple:
+        """Match the writer's task-wide latest row without using it to settle the current SID."""
+        code = 'ordinary_history'
+        task, _, events = selection
+        key, sid, current = member[:3]
+        latest = self.rows('task_results', 'task_id=? AND id=(SELECT max(id) FROM task_results '
+                           'INDEXED BY idx_cleanup_results_task_agent_id WHERE task_id=?)',
+                           (key, key), ('id', 'agent', 'session_id'))
+        self.budget.work(3 * len(events))
+        if not latest:
+            _require(current is None and not any(e['action'] == 'completion_report' for e in events), code)
+            return None, None
+        row = _one(latest, code)
+        _require(row['agent'] == task['assigned_agent'], code)
+        if current is not None:
+            _require(row['id'] == current and row['session_id'] == sid, code)
+        else:
+            # The manager can have delegated before a later no-POST
+            # failure. Authenticate the earlier POST in its own interval.
+            earlier = row['session_id']
+            _require(task['task_type'] == 'task' and earlier and earlier != sid, code)
+            starts = [e for e in events if e['action'] == 'session_start']
+            _require(len(starts) >= 2 and starts[-1]['payload']['session_id'] == sid
+                     and starts[-2]['payload']['session_id'] == earlier, code)
+            interval = [e for e in events if starts[-2]['id'] <= e['id'] < starts[-1]['id']]
+            prior = _one(self.rows('task_results', 'task_id=? AND session_id=?', (key, earlier),
+                                   selected_index='idx_cleanup_results_task_agent_id'), code)
+            _require(prior['id'] == row['id'], code)
+            report, completion, _ = self.report(dict(task, status='in_progress', current_session_id=earlier),
+                                                 prior, interval, manager=True, settled=True)
+            _require(completion < starts[-1]['id'] < joined, code)
+        if report is None:
+            # A control can close a member with an attributed POST.
+            raw = _one(self.rows('task_results', 'id=?', (current,)), code)
+            self.budget.reserve(32768 + 80 * sum(len(v.encode()) for v in raw.values() if type(v) is str))
+            report = self.db._row_to_completion_report(key, raw)
+        return row['id'], dict(verdict=report.verdict, confidence_score=report.confidence)
 
     def past_join(self, decision: Any, lower: int, spawn: dict, end: int, key: str) -> tuple:
         from types import SimpleNamespace
@@ -1621,26 +1683,44 @@ class _Dispatch:
         code = 'ordinary_history'
         ids = spawn['payload']['children_ids']
         legs = decision.children
-        _require(decision.action in ('fanout', 'parallel') and spawn['agent'] == self.agent
+        _require(decision.action in ('fanout', 'parallel') and spawn['agent'] == self.agent and key in ids
                  and 1 <= len(ids) == len(set(ids)) == len(legs) <= 8
                  and same(spawn['payload'], dict(agent=self.agent, width=len(ids), children_ids=ids)), code)
-        joined = _one(self.rows('audit_log', "task_id=? AND action='fanout_join' AND id>? AND id<?",
-                                (self.source, lower, end), ('id', 'agent', 'payload'),
-                                selected_index='idx_audit_log_task_id'), code)
-        _require(joined['agent'] == 'orchestrator' and spawn['id'] < joined['id'], code)
+        changes = self.rows('audit_log', "task_id=? AND id>? AND id<? AND action IN "
+                            "('fanout_spawned','fanout_join','chain_auto_advance')",
+                            (self.source, lower, end), ('id', 'agent', 'action', 'payload'),
+                            selected_index='idx_audit_log_task_id')
+        _require(len(changes) == 2 and changes[0]['id'] == spawn['id']
+                 and changes[1]['action'] == 'fanout_join' and changes[1]['agent'] == 'orchestrator', code)
+        joined = changes[1]
+        # A displaced duplicate after the manager's next start is still a
+        # conflicting receipt for this batch. Seek the parent's other joins.
+        for other in self.rows('audit_log', "task_id=? AND action='fanout_join' AND id!=?",
+                               (self.source, joined['id']), ('payload',), selected_index='idx_audit_log_task_id'):
+            other_ids = _strict_object(other['payload'], self.budget)['children_ids']
+            self.budget.work(len(other_ids))
+            _require(type(other_ids) is list and set(ids).isdisjoint(other_ids), code)
         children, reports, members, selections = [], {}, [], []
         for i, (cid, leg) in enumerate(zip(ids, legs, strict=True)):
             self.budget.step()
             report, member, selection = self.join_member(cid, leg, leg.prompt, lower, spawn['id'],
                                                           advanced=False, fanout_index=i)
-            _require(member[3] < joined['id'] and (cid != key or leg.then or leg.expect_verdict is not None), code)
+            _require(member[3] < joined['id'], code)
             task = selection[0]
+            self.budget.work(len(selection[2]))
+            _require(not any(e['id'] >= joined['id'] and e['action'] in (
+                'session_start', 'session_end', 'completion_report', 'task_native_launch_boundary',
+                'task_cancelled', 'orchestration_step') for e in selection[2]), code)
             self.budget.reserve(4096 + 16 * sum(len(v) for v in task.values() if type(v) is str))
             children.append(SimpleNamespace(**dict(task, status=TaskStatus(task['status']))))
-            if report:
-                reports[cid] = dict(verdict=report.verdict, confidence_score=report.confidence)
-            members.append(member)
+            display_id, reports[cid] = self.join_display(member, selection, report, joined['id'])
+            members.append((*member, display_id))
             selections.append(selection)
+        # Only an earlier winner needs *all* of its producers retired.
+        # The current join can still be waiting on its closing producer.
+        for member in (*members, *self.inner_members):
+            self.budget.step()
+            self.retired.setdefault(member[0], (member[4], ()))
         context = build_fanout_join_context(parent_task_id=self.source,
             fanout=FanoutState(ids, [], len(ids), self.agent, decision.join_summary),
             child_results=collect_child_join_info(children, child_reports=reports))

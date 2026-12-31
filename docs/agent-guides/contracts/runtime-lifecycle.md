@@ -1797,6 +1797,24 @@ the producer's real return, heartbeat teardown and owner retirement.
 Each heartbeat, including the first, classifies and updates on a native
 worker. Cancellation joins that tick before removing either registration.
 Lost close or release evidence and failed retirement keep admission fenced.
+For an earlier child, the queue orders registration and removal in both
+registries with stop. The loop takes the pending-count lock first for
+these changes, then the native work lock and the attachment's user lock.
+Readers use the latter two independently of pending counts. This short
+section performs no DB work, callbacks or waits for producer retirement.
+An unrelated reservation leaves the original take intact. A bound thread
+worker or a proven disjoint queue item keeps its close obligation while
+allowing the take. A conflicting or one-sided entry, unknown attachment
+user or unconfirmed publication on that attachment withholds clearance.
+
+Each action orders its own final check against these mutations. Tagged
+publication checks on the bound loop at insertion. Preparation and claim
+each prove the delivery again under roster-before-DB ownership, including
+old custody when generation, fingerprint and revision are unchanged.
+Debit and conditional failure check separately. Losing ownership between
+them leaves the debit in place without a terminal failure or its tail.
+The last producer closing a current join follows the subscription path
+above. It cannot stand in for a retired member of an earlier batch.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
 The reaper's blocking DB work runs on joined native workers: sequential page

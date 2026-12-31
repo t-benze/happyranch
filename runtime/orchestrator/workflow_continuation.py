@@ -285,6 +285,12 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                     or expected.identity != source.get('dispatch') or expected.roster != source.get('roster')):
                 invocation.return_reason = 'owner'
                 return False, None
+        if admission and invocation:
+            custody = source.get('custody')
+            if custody is not None and not custody.current(orch._queue):
+                invocation.return_reason = 'producer'
+                return False, None
+            invocation.return_custody = custody
         event = (value['pending'] and value['disposition'] == 'pending' and task.task_type == 'task'
                  and task.status == 'in_progress' and task.block_kind == 'delegated'
                  and task.cancelled_at is None)
@@ -995,7 +1001,7 @@ class WorkflowContinuation:
         except (KeyError, TypeError, ValueError, OverflowError, RecursionError, sqlite3.Error, PauseControlError) as exc:
             self._return_trace.append((started, 'select', refusal(exc), time.monotonic_ns() - started, False))
             raise
-        delivery = Delivery(self, identity, task['roster'], child_id is None, started)
+        delivery = Delivery(self, identity, task['roster'], child_id is None, started, task.get('custody'))
         delivery.observe('select', 'repair' if delivery.repair else 'original')
         return False, delivery
 

@@ -182,3 +182,35 @@ sole member is replaced or a retired child still has active work.
 ¹ Progress depth before stuttering. The models abstract the database
 history and query plan. The native cases check the writer order,
 authenticated membership and the cost of the terminal miss separately.
+
+## Prior fanouts and ownership at each action
+
+TLC 2.19 (5a47802) ran with the same pinned jar, OpenJDK 21.0.13.1,
+one worker, fingerprint 0, seed 1, a 512 MiB heap and fresh metadirs.
+All six positive checks exhausted their queues. The join check separates
+the result displayed for a prior member from evidence of its final
+attempt. The refusal and lookup checks allow ownership to change between
+an initial observation and the action that depends on it.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 125,468 | 52,052 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 48,590 | 20,101 | 5 | JoinOwner fails |
+| WorkflowContinuation current | 0 | 26,864,931 | 2,737,192 | 38 | Source invariants hold |
+| WorkflowContinuation negative-sum | 12 | 6 | 3 | 2 | NoCountRefusal fails |
+| WorkflowContinuation negative-return | 12 | 1,964 | 616 | 6 | SourceFinalOnly fails |
+| OrdinaryReturn refusal | 0 | 40,605 | 29,187 | 31 | Ownership, debit, publication and progress checks hold |
+| OrdinaryReturn negative-debit | 12 | 2,150 | 2,026 | 5 | OnlyOwner fails |
+| OrdinaryReturn negative-spent | 12 | 27,580 | 20,731 | 23 | BoundedDebit fails |
+| OrdinaryReturn periodic | 0 | 188,277 | 38,976 | 27 | Periodic delivery progresses |
+| OrdinaryReturn boot | 0 | 90 | 63 | 13 | A single boot progresses |
+| OrdinaryReturn negative-wake | 13 | 24 | 21 | 6¹ | Lost publication ends in stuttering |
+| OrdinaryReturn negative-fence | 12 | 4,189 | 1,459 | 7 | NoStaleClaim fails |
+| OrdinaryReturn lookup | 0 | 790 | 103 | 9 | Coverage, NoFalseClaim and LookupProgress hold |
+| OrdinaryReturn negative-promotion | 12 | 41 | 17 | 4 | Coverage fails |
+| OrdinaryReturn negative-lookup | 12 | 498 | 83 | 7 | NoFalseClaim fails |
+
+¹ Progress depth before stuttering. The models assume discrete changes
+and fair service. The isolated runtime cases check the actual registration
+order, stored join text, release and admission boundaries. The enclosing
+job exited 1 during a later remote revision check.
