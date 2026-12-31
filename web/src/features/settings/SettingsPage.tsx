@@ -311,7 +311,7 @@ function SettingsPane({ page, slug }: { page: Page; slug: string }): JSX.Element
         <div className="max-w-2xl">
           {page === 'organization' && <p className="text-text-secondary mb-4 text-sm">{t('settings.panel.organization.description')}</p>}
           <OrganizationSection org={data.org} page={page} />
-          {page === 'organization' && <GuestAppsSection slug={slug} />}
+          {page === 'organization' && features.thread_guest_invite_ui && <GuestAppsSection slug={slug} />}
           {page === 'workflow-setup' && <WorkflowSetupSection slug={slug} />}
         </div>
       )}

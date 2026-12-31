@@ -1951,6 +1951,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'threads.page.guest.revoke': '撤销',
   'threads.page.guest.revokeAria': '撤销 {label}',
   'threads.page.guest.remoteNote': '邀请、新邀请码和撤销只能在本机使用，不能通过远程访问使用。',
+  'threads.page.guest.remoteRevokeNote': '如需撤销访客的访问权限，请在本机操作。',
   'threads.page.guest.error.seatLimit': '此会话已有 3 个活动访客。',
   'threads.page.guest.error.threadNotOpen': '此会话未处于打开状态。',
   'threads.page.guest.error.codeUsed': '此访客已使用过邀请码。',

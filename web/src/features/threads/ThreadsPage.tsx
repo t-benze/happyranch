@@ -20,6 +20,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { features } from '@/config/features';
 import { Archive, CircleCheck, CircleX, Info, RotateCcw, Send, Share2, TriangleAlert, UserMinus, UserPlus, type LucideIcon } from 'lucide-react';
 import { Avatar } from '@/design-system/primitives/Avatar';
 import { Button } from '@/design-system/primitives/Button';
@@ -1684,6 +1685,7 @@ function DetailColumn({
   const guests = thread.guests ?? [];
   const railGuestLabels = guestLabelMap(guests);
   const manageGuests = remoteHost === null;
+  const canInviteGuest = manageGuests && features.thread_guest_invite_ui;
   const runGuestAction = async (guest: ThreadGuest, op: (scope: string) => Promise<void>) => {
     if (guestPendingId !== null) return;
     const scope = guestScope;
@@ -1878,7 +1880,7 @@ function DetailColumn({
             )}
             {/* Invite external agent (THR-362 §4.2) — beside Invite participant,
                 same dashed rail button; hidden through remote access. */}
-            {open && manageGuests && (
+            {open && canInviteGuest && (
               <button
                 type="button"
                 onClick={() => setGuestDialog({ scope: guestScope, result: null })}
@@ -1907,14 +1909,16 @@ function DetailColumn({
                 relativeLabel={(iso) => relativeStartLabel(iso, Date.now(), t)}
                 manageable={manageGuests}
                 pendingGuestId={guestPendingId}
-                onNewCode={onGuestNewCode}
+                onNewCode={canInviteGuest ? onGuestNewCode : undefined}
                 onRevoke={onGuestRevoke}
               />
               {guestError && (
                 <p className="text-caption text-feedback-danger mt-1.5" role="alert">{guestErrorText(guestError, t)}</p>
               )}
               {!manageGuests && open && (
-                <p className="text-caption text-text-secondary mt-1.5">{t('threads.page.guest.remoteNote')}</p>
+                <p className="text-caption text-text-secondary mt-1.5">
+                  {features.thread_guest_invite_ui ? t('threads.page.guest.remoteNote') : t('threads.page.guest.remoteRevokeNote')}
+                </p>
               )}
             </div>
           )}
@@ -2116,7 +2120,7 @@ function DetailColumn({
         </aside>
       </div>
       </div>
-      {threadId && manageGuests && (
+      {threadId && canInviteGuest && (
         <GuestInviteDialog
           key={guestScope}
           threadId={threadId}

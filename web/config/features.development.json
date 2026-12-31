@@ -1,5 +1,6 @@
 {
   "work_hours_ui": true,
   "kb_compose_ui": false,
-  "task_attributes_ui": true
+  "task_attributes_ui": true,
+  "thread_guest_invite_ui": true
 }

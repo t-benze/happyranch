@@ -2029,6 +2029,7 @@ export const en = {
   'threads.page.guest.revoke': 'Revoke',
   'threads.page.guest.revokeAria': 'Revoke {label}',
   'threads.page.guest.remoteNote': 'Invite, New code and Revoke are available only on this computer, not through remote access.',
+  'threads.page.guest.remoteRevokeNote': 'To revoke guest access, use this computer directly.',
   'threads.page.guest.error.seatLimit': 'This thread already has 3 active guests.',
   'threads.page.guest.error.threadNotOpen': 'This thread is not open.',
   'threads.page.guest.error.codeUsed': 'This guest has already used its code.',
