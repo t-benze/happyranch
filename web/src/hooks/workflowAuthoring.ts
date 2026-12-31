@@ -82,8 +82,12 @@ function retireRefusal(error: unknown): string | undefined {
 
 /** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
 export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string },
-  covered: RetireCoverage) =>
-  new WorkflowDrafts(slug).retire(target, covered, body => workflowSequential.retireAuthorWorkflow(slug, body), retireRefusal);
+  covered: RetireCoverage, onPending: () => void) =>
+  new WorkflowDrafts(slug).retire(target, covered, body => {
+    // The journal verified the claim. A list refresh can evict the sending row before the reply.
+    onPending();
+    return workflowSequential.retireAuthorWorkflow(slug, body);
+  }, retireRefusal);
 /** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
 export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>
   new WorkflowDrafts(slug).recoverRetire(claim, key => workflowSequential.getAuthorOperation(slug, key));

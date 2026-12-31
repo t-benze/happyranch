@@ -7735,8 +7735,11 @@ trace, checks paginated results across storage layouts and verifies that
 the complete reader still rejects unrelated history damage. It also moves
 one retirement at a time to a different identity while keeping the definition
 ID intact. The original and wrongly named pages must both refuse the read.
-Rollback restores the exact visible rows and cursors. Run the full case as a
-durable job. The separate settings GET is a positive control.
+The same case moves a current settings generation off its identity on the
+first and later pages, keeping the definition ID and receipt. It separately
+checks a superseded caps save. Rollback restores the exact visible rows
+and cursors. Run the full case as a durable job. The separate settings GET
+is a positive control.
 
 Use the existing workflow-setup browser runner with the ordinary local
 build and private `first_save` settings export. The list cases supply their
@@ -7754,6 +7757,9 @@ independently held continuation, `List-refresh` for failures and restarts,
 `List-layout` for bilingual states and `List-actions` for row controls.
 Controlled write cases are `List-create`, `List-save`, `List-delete`,
 `List-recovery`, `List-conflict`, `List-original` and `List-floor`.
+`List-recovery` covers same-tab Refresh, replacement during a Delete
+and reopening after a lost reply. `List-conflict` checks the request log
+on tab return, including with a held continuation, and on reconnect.
 The existing D04 read-only checks remain separate.
 
 ### Custom start and retirement

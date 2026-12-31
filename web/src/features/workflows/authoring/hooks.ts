@@ -109,7 +109,7 @@ export interface PendingSaves {
 }
 const noPending = (ready: boolean): PendingSaves => ({ ready, identities: new Set(), creates: [], retires: new Set(), retireClaims: [], retiredDefinitions: new Set() });
 /** Same-tab journal changes the storage event never reports (it fires only in other tabs). */
-const retireSettled = new EventTarget();
+const retireEvents = new EventTarget();
 
 /** Only a verified release by this document's PUT can end another flow's binding. */
 class RetireRefused extends Event {
@@ -128,7 +128,7 @@ class RetireRefused extends Event {
  * `identities` are existing workflows; `creates` are first saves whose identity is not
  * known yet, so they are listed by their original draft key and never matched to a row.
  */
-export function usePendingSaves(slug: string): PendingSaves {
+export function usePendingSaves(slug: string, { includeSending = false } = {}): PendingSaves {
   const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
   const [pending, setPending] = useState<PendingSaves>(() => noPending(false));
   useEffect(() => {
@@ -150,9 +150,15 @@ export function usePendingSaves(slug: string): PendingSaves {
     void read();
     const off = drafts.subscribe(() => { void read(); });
     const local = () => { void read(); };
-    retireSettled.addEventListener('settled', local);
-    return () => { live = false; off(); retireSettled.removeEventListener('settled', local); };
-  }, [drafts]);
+    retireEvents.addEventListener('settled', local);
+    if (includeSending) retireEvents.addEventListener('pending', local);
+    return () => {
+      live = false;
+      off();
+      retireEvents.removeEventListener('settled', local);
+      retireEvents.removeEventListener('pending', local);
+    };
+  }, [drafts, includeSending]);
   return pending;
 }
 
@@ -579,8 +585,8 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       busy.current = false;
       setPhase(current => current.kind === 'uncertain' ? { kind: 'refused', code: event.code } : current);
     };
-    retireSettled.addEventListener('settled', settled);
-    return () => retireSettled.removeEventListener('settled', settled);
+    retireEvents.addEventListener('settled', settled);
+    return () => retireEvents.removeEventListener('settled', settled);
   }, [slug, w.identity, bind]);
 
   const done = useCallback(() => {
@@ -590,7 +596,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     // cache write here would count as a fresh success without exhausting the cursor.
     void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
-    retireSettled.dispatchEvent(new Event('settled'));
+    retireEvents.dispatchEvent(new Event('settled'));
     release();
     bind(null);
     if (!live.current) return;
@@ -674,11 +680,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     busy.current = true;
     setPhase({ kind: 'sending' });
     try {
-      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
+      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered,
+        () => retireEvents.dispatchEvent(new Event('pending')));
       if (result.receipt) { done(); return; }
       if (result.refusal) {
         // The verified release must refresh same-tab readers even if Back unmounted this dialog.
-        retireSettled.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
+        retireEvents.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
         if (live.current) setPhase({ kind: 'refused', code: result.refusal });
         return;
       }

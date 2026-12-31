@@ -25,7 +25,7 @@ export function WorkflowList(): JSX.Element {
   // Founder-only list in this mount (useCreateAdmission). Never while loading, on cached
   // data still refreshing, or on an unreadable list.
   const { q, allowed: canCreate, partial, restart } = useCreateAdmission(slug);
-  const pending = usePendingSaves(slug);
+  const pending = usePendingSaves(slug, { includeSending: true });
   const flash = useLocation().state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
   // A withdrawn preset from an older server or cached read is never offered (no row, link or edit).

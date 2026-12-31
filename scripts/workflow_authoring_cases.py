@@ -1026,6 +1026,37 @@ async def author_list(ns: dict, f: Any, state: Any, other: Any = None) -> None:
             await page(status=409, code='sequential_history_unverified')
         print('PASS S04 structure, release, pins, current settings, provenance, retirement, startup')
 
+    # A caps-only save keeps the definition ID. An identity-only lookup
+    # must not silently return the previous generation of that same head.
+    for item, after, expected in ((a, '', first), (e, d['identity'], last)):
+        before = await settings(f, item['identity'])
+        command = GenericSettingsCommand(format='workflow-sequential-settings-put@2',
+            operation_key='caps-next-' + item['identity'][-1], expected_generation=before['generation'],
+            definition=before['snapshot']['definition'], limits=dict(max_visits=22, max_events=300, max_recoveries=3))
+        await settings_operation(f.org, key=command.operation_key, command=command, revalidate=lambda: None, kind=command.format)
+        current = await settings(f, item['identity'])
+        assert current['generation'] == before['generation'] + 1
+        assert await page(after) == expected
+        # Only A on the indexed layouts has the earlier caps-only save
+        # above. The publication setting itself must always verify.
+        superseded = item == a and layout.owner_indexed
+        assert (before['id'] != item['settings_id']) == superseded
+        for displaced in ((before, current) if superseded else (current,)):
+            with rollback_damage(conn):
+                change('settings', 'UPDATE workflow_seq_settings SET definition_identity=? WHERE id=? AND definition_id=?',
+                       ('org/scratch/' + 'f'*32, displaced['id'], item['definition_id']))
+                assert not conn.execute('PRAGMA foreign_key_check(workflow_seq_settings)').fetchone()
+                refused(lambda: check_history(conn), 'settings_pin_conflict')
+                if displaced == current:
+                    await page(after, status=409, code='sequential_history_unverified')
+                else:
+                    assert await page(after) == expected
+            check_history(conn)
+            assert await settings(f, item['identity']) == current
+            assert await page(after) == expected
+            print('PASS S04 settings identity, clean/damaged/restored', 'continuation' if after else 'first',
+                  displaced['generation'], 'of', current['generation'], layout, flush=True)
+
     # Measure after any settings-only write so both populations have the
     # identical catalog, publication history, authority and current settings.
     check_history(conn)

@@ -768,7 +768,7 @@ export interface WorkflowsApi {
   useWorkflowSetupStatus: () => WorkflowQuery<WorkflowSetupStatus>;
   useSequentialSettingsActions: () => SequentialSettingsActions;
   useSequentialSetupDefinitions: () => WorkflowQuery<Sequential.SetupDefinitions>;
-  useSequentialSetupSettings: (identity: string) => WorkflowQuery<Sequential.SetupSettings>;
+  useSequentialSetupSettings: (identity: string, manualRefresh?: boolean) => WorkflowQuery<Sequential.SetupSettings>;
   useSequentialSettingsFence: () => SequentialSettingsFence | null;
   useSequentialDefinitions: () => WorkflowQuery<Sequential.SequentialDefinitions>;
   useSequentialDefinition: (id: string) => WorkflowQuery<Sequential.SequentialDefinition>;

@@ -1953,9 +1953,16 @@ on every supported authoring layout, including classic and pending. It joins
 an existing transaction without ending it. The five-second deadline covers
 the page, including the authority checks before and after projection.
 The reader verifies the literal layout, native key shapes, schema marker
-and Coding settings boundary. It checks release reservations on page one
-and validates the selected head, publication and settings receipts, current
-settings, original creator and any retirement before exposing a row.
+and Coding settings boundary. It checks current release catalog reservations
+on page one and validates the selected head, publication and settings
+receipts, current settings, original creator and any retirement before
+exposing a row.
+The list also checks settings linked by the selected definition IDs.
+If a current generation has moved to another organization or identity,
+the whole page returns HTTP 409 `sequential_history_unverified`. An older
+generation on the same definition cannot stand in for it. A superseded
+settings-only save outside the required pins remains the complete reader's
+responsibility.
 On every page, a retirement found by workflow identity must name that
 head, and a retirement referencing the head's definition ID must match its
 organization and identity. A mismatch refuses the whole page with HTTP 409

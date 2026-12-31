@@ -7850,6 +7850,11 @@ row. A failed read hides the rows and keeps original-key recovery available
 for pending Deletes. Refresh and Retry start at page one. A repeated cursor
 fails the read. Late pages from a replaced read or a different organization
 cannot append rows or bring back a confirmed removal.
+The list tracks a pending Delete as soon as this tab stores the claim,
+even if the sending row disappears before the reply. After Refresh, a
+returned row keeps Edit hidden and offers the original status check.
+Only a failed read or exhausted list without that row moves the check
+to the journal panel. Absence alone never settles the claim.
 
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
@@ -7988,7 +7993,9 @@ so. The Workflows list shows that panel for an uncertain or conflicted
 org-workflow run setting, also after its workflow was deleted, so another
 workflow is never locked until a full reload. On the list the Founder first
 chooses Refresh **in the conflict panel** to read the affected settings.
-Opening the list or refreshing its rows alone does not fetch settings.
+Each settings read requires a panel Refresh. Opening the list, refreshing
+its rows, returning to the tab or reconnecting never fetches settings,
+even after a previous panel read.
 The same generation floor, explicit Continue and journal reconciliation
 apply. There is no Disable here, and
 Coding stays read-only.

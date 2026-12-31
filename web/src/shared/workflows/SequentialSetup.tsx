@@ -131,9 +131,6 @@ export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalEls
   const [memory, update] = useSetupMemory(slug, identity);
   const [, notice] = useSetupMemory(slug, NOTICE);
   const lookup = memory.lookup?.key === fence.command.operation_key ? memory.lookup.state : null;
-  // The list has no reason to read settings until the Founder asks to
-  // resolve this conflict. The panel is keyed by the original operation.
-  const [requested, setRequested] = useState(false);
   const action = fence.command.format === 'workflow-sequential-admission@1'
     ? t(fence.command.admission === 'Allowed' ? 'seqwf.setup.allow' : 'seqwf.setup.disable') : t('seqwf.setup.save');
   const workflow = t('seqwf.versionLink', { identity, version: fence.command.definition.version });
@@ -154,9 +151,7 @@ export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalEls
         {t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>
       <span className="text-text-muted text-xs">{t('seqwf.setup.checkHelp')}</span>
     </div>}
-    {fence.phase === 'conflict' && (manualRefresh && !requested
-      ? <Button className="mt-3" size="sm" variant="outline" onClick={() => setRequested(true)}>{t('workflows.refresh')}</Button>
-      : <ConflictRelease slug={slug} fence={fence} />)}
+    {fence.phase === 'conflict' && <ConflictRelease slug={slug} fence={fence} manualRefresh={manualRefresh} />}
   </section>;
 }
 
@@ -167,10 +162,11 @@ export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalEls
  * at least it for operation_conflict, never below the known commit); the provider reconciles the
  * journal first and keeps the lock if another claim is pending. Nothing is sent or adopted.
  */
-function ConflictRelease({ slug, fence }: { slug: string; fence: Fence }): JSX.Element {
+function ConflictRelease({ slug, fence, manualRefresh }: { slug: string; fence: Fence; manualRefresh: boolean }): JSX.Element {
   const { t } = useTranslation();
   const identity = fence.command.definition.identity;
-  const settings = useSequentialSetupSettings(identity);
+  const settings = useSequentialSetupSettings(identity, manualRefresh);
+  const [requested, setRequested] = useState(false);
   const actions = useSequentialSettingsActions();
   const [memory, update] = useSetupMemory(slug, identity);
   const committed = memory.committed?.identity === identity ? memory.committed.settings : null;
@@ -183,6 +179,12 @@ function ConflictRelease({ slug, fence }: { slug: string; fence: Fence }): JSX.E
     if (!await actions.adoptConflict(fence.command.operation_key)) return;
     update(m => m.outcome === held && m.outcome.kind === 'conflict' ? { ...m, outcome: { kind: 'none' } } : m);
   };
+  if (manualRefresh && !requested) {
+    return <Button className="mt-3" size="sm" variant="outline" onClick={() => {
+      setRequested(true);
+      void settings.refetch();
+    }}>{t('workflows.refresh')}</Button>;
+  }
   return <div className="mt-3 flex flex-col gap-2">
     <p role="status" aria-busy={settings.isFetching}>{settings.isFetching ? t('seqwf.setup.conflictReading')
       : ready && current ? t('seqwf.setup.conflictCurrent', { generation: current.generation })

@@ -79,7 +79,7 @@ export const useSequentialRunV2 = (id: string) => useSequentialProjection('run',
 export const useTaskSequentialWorkflows = (id: string) => useSequentialPage('task', id, (slug, signal, cursor) => getTaskSequentialWorkflows(slug, id, signal, cursor));
 
 export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = () => useData().workflows.useSequentialSetupDefinitions();
-export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id) => useData().workflows.useSequentialSetupSettings(id);
+export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id, manualRefresh) => useData().workflows.useSequentialSetupSettings(id, manualRefresh);
 
 /** Task detail groups all cursor pages before sorting by the existing run number.
  * A refused later page discards the whole projection; no partial empty claim. */

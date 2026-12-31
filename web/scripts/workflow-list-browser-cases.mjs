@@ -198,6 +198,34 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     f.releaseReads();
     await ready(p, settled, 'rejected generation read returned');
     await ready(p, locked, 'generation_stale rejects equality');
+    f.setRead('ok');
+    const automatic = start => ledger.slice(start).filter(r => r.path.includes('/workflows/') && !r.path.endsWith('/' + list))
+      .map(r => r.method + ' ' + r.path + r.search);
+    const refocus = async () => {
+      const start = ledger.length;
+      const tab = await openPage(base + '/__w4a_blank');
+      await ready(p, 'document.hidden', 'list tab hidden');
+      await closePage(tab);
+      await ready(p, '!document.hidden', 'list tab visible');
+      await sleep(200);
+      check('no automatic history on refocus', automatic(start), []);
+      check('refocus keeps equality locked', await evaluate(p, locked), true);
+    };
+    await refocus();
+    pages = [page([b, coding], b.identity), { ...page([]), hold: true }];
+    await clickSrc(p, button('workflows.refresh'));
+    await pending(() => held.length === 1, 'list Refresh holds page two');
+    await ready(p, visible(link(b)), 'refreshed first page');
+    await refocus();
+    check('page two still held', held.length, 1);
+    pages[1].hold = false;
+    release();
+    await loaded(p);
+    const reconnect = ledger.length;
+    await evaluate(p, "window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online'))");
+    await sleep(200);
+    check('no automatic history on reconnect', automatic(reconnect), []);
+    check('reconnect keeps equality locked', await evaluate(p, locked), true);
     for (const [mode, value] of [['error', settings(a, 3)], ['ok', settings(b, 3)], ['ok', settings(a, 1)]]) {
       f.setRead(mode);
       f.setCurrent(value, org, a.identity);
@@ -604,24 +632,41 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
     return;
   }
   if (selected === 'List-recovery') {
-    for (const mode of ['found', 'absent', 'failure']) {
-      beginCase('List-recovery-' + mode, 'one recovery surface for lost Delete');
+    for (const mode of ['found', 'absent', 'failure']) for (const path of ['refresh', 'reopen', 'sending']) {
+      beginCase('List-recovery-' + mode + '-' + path, 'one recovery surface for lost Delete');
       reset();
       const from = ledger.length;
+      if (path === 'sending') pages = [page([e], e.identity), { status: 503, hold: true }];
       const p = await open();
-      await loaded(p);
-      let original;
-      onWrite = (command, send, drop) => { original = receipt(command, e); drop(); };
+      if (path === 'sending') await shown(p, e);
+      else await loaded(p);
+      let original, loseReply;
+      onWrite = (command, send, drop) => { original = receipt(command, e); loseReply = drop; };
       await remove(p, e);
-      await ready(p, visible(dialog('wfa.retire.check')), 'uncertain after loss');
-      await closeDialog(p);
-      check('pending blocks edit', await evaluate(p, `!(${edit(e)})`), true);
-      await closePage(p);
+      await pending(() => !!loseReply, 'Delete sent');
+      const fallback = 'section[aria-labelledby=wf-unlisted-retires] button';
+      if (path === 'sending') {
+        // A tail error evicts the sending row and its dialog before the reply.
+        release();
+        await ready(p, text('wfa.listError'), 'sending row replaced');
+        check('journal action during send', await evaluate(p, `document.querySelectorAll('${fallback}').length`), 1);
+      }
+      loseReply();
+      if (path !== 'sending') {
+        await ready(p, visible(dialog('wfa.retire.check')), 'uncertain after loss');
+        await closeDialog(p);
+        check('pending blocks edit', await evaluate(p, `!(${edit(e)})`), true);
+      }
+      pages = normal();
       pages[1].hold = true;
       if (mode === 'absent') pages[2] = page([]);
       if (mode === 'failure') pages[2] = { status: 503 };
-      const q = await open(root, 'en', 1440, '');
-      const fallback = 'section[aria-labelledby=wf-unlisted-retires] button';
+      let q = p;
+      if (path === 'reopen') {
+        await closePage(p);
+        q = await open(root, 'en', 1440, '');
+      } else await refreshList(p);
+      await pending(() => held.length === 1, 'second page held');
       await shown(q, a);
       check('no premature unlisted action', await evaluate(q, `!document.querySelector('${fallback}')`), true);
       release();
@@ -629,6 +674,9 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       else await loaded(q);
       check('single row or journal action', await evaluate(q, `[!!(${erase(e)}),document.querySelectorAll('${fallback}').length]`),
         mode === 'found' ? [true, 0] : [false, 1]);
+      check('replacement keeps pending and blocks Edit', await evaluate(q, `[!!(${edit(e)}),${text('wfa.retire.pendingTag')}]`), [false, true]);
+      check('retains original without resend', [(await journal(q)).entries[e.identity].pending.key, writes(from).length],
+        [original.operation_key, 1]);
       await clickSrc(q, mode === 'found' ? erase(e) : `document.querySelector('${fallback}')`);
       const status = dialog('wfa.retire.check');
       await ready(q, visible(status), 'original only');
@@ -650,6 +698,8 @@ export async function runWorkflowListCases(h, { org, f, selected }) {
       await checkStatus();
       await ready(q, flash(e), 'matching receipt settles');
       check('settled removal', (await journal(q)).confirmedRetirements.includes(e.definition_id), true);
+      check('settled once and no pending claim', [(await journal(q)).confirmedRetirements.filter(id => id === e.definition_id).length,
+        (await journal(q)).entries[e.identity]?.pending ?? null], [1, null]);
       check('checks original only', ledger.slice(from).filter(r=>r.path.endsWith('/operations')).map(r=>new URLSearchParams(r.search).get('operation_key')), Array(3).fill(original.operation_key));
       check('no resend', writes(from).length, 1);
       await closePage(q);

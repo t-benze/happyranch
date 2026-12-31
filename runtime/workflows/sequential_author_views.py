@@ -133,6 +133,15 @@ def _list(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, key: str) ->
                                  columns=('org_slug', 'identity', 'definition_id')):
             _require(link['org_slug'] == slug and link['identity'] == identities[link['definition_id']],
                      'author_pin_conflict')
+        # An identity lookup can fall back to an older caps save on the
+        # same definition. Check the reverse pin too, but leave superseded
+        # settings to the complete reader. Never load their payloads.
+        _require(not conn.execute(
+            'SELECT 1 FROM workflow_seq_settings s JOIN workflow_seq_definitions d ON d.id=s.definition_id '
+            f'WHERE {where} AND (s.org_slug<>? OR s.definition_identity<>d.identity) '
+            'AND NOT EXISTS (SELECT 1 FROM workflow_seq_settings newer WHERE newer.org_slug=? '
+            'AND newer.definition_identity=d.identity AND newer.generation>s.generation) LIMIT 1',
+            (*args, slug, slug)).fetchone(), 'settings_pin_conflict')
     result = []
     for row in rows:
         verified = check(frozenset({row['id']}))
