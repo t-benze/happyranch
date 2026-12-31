@@ -2243,6 +2243,7 @@ class Orchestrator:
         report: CompletionReport | None,
         *,
         result_row_id: int | None = None,
+        defer_unattributed: bool = False,
     ) -> None:
         if report is None:
             return
@@ -2285,6 +2286,8 @@ class Orchestrator:
             except Exception:
                 logger.debug("memory collection reconciliation unavailable")
             return
+        if defer_unattributed:
+            return  # The accepted recovery writer includes this receipt in its transaction.
         if result_row_id is not None and report.decision and report.decision.escalation:
             self._db.log_escalation_completion_once(report, result_row_id)
         else:

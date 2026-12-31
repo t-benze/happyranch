@@ -2,8 +2,11 @@
 
 **Current implementation (THR-461).** The [revisit contract](../agent-guides/features-and-invariants.md#revisit)
 supersedes the historical eligibility and persistence details below. The
-writer rechecks the admitted inputs, ancestry and live successors, then
-commits successor, links, eligible closures and receipts together.
+writer rechecks the admitted inputs, ancestry, persisted ordinary ownership
+and live successors, then commits successor, links, eligible closures and
+receipts together. The roster guard precedes the database writer. A terminal
+predecessor retains its history and still requires valid ownership.
+
 **Author:** Founder + Claude Opus
 **Date:** 2026-04-21
 **Supersedes:** — (new feature)

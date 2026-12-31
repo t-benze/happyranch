@@ -2843,15 +2843,27 @@ async def revisit_from_notification(
     try:
         from runtime.infrastructure.audit_logger import AuditLogger
         from runtime.infrastructure.db.tasks import RevisitSuccessorLive
+        from runtime.orchestrator.canonical_roster import canonical_roster
+        from runtime.workflows.recovery import classify_task
 
         observed, path, _, owner, admitted = _revisit_inputs(org, task_id, selection_changes)
         await admit_async(org.root, founder_note, observed.brief, admitted.get("model_override"))
         captured = _RootWorktreeTransitions()
         closed = []
         async with org.db_lock:
-            with origin_guard(org, task_id), org.db.thread_continuation_transaction():
+            # Selection reloads the agent definition. Take the roster before
+            # either synchronous DB guard so a roster reader can finish.
+            with (canonical_roster(org.root), origin_guard(org, task_id),
+                  org.db.thread_continuation_transaction()):
                 predecessor, cascade, prior_status, assigned, selection = _revisit_inputs(
                     org, task_id, selection_changes)
+                # A terminal predecessor has no closure write to check its owner.
+                if classify_task(org.db, predecessor.id, org_slug=org.slug).kind != "legacy":
+                    raise HTTPException(status_code=409, detail={
+                        "code": "cannot_revisit", "reason": "Predecessor ownership is not ordinary",
+                        "predecessor_root_task_id": predecessor.id, "predecessor_status": predecessor.status.value,
+                        "block_kind": predecessor.block_kind.value if predecessor.block_kind else None,
+                    })
                 if (cascade != path or assigned != owner or selection != admitted
                         or predecessor.assigned_agent != observed.assigned_agent
                         or predecessor.team != observed.team or predecessor.brief != observed.brief):

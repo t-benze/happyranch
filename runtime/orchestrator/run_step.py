@@ -1839,6 +1839,13 @@ def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
     return False, None
 
 
+def _recovery_diagnostic(orch: "Orchestrator", task: TaskRecord, report: CompletionReport) -> bool:
+    """Use the same legacy decision parser at inline return and recovery re-entry."""
+    return (task.parent_task_id is None and task.task_type == "task"
+            and report.status == "completed" and report.decision is None
+            and orch._parse_next_step(report).action == "escalate")
+
+
 def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, result, report,
                         *, usage_already_recorded: bool = False) -> _HumanFailedRecoveryOperation | str | None:
     db, task_id = orch._db, task.id
@@ -2149,10 +2156,15 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
         getattr(result, "session_id", None), str
     ) and result.session_id:
         result_row_id = db.get_callback_result_id(task_id, agent, result.session_id)
-    # Structured recovery owns its completion audit in the same writer
-    # as the escalation and callback_consumed receipt.
+    # Recovery writers own the ordinary completion alongside the action
+    # and callback_consumed marker. Keep any policy-specific attribution.
     if not (accepted_recovery_callback and report.decision and report.decision.escalation):
-        orch._log_step_result(task_id, result, report, result_row_id=result_row_id)
+        defer_completion = accepted_recovery_callback and (
+            (report.status == "blocked" and bool(report.waiting_on_job_ids))
+            or _recovery_diagnostic(orch, task, report)
+        )
+        orch._log_step_result(task_id, result, report, result_row_id=result_row_id,
+                              defer_unattributed=defer_completion)
     if accepted_recovery_callback:
         return _consume_accepted_completion_recovery(
             orch, task_id, report, agent=agent,
@@ -2583,9 +2595,7 @@ def _consume_accepted_completion_recovery(
     )
     # An omitted decision can parse to an escalation too. Its completion
     # receipt belongs to the same recovery writer as the diagnostic.
-    if (current.parent_task_id is None and current.task_type == "task"
-            and report.status == "completed" and _recovery_decision is None
-            and orch._parse_next_step(report).action == "escalate"):
+    if _recovery_diagnostic(orch, current, report):
         _recovery_action = "escalate"
     # A successful authority CONTINUE_SAME_ROOT changes the root to PENDING
     # before this recovery receipt is settled.  Re-entry after a crash must
@@ -3296,7 +3306,7 @@ def _consume_completion_report_body(
             if root_escalation:
                 accepted = db.get_callback_result_row(task_id, agent, task.current_session_id)
                 if (accepted is None or accepted["id"] != result_row_id
-                        or accepted["output_summary"] != report.output_summary or report.agent != agent):
+                        or (accepted["output_summary"] or "") != report.output_summary or report.agent != agent):
                     return
             if db.has_orchestration_step_audit(
                 task_id=task_id, step_number=next_count,
@@ -3523,6 +3533,7 @@ def _consume_completion_report_body(
         # receipt. Structured projections use their existing bounded reader.
         _maybe_post_thread_escalation(
             orch, task_id, reason=reason, current_owner=still_current,
+            episode_owner=(episode, agent, task.current_session_id),
             proof=(episode, accepted) if decision.escalation is None else None,
         )
         # parent stays in_progress(delegated) until this task reaches a terminal.
@@ -6161,6 +6172,7 @@ def _maybe_post_thread_escalation(
     *,
     reason: str,
     current_owner: Callable[[], bool] | None = None,
+    episode_owner: tuple[int, str, str | None] | None = None,
     proof: tuple[int, dict | None] | None = None,
 ) -> None:
     """Post a `task_escalated` SYSTEM message + re-invoke the dispatcher when a
@@ -6295,6 +6307,8 @@ def _maybe_post_thread_escalation(
         original_id=original.id,
         source_task_id=task_id,
         system_payload=system_payload,
+        episode_owner=episode_owner,
+        dispatch_id=dispatch_rows[0]["id"],
     )
 
 

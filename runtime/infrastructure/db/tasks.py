@@ -2697,7 +2697,7 @@ class TasksMixin:
                 expected_claim.task_id, expected_claim.assigned_agent, expected_claim.current_session_id)
             ids = json.loads(blocked_on_job_ids)
             if (result is None or result["id"] != expected_claim.result_row_id or result["status"] != "blocked"
-                    or result["output_summary"] != note or not ids
+                    or (result["output_summary"] or "") != note or not ids
                     or json.loads(result["waiting_on_job_ids"] or "[]") != ids
                     or any(self.execute("SELECT 1 FROM jobs WHERE id=? AND task_id=? AND agent_name=?",
                                         (jid, expected_claim.task_id, expected_claim.assigned_agent)).fetchone() is None

@@ -226,13 +226,18 @@ async def test_revisit_family_interruption(org_client: OrgClient, gap: str) -> N
                 prior_block_kind=kind, founder_note=body["founder_note"], thread_id=None))
 
 
-@pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner", "successor", "sibling"])
+@pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner",
+                                    "successor", "sibling", "missing_mark"])
 async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> None:
     from unittest.mock import patch
     from runtime.daemon.routes import tasks
     from scripts.test_thread_supersede_dispatcher import interruption_rows
     org, client = org_client
-    family(org, winner in ("pause", "child"))
+    if winner == "missing_mark":
+        seed(org)
+        org.db.insert_task(TaskRecord(id="flag", parent_task_id="TASK-001", brief="Flag", status="failed"))
+    else:
+        family(org, winner in ("pause", "child"))
     if winner == "sibling":
         seed(org, "TASK-017", status=TaskStatus.ESCALATED, predecessor="TASK-010")
     db = org.db
@@ -268,6 +273,11 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         elif winner == "successor":
             seed(org, "TASK-030", predecessor="TASK-001")
             seed(org, "TASK-031", status=TaskStatus.PENDING, predecessor="TASK-030")
+        elif winner == "missing_mark":
+            from runtime.workflows.recovery import classify_task
+            with db.thread_continuation_transaction():
+                db.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-001'")
+            assert classify_task(db, "TASK-001", org_slug=org.slug).kind == "reconciliation_required"
         else:
             with db.thread_continuation_transaction():
                 db.execute({"brief": "UPDATE tasks SET brief='changed' WHERE id='TASK-001'",
@@ -295,6 +305,62 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         assert result.json()["detail"]["code"] == {
             "pause": "root_paused", "successor": "revisit_successor_live"}.get(winner, "cannot_revisit")
         assert interruption_rows(db) == before and not queued(org)
+        if winner == "missing_mark":
+            assert not db.get_direct_revisits("TASK-001")
+            assert db.get_task("TASK-001").status == TaskStatus.COMPLETED
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["reader", "busy"])
+async def test_revisit_roster_after_admission(org_client: OrgClient, busy: bool) -> None:
+    import threading
+    from typing import Any
+    from unittest.mock import patch
+    from runtime.daemon.routes import tasks
+    from runtime.orchestrator import canonical_roster as roster
+    from scripts.test_thread_supersede_dispatcher import interruption_rows
+
+    org, client = org_client
+    seed(org)
+    before = interruption_rows(org.db)
+    ready, requested, release = threading.Event(), threading.Event(), threading.Event()
+    real_roster, admit = roster.canonical_roster, tasks.admit_async
+
+    def reader() -> TaskStatus:
+        with real_roster(org.root):
+            ready.set()
+            assert requested.wait(5)
+            if busy:
+                assert release.wait(5)
+            return org.db.get_task("TASK-001").status
+
+    def acquire(*args: Any, **kwargs: Any) -> Any:
+        if ready.is_set():
+            requested.set()  # Let the roster owner request DB at the competing acquisition.
+        return real_roster(*args, **kwargs)
+
+    async def gate(*args: Any) -> None:
+        await admit(*args)
+        nonlocal contender
+        contender = asyncio.create_task(asyncio.to_thread(reader))
+        assert await asyncio.to_thread(ready.wait, 5)
+
+    contender = None
+    try:
+        with patch.object(roster, "canonical_roster", acquire), patch.object(tasks, "admit_async", gate):
+            response = await asyncio.wait_for(revisit(client), 8)
+    finally:
+        release.set()
+        if contender is not None:
+            assert await asyncio.wait_for(contender, 6) == TaskStatus.COMPLETED
+    assert requested.is_set()
+    if busy:
+        assert response.status_code == 409 and "team_move_canonical_replacement_busy" in response.text
+        assert interruption_rows(org.db) == before and not queued(org)
+    else:
+        assert response.status_code == 200, response.text
+        new = response.json()["new_root_task_id"]
+        assert org.db.get_direct_revisits("TASK-001") == [new]
+        assert queued(org) == [(org.slug, new, None)]
 
 
 @pytest.mark.parametrize("status,choice", [("completed", {}), ("failed", {"model": None}),

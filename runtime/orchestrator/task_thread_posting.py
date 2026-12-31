@@ -16,6 +16,8 @@ def _append_followup_system_and_reinvoke(
     source_task_id: str,
     system_payload: dict,
     reinvoke: bool = True,
+    episode_owner: tuple[int, str, str | None] | None = None,
+    dispatch_id: int | None = None,
 ) -> None:
     """Append a SYSTEM message + optionally mint/enqueue a TASK_FOLLOWUP re-invocation.
 
@@ -44,7 +46,17 @@ def _append_followup_system_and_reinvoke(
     audit = orch._audit
 
     followup_created = True
-    if system_payload.get("status") == "superseded" and reinvoke:
+    if episode_owner is not None:
+        # Ordinary escalation can lose to Continue even after the last
+        # snapshot. Only publish an invocation returned by the local writer.
+        inv = db.escalation_followup_if_current(
+            thread_id=thread_id, dispatcher=dispatcher, original_id=original_id,
+            source_task_id=source_task_id, system_payload=system_payload,
+            episode_owner=episode_owner, dispatch_id=dispatch_id,
+        )
+        if inv is None:
+            return
+    elif system_payload.get("status") == "superseded" and reinvoke:
         inv, followup_created = db.supersession_followup_once(
             thread_id=thread_id, dispatcher=dispatcher, original_id=original_id,
             source_task_id=source_task_id, system_payload=system_payload,

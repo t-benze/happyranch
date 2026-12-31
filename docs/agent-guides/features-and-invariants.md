@@ -3051,9 +3051,12 @@ existing successor ID/status with a plain reason. Pending, running, delegated,
 job-blocked and escalated successors all count as live. Terminal intermediates
 do not hide later live successors. Once all successors are terminal, another
 revisit works normally; an eligible blocked/escalated successor can itself be revisited.
-Content admission finishes before taking the locks. Inside the origin Pause
-and move guards the writer rechecks the flagged path, owner, admitted brief
-and selection, hold and child eligibility. `insert_revisit_task_uncommitted`
+Content admission finishes before taking the locks. The final synchronous
+section takes the canonical roster before the origin Pause, move and database
+guards. The writer reloads selection and rechecks the flagged path, admitted
+brief, hold and child eligibility. The predecessor must have proven ordinary
+ownership even when terminal and exempt from closure. Missing or conflicting
+ownership refuses the request before insertion. `insert_revisit_task_uncommitted`
 checks the live successor chain. One `BEGIN IMMEDIATE` transaction includes
 the new root, ownership, applicable creation receipt, both revisit links,
 eligible family closures and their citations. A cancellation that won first

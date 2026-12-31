@@ -16,8 +16,12 @@ dispatcher prompt needs a shorter preview. See the
 for changes to the original design below.
 **THR-461.** Ordinary diagnostic escalation preserves the reason-only receipt.
 Thread delivery pairs the committed episode with its original root result.
-A later result cannot replace the trigger. Resolution or a newer episode
-suppresses the stale post. See [ordinary interruptions](../agent-guides/contracts/task-orchestration.md#ordinary-interruptions-thr-461).
+A later result cannot replace the trigger. For ordinary root escalation
+the local writer rechecks the episode, agent and session, original dispatch,
+open thread and dispatcher membership. A resolution that commits first
+suppresses the stale post. Message, cap, invocation and audits commit as
+one unit before queue delivery. External notification remains separate.
+See [ordinary interruptions](../agent-guides/contracts/task-orchestration.md#ordinary-interruptions-thr-461).
 
 **Origin:** Founder-reported gap on tourism-org THR-016 (2026-06-06): `TASK-893` (EH Phase-2 deploy) was dispatched from THR-016, escalated to `blocked/escalated`, and the daemon sent the Feishu escalation notification — but nothing appeared in THR-016. The founder watches the thread and expected the escalation to surface where the conversation lives.
 

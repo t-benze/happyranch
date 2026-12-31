@@ -15,6 +15,12 @@ the step with one ordered IDs/outcomes/trigger receipt. Installed Pause
 commits the new SID and journal together. The separate direct path clears
 the previous SID before binding. Duplicate hints grant no second claim.
 
+For an accepted ordinary recovery wait, the park writer also commits the
+completion report and consumes the recovery ledger. Inline exit leaves
+the receipt to that writer so an interrupted park can retry from the
+accepted callback. Startup matches a historical SQL NULL summary to the
+reconstructed empty string without modifying the result or relaxing identity.
+
 An older binary could retain IDs after resume. Only an otherwise winning
 ordinary root claim can clear spent bytes. Require the canonical distinct
 list, ordered park and resume receipts, matching owner and excerpt, blocked

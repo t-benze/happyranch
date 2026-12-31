@@ -1,3 +1,17 @@
+# Ordinary interruptions · 2026-12-31
+
+The [THR-461 model](README.md#ordinary-interruptions-thr-461) passed all ten
+invariants at depth 19 with 46,074 generated and 8,986 distinct states.
+TLC 2.19 used the pinned jar on Java 21.0.13.1 with one worker, seed 1
+and fingerprint 0. Separate scratch copies produced the following
+counterexamples with the same configuration. The checked model was unchanged.
+
+| Deliberate model change | Invariant violated | Exit | Depth |
+| --- | --- | --- | --- |
+| Commit the recovery park without consuming the callback | RecoveryReceipt | 12 | 7 |
+| Allow a stale local thread post | CurrentPost | 12 | 12 |
+| Allow revisit of an unclassified terminal predecessor | Links | 12 | 16 |
+
 # Founder cancellation during unresolved preparation — 2026-12-23
 
 TASK-23330 used the [pinned TLC recipe](README.md#run-tlc) with TLC 2.19

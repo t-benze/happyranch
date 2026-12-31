@@ -3,8 +3,9 @@ EXTENDS Naturals, FiniteSets
 
 \* Two consumers saw the same input. Revisit requests use two aliases of P.
 \* The writer can lose a staged prefix, including the entire proposed change.
-Kinds == {"park", "resume", "spent", "diagnostic", "cancel", "point", "revisit"}
+Kinds == {"park", "resume", "spent", "diagnostic", "cancel", "point", "revisit", "post"}
 Claim == {"park", "resume", "spent", "diagnostic"}
+Recovery == {"park", "diagnostic"}
 Actors == {"a", "b"}
 VARIABLES kind, change, owner, tried, draft, rows, receipts, published, lost,
           winner, failed, recovered
@@ -22,7 +23,9 @@ Changes ==
     CASE kind \in Claim -> {"sid", "step", "cancel", "owner", "C", "held",
                             "generation", "unready", "uncertain"}
       [] kind = "revisit" -> {"cancel", "continue", "held", "child", "path",
-                              "transitive", "familyResolved", "owner"}
+                              "transitive", "familyResolved", "owner", "unclassifiedTerminal"}
+      \* A linked post starts after escalation and an outside snapshot.
+      [] kind = "post" -> {"continue", "newEpisode", "owner", "dispatch", "archive"}
       [] OTHER -> {"branchTerminal", "targetTerminal", "mixed"}
 
 Interfere ==
@@ -34,6 +37,7 @@ Interfere ==
 Eligible ==
     CASE kind \in Claim -> change \in {"same", "uncertain"}
       [] kind = "revisit" -> change \in {"same", "cancel", "familyResolved"}
+      [] kind = "post" -> change = "same"
       [] OTHER -> change \in {"same", "branchTerminal"}
 
 \* Terminal intermediates cut the walk. A cancelled predecessor stays terminal.
@@ -45,10 +49,11 @@ Batch(a) ==
              (CASE change = "cancel" -> {"failed-cancelled"}
                 [] change = "familyResolved" -> {"P"}
                 [] OTHER -> {"P", "relative"})
-      [] kind = "park" -> {"parkAB"}
+      [] kind = "post" -> {"message", "cap", "invocation", "enqueueAudit"}
+      [] kind = "park" -> {"parkAB", "completion", "consumed"}
       [] kind = "resume" -> {"clearKind", "clearAB", "step", "binding", "outcomes"}
       [] kind = "spent" -> IF change = "uncertain" THEN {"step"} ELSE {"step", "clearAB"}
-      [] OTHER -> {"escalatedB", "reasonB"}
+      [] OTHER -> {"escalatedB", "reasonB", "completion", "consumed"}
 
 Begin(a) ==
     /\ owner = "-" /\ a \notin tried
@@ -103,9 +108,17 @@ Cut == kind \in {"cancel", "point"} =>
        /\ (change \in {"targetTerminal", "mixed"} => rows = {})
 SingleLive == Cardinality(rows \cap Actors) + (IF change = "transitive" THEN 1 ELSE 0) <= 1
 Links == kind = "revisit" /\ rows # {} =>
+         /\ change \notin {"owner", "unclassifiedTerminal"}
          /\ {"ownership", "forward", "back"} \subseteq rows
          /\ ("P" \in rows <=> change # "cancel")
          /\ ("relative" \in rows <=> change = "same")
+RecoveryReceipt == kind \in Recovery =>
+    /\ ("completion" \in receipts <=> "consumed" \in rows)
+    /\ ("consumed" \in rows <=> "parkAB" \in rows \/ "escalatedB" \in rows)
+CurrentPost == kind = "post" /\ rows # {} =>
+    /\ change = "same"
+    /\ {"message", "invocation", "cap"} \subseteq rows
+    /\ "enqueueAudit" \in receipts
 AfterCommit == (published \cup lost \cup recovered) \subseteq ({winner} \cap Actors)
                /\ published \cap lost = {} /\ recovered \subseteq rows
 =============================================================================

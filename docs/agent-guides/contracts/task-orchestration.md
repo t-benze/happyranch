@@ -91,6 +91,9 @@ task. The ordinary claim still arbitrates duplicate deliveries.
 ## Ordinary interruptions (THR-461)
 
 The consumer checks a current result against the task, owner, step and session.
+For a stored job wait or root escalation, SQL NULL in `output_summary`
+matches the reconstructed empty string. Other text must match exactly.
+Consumption leaves the original result unchanged.
 Job parking and its `task_blocked_on_jobs` receipt commit together. A winning
 all-terminal resume clears both wait fields to SQL NULL in the claim writer.
 Its `task_resumed_from_jobs` receipt keeps the ordered IDs, terminal outcomes
@@ -102,12 +105,18 @@ cannot consume the old blocking result as a new decision. See the
 For a root report with an omitted decision, the parser's current diagnostic
 becomes both the note and the sole `reason` in the escalation receipt in one
 transaction. The ordinary decision audit can already exist on retry.
-Structured escalations keep their result and session fields. Accepted recovery
-also commits its completion receipt and ledger consumption. Only the winner
+Structured escalations keep their result and session fields. For an accepted
+ordinary recovery park or root escalation, the disposition writer commits
+the completion receipt and ledger consumption together. Inline return must
+leave that receipt to the writer. An abort leaves the callback accepted for
+retry. Policy-specific attribution retains its own checks. Only the winner
 can notify after commit. A linked thread uses the winning audit ID and the
 corresponding root result, even if a later result arrives before delivery.
-A replacement episode suppresses the stale post. Recovery promises no replay
-of external notices.
+The local thread writer checks the episode, agent, session, original dispatch
+and open dispatcher membership before appending. It commits the SYSTEM message,
+any cap extension, invocation and receipts together. A prior resolution or
+replacement makes the stale post inert. Queue publication follows release.
+Recovery promises no replay of external notices.
 
 ## Founder cancellation and delegated parent wake
 
