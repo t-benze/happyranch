@@ -242,9 +242,15 @@ files, Claude Desktop and scheduled pickup remain deferred; the Web UI
 
 ### Thread guest Web UI (slice 4)
 
-The thread detail rail adds **Invite external agent** beside Invite participant,
-and a **Guests** group under the agents. Each seat shows the daemon's label, its
-state (invited / joined / listening / ended), its expiry, "read to #n · m new"
+The build-time flag `thread_guest_invite_ui` defaults to on in development and
+off in production. When enabled, the thread detail rail offers **Invite external
+agent** beside **Invite participant** on open local threads. When disabled, the
+guest invitation dialog and Organization setup section never mount, and invited
+seats have no **New code** action. **Invite participant** works in both modes.
+
+The **Guests** group stays under the agents in both modes. Each seat shows
+the daemon's label, state (invited / joined / listening / ended), expiry,
+"read to #n · m new"
 (m counts loaded messages above the larger of `last_read_seq` and the seat's
 read floor `read_from_seq - 1`, so a from-now seat never counts history from
 before its invite) and when it was last active. "listening" shows while the
@@ -253,8 +259,8 @@ reads and waits publish no thread event, so while the open thread has a seat
 that has not ended, the thread detail refetches every 10 seconds (paused while
 the page is hidden) to refresh cursor, count, last active and listening. **Copy
 nudge** (joined seats) copies the fixed English prompt `Check HappyRanch thread
-THR-n for new messages and respond.`. **New code** (invited seats) and
-**Revoke** (any seat that has not ended) call the existing seat routes. The
+THR-n for new messages and respond.`. **New code** (invited seats with invitations
+enabled) and **Revoke** (any seat that has not ended) call the existing seat routes. The
 invite dialog, a pending seat action and its error belong to the org/thread
 they started on: navigating to another thread closes the dialog, clears the
 error and drops a late New code result. Errors are held as catalog keys and
@@ -270,7 +276,8 @@ state.
 
 When the app's active target is a remote Host (`useRemoteHost`), Invite external
 agent, New code and Revoke are not rendered. The seat list, Copy nudge and a
-short "only on this computer" note stay.
+short "only on this computer" note stay. With invitations disabled, the note
+only explains where to revoke guest access.
 
 Messages with a `guest:G-n` speaker show the seat label, a `guest` badge and
 the Avatar `guest` tone (attention-soft). Inbox rows show `Guest G-n` for a
@@ -286,8 +293,9 @@ since_seq cursor alone. Other null-seq events, such as `decline_status`, are
 still ignored. Join and expiry publish a seq-bearing system event, which the
 existing invalidate path already refetches.
 
-Settings ▸ Organization ▸ Desktop app guests shows read-only text for Codex
-desktop: the `guests setup` command, `<runtime>/orgs/SLUG/guests/codex_desktop/`
+With invitations enabled, Settings ▸ Organization ▸ Desktop app guests shows
+the Codex desktop setup instructions. These include the `guests setup` command,
+`<runtime>/orgs/SLUG/guests/codex_desktop/`
 and the config stanza. The stanza uses the page's own loopback port when the
 daemon serves the page, else 8765. It calls no route. All strings ship in `en`
 and `zh-CN`.

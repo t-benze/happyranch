@@ -13,5 +13,10 @@
     "purpose": "Show Settings › Task attributes (custom task attribute definitions management: list, create/edit, detail with version history, archive) in the web Settings sub-navigation and the desktop Settings dialog, and the Task detail › Attributes card with its value editor and history (PR7). Also gates the Tasks list attribute filters.",
     "owner": "engineering_manager",
     "removal_condition": "Remove after the founder confirms v1 release acceptance."
+  },
+  "thread_guest_invite_ui": {
+    "purpose": "Show external agent invitations, replacement codes and desktop guest setup instructions.",
+    "owner": "engineering_manager",
+    "removal_condition": "Remove once thread guest invitations are accepted for release and permanently enabled, or retired."
   }
 }

@@ -133,6 +133,11 @@ All [V].
 
 ## 4. User experience [D]
 
+The web invitation and setup UI in sections 4.1–4.2 requires the build-time
+`thread_guest_invite_ui` flag (on by default in development, off in production).
+Local builds accept a `features.local.json` override. Production builds ignore it.
+The flag leaves CLI commands, API routes and existing guest data unchanged.
+
 ### 4.1 One-time setup per app
 
 ```
@@ -663,6 +668,12 @@ the detail every 10 seconds while a seat has not ended, so read position,
 new count, last active and listening update without a post. Strings live in the typed
 locale catalogs (`web/src/lib/i18n/locales/en.ts`, `zh-CN.ts`);
 `features/threads/strings.ts` only re-exports error helpers.
+
+With `thread_guest_invite_ui` off, omit **Invite external agent** and **New code**
+and never mount the invitation dialog or Settings setup section. The remote
+note then covers only revocation. **Invite participant**, guest seats, message
+attribution, events, **Copy nudge** and permitted **Revoke** remain unchanged.
+With the flag on, the full UI below is available under the existing access rules.
 
 - Participants rail: **Invite external agent** button; guest seats listed under the
   agents in their own "Guests" group, each with label, state (invited / joined /
