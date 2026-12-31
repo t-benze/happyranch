@@ -3934,6 +3934,10 @@ thread with a current dispatcher, without another row or duplicate queued
 delivery, and never remints a consumed token.
 Self-only and same-team authority remain. See [threads contracts](contracts/threads-and-naming.md).
 
+The [ordinary Founder Continue transaction](contracts/task-orchestration.md#founder-continue-thr-461)
+binds a pending transition to one escalation episode. Only its committed
+winner can publish that wake. This adds no thread resolution authority.
+
 Both served resolution contracts — `POST /tasks/{task_id}/resolve-escalation`
 and `POST /threads/{thread_id}/resolve-escalation` — return the stable `410`
 error code `retired_autonomous_continuation` when a former THR-166 envelope is

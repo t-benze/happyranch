@@ -562,6 +562,28 @@ states, 1,161 distinct at depth 10, exit 0. Treating acceptance alone as
 typed evidence violated `Evidence`. Reading full history unconditionally
 after Continue violated `Resolution` in the pending state.
 
+## Founder Continue (THR-461)
+
+`FounderContinue.tla` and `founder-continue.cfg` cover the
+[ordinary resolver](../../../agent-guides/contracts/task-orchestration.md#founder-continue-thr-461).
+Request A observes an escalation with ID 1 or no receipt (0). While it
+waits, a fresh Continue, Cancel or Supersede can win. Episode 2 follows
+a claim or an audit-only replacement with an identical task. A row edit
+and unrelated progress are separate inputs. The model isolates one
+blocker at a time, including hold, cancellation stamp, live child,
+generation, damaged evidence, v1, recovery and specialized ownership.
+
+`Write` is the guarded transaction. An INSERT or COMMIT failure leaves
+the previous durable state available for retry. Release precedes normal
+publication. Recovery can rediscover committed work after a cut.
+Five invariants check the winning snapshot and guards, coupled state and
+receipt, winner identity, rollback, and publication/claim ordering.
+With the pinned command below and `-config founder-continue.cfg FounderContinue`,
+TLC 2.19 on Java 21.0.13.1 generated 4,198 states, 2,000 distinct at
+depth 12, no errors, exit 0. This finite safety check abstracts SQLite,
+lock scheduling, ownership validation and queue mechanics. It proves
+neither eventual delivery nor external exactly-once execution.
+
 ## Run TLC
 
 `ProducerRecovery.tla` / `producer-recovery.cfg` model the #2087 startup recovery

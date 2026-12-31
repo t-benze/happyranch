@@ -832,6 +832,13 @@ rollback and historical-task silence during queue attachment/new events. It is
 outside retired Python units and skipped general integration, and adds no CI
 trigger or required check.
 
+The same dispatcher file covers ordinary Founder Continue (THR-461 C01–C08),
+including competing writers, equal-row episodes, hold and turn fences,
+rollback, publication and startup rediscovery. For a short selection use
+explicit nodes, for example
+`uv run --frozen pytest scripts/test_thread_supersede_dispatcher.py::test_continue_c08_rollback -v --tb=short`.
+Use a durable job for the full file when it may exceed a minute.
+
 ## Installed Draft history (THR-436)
 
 Run the focused selections serially in the private schema venue. Both Python

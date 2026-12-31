@@ -3411,6 +3411,10 @@ private snapshot without usable result evidence, even on repeated reads.
 An existing v2 attempt keeps its policy disposition. No decoding failure
 creates another result or supplies proof of success.
 
+[Founder Continue](contracts/task-orchestration.md#founder-continue-thr-461)
+checks the exact episode and eligibility under the same writer that commits
+the pending task and its resolution receipt. Publication follows lock release.
+
 Founder Continue permits ordinary readmission after settlement when no
 active v1 continuation envelope, reserved v2 generation or accepted recovery
 still owns the turn. A valid Continue clears the old producer's zombie flag
