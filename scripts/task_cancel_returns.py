@@ -555,7 +555,7 @@ async def race(org: OrgState, client: httpx.AsyncClient, case: str, leaf: bool, 
         [claim] = claims
         assert lookups[-1][:4] == (tid, agent, r1["session_id"], r1["id"])
         assert claim.result_row_id == r1["id"] and claim.step == 1 and claim.current_session_id == r1["session_id"]
-        escalation.assert_called_once_with(tid, reason=reason, escalation_claim=claim)
+        escalation.assert_called_once_with(tid, reason=reason, escalation_claim=claim, structured=True)
         notice.assert_called_once()
         task = tasks()[tid]
         assert task["status"] == "escalated" and task["note"] == reason

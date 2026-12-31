@@ -3581,6 +3581,7 @@ def _eligible_fences(
         passed=current.active_chain is None
         and current.active_fanout is None
         and current.blocked_on_job_ids is None
+        and not orch._db.authority_v1_job_veto(current.id)
     )
     org_cap = _current_budget_ceilings(orch)
     budget_ok = org_cap <= 0 or current.revision_count < org_cap
