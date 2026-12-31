@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 from functools import partial
 import hashlib
+import json
 import sqlite3
 from typing import Any
 from weakref import ref
@@ -88,11 +89,80 @@ def drain_record(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, b
     return raw.decode()
 
 
+def _repositories(conn: sqlite3.Connection, run: dict, visit: dict, link: dict,
+                  budget: _ReadBudget, *, worker: Any = None) -> str | None:
+    """Check every original stream, including the reverse edge from the step."""
+    from runtime.infrastructure.db.tasks import repository_preparation_closed
+    from runtime.workflows.coding_authority_history import _bounded_rows, _decoded
+
+    custody = link['custody']
+    streams: dict[str, list[dict]] = {}
+    requests = set()
+    original = None
+    total = 0
+    digest = hashlib.sha256()
+    rows = _bounded_rows(conn, 'audit_log', ('id', 'agent', 'action', 'payload'),
+        (('integer',), ('text',), ('text',), ('text',)), budget,
+        where="task_id=? AND substr(action,1,22)='repository_preparation'", args=(visit['task_id'],),
+        selected_index='idx_audit_log_task_id', maximum=4096, value_limit=16384)
+    with closing(rows):
+        for row in rows:
+            ordinal, agent, action, raw = row[:4]
+            size = len(raw.encode())
+            total += size
+            _require(total <= 2 * 1048576 and 0 < ordinal < link['intent'] and 'stop' in link
+                     and agent == visit['principal'] and action == 'repository_preparation', _CONFLICT)
+            budget.reserve(24 * size + 512)
+            try:
+                value = json.loads(raw)
+                _decoded(value, budget)
+                _require(type(value) is dict and json.dumps(value) == raw, _CONFLICT)
+                owner = value['owner']
+                if original is None:
+                    original = owner
+                _require(owner == original and owner['kind'] == 'task' and owner['org'] == run['org_slug']
+                    and owner['scope'] == visit['task_id'] and owner['agent'] == agent
+                    and _digest([owner['invocation_id'], owner['session_id']]) == custody['owner'], _CONFLICT)
+                if value['phase'] == 'intent':
+                    _require(value['request_ref'] not in requests, _CONFLICT)
+                    requests.add(value['request_ref'])
+                key = value['obligation']
+                streams.setdefault(key, []).append(value)
+                if worker is not None and value['phase'] == 'closed':
+                    # The host starts its own attempt after refresh. Match the
+                    # entire original repository binding, including its attempt.
+                    evidence = worker._repository_preparations[key]
+                    _require(evidence is worker.move_reservation.repository_evidence[key]
+                        and evidence.owner is worker and evidence.worker_returned and evidence.closed
+                        and not evidence.uncertain and not evidence.pending and evidence.binding == owner
+                        and evidence.repository == value['repository'] and evidence.obligation == key
+                        and evidence.sequence == len(streams[key]) and evidence.last_receipt == ordinal, _CONFLICT)
+                digest.update(_bytes([ordinal, value]))
+            except (TypeError, KeyError, RecursionError, json.JSONDecodeError):
+                _require(False, _CONFLICT)
+    obligations = dict.fromkeys(streams, True)
+    _require(custody['repositories'] == dict(count=len(streams), digest=_digest(obligations)), _CONFLICT)
+    for events in streams.values():
+        budget.work(len(events))
+        try:
+            complete = repository_preparation_closed(events)
+        except (ValueError, TypeError, KeyError):
+            complete = False
+        _require(complete and events[-1]['phase'] == 'closed' and events[-2]['phase'] == 'outer_closed', _CONFLICT)
+        repository = events[0]['repository']
+        raw = json.dumps(repository, sort_keys=True, separators=(',', ':')).encode()
+        effect = dict(path=repository['path'], disposition='retained', receipt=hashlib.sha256(raw).hexdigest())
+        retained = events[-2]['inventory']['retained']
+        budget.work(len(retained))
+        _require(effect in retained, _CONFLICT)
+    return digest.hexdigest() if streams else None
+
+
 def _retirement(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, budget: _ReadBudget,
                 before: int) -> tuple[str, int, str] | None:
     """Read the tail of the chain validated by validate_clock in this same snapshot."""
     from runtime.workflows.sequential_business_hold import generic_closed_visit
-    from runtime.workflows.sequential_cancel_close import CancelCloseError, _journal, _no_admission, _root
+    from runtime.workflows.sequential_cancel_close import CancelCloseError, _journal, _root, _unadmitted_task
     from runtime.workflows.sequential_refusals import HistoryRefusal
 
     custody = link.get('custody')
@@ -111,7 +181,7 @@ def _retirement(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, bu
              and generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
                  == dict(kind='never_launched', result_id=None), _CONFLICT)
     try:
-        task = _no_admission(conn, visit, budget)
+        task = _unadmitted_task(conn, visit, budget)
         root = _root(conn, task, budget)
         _, generation = _journal(conn, run['org_slug'], task, root, budget, retired_owner=custody['owner'])
     except CancelCloseError:
@@ -120,6 +190,16 @@ def _retirement(conn: sqlite3.Connection, run: dict, visit: dict, link: dict, bu
     # Other owners may still update this journal. Bind only the original
     # commitment, native step and exact retirement, never unrelated entries.
     proof = [link, task, root, row[0], row[1]]
+    try:
+        repositories = _repositories(conn, run, visit, link, budget)
+    except HistoryRefusal as exc:
+        # Withhold positive closure without preventing the original deadline
+        # from expiring. Replay of an existing witness still requires equality.
+        if exc.code == _CONFLICT:
+            return None
+        raise
+    if repositories is not None:
+        proof.append(repositories)
     if 'stop' in link:
         from runtime.workflows.sequential_cancel_clock import _receipts, _RETURNED
         returned = _receipts(conn, visit['task_id'], budget).get(_RETURNED)
@@ -275,6 +355,8 @@ def _original(dispatcher: Any, conn: sqlite3.Connection, owner: dict, inv: Any, 
             == _digest([inv.identity, inv.session_id]) and custody['generation'] == entry['generation']
             and custody['repositories'] == dict(count=len(reservation.repository_obligations),
                 digest=_digest(reservation.repository_obligations)), _CONFLICT)
+        if retired and reservation.repository_obligations:
+            _repositories(conn, run, visit, link, budget, worker=inv)
     with closing(conn.execute('SELECT 1 FROM jobs WHERE task_id=? LIMIT 1', (key,))) as rows:
         budget.candidate()
         _require(rows.fetchone() is None, _CONFLICT)

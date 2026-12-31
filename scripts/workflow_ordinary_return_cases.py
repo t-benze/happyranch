@@ -5,6 +5,7 @@ import asyncio
 import base64
 from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -65,7 +67,7 @@ with guardian_test_scope():
 """
     flags = ['--pr2-classic'] if shell['pr2_classic'] else []
     failures = []
-    groups = ([('resume',), ('pause',), ('landed',), ('unlaunched',), ('linked',)] if usage else
+    groups = ([('resume',), ('pause',), ('landed',), ('unlaunched',), ('linked',), ('manager_return',)] if usage else
               [('ordinary',), ('intact',), ('periodic',), ('lose', 'boot')])
     for phases in groups:
         with tempfile.TemporaryDirectory(prefix='ordinary-return-') as scratch:
@@ -101,7 +103,21 @@ def _initialize(shell: dict, home: Path, mode: str) -> None:
     with closing(shell['initialize_fresh_org_database'](paths.db_path, expected_org_slug='scratch')) as db:
         shell['initialize_fresh_reviewer_agents'](paths, db)
     binary = home / 'private-codex'
-    binary.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
+    if mode == 'manager_return':
+        # Exercise the actual built-in parser on a clean return. Only a digest
+        # crosses back from the private executable, never the prompt.
+        binary.write_text("""#!/usr/bin/env python3
+import hashlib, json, sys
+received = sys.stdin.buffer.read()
+provider = '10000000-0000-4000-8000-000000000002'
+if 'resume' in sys.argv:
+    assert sys.argv[1:4] == ['exec', 'resume', provider]
+    assert b'work already performed' in received and b'Do not continue implementation' in received
+print(json.dumps(dict(type='thread.started', thread_id=provider)))
+print(json.dumps(dict(type='turn.completed', received=hashlib.sha256(received).hexdigest())))
+""")
+    else:
+        binary.write_text('#!/bin/sh\nexec /bin/sleep 30\n')
     binary.chmod(0o700)
     set_binary('codex', validate_binary(str(binary)))
     (home / 'daemon.token').write_text('synthetic-setup-founder')
@@ -160,6 +176,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         f.source = task
         action = f.actions.pop(0)
         if action == 'start':
+            assert not f.snapshots and not f.deliveries
             body['decision'] = await shell['dr_compose'](f)
         elif action == 'wait':
             notice, = f.conn.execute('SELECT run_id,notification_id FROM workflow_seq_inbox')
@@ -170,7 +187,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         else:
             assert action == 'done' and task.orchestration_step_count == f.step + 1
             if f.phase != 'ordinary':
-                assert f.snapshots.count(sid) == 1
+                assert sid not in f.snapshots and f.deliveries[sid][0] == f.previous
                 assert classify_task(f.db, task_id, org_slug='scratch').kind == 'seq_source_wait_set'
                 with f.db.coherent_read_view() as conn:
                     page = sequential_initiator.delivered_page(conn, task_id, agent, sid)
@@ -194,8 +211,21 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         body['output_summary'] = shell['s4bytes'](dict(format='workflow-sequential-callback@2',
             outcome=OUTCOMES[action], content_base64=base64.b64encode(b'{"synthetic":true}').decode(),
             findings=[])).decode()
+    if task_id == f.parent and f.phase != 'ordinary' and action != 'start':
+        prior, staged = f.deliveries[sid]
+        assert prior != sid and sid not in f.snapshots
+        with f.db.coherent_read_view() as conn:
+            committed = sequential_initiator.delivered_page(conn, task_id, agent, sid)
+        rendered = prompt.split('Workflow events (stored delivery for this session):\n', 1)[1]
+        delivered = json.loads(rendered.splitlines()[0])['page']
+        canonical = [{k: v for k, v in item.items() if k not in ('run_number', 'display_id')}
+                     for item in delivered['notifications']]
+        assert dict(delivered, notifications=canonical) == committed
+        assert staged == [item['notification_id'] for item in committed['notifications']]
     response = await f.client.post(API + '/' + task_id + '/completion', headers=f.auth, json=body)
     assert response.status_code == 200, (action, response.status_code)
+    if action == 'start':
+        assert f.snapshots == [sid] and not f.deliveries
     row, = f.conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? AND session_id=?',
         (task_id, agent, sid))
     assert type(row[0]) is int
@@ -266,11 +296,14 @@ def _check_consumption(f: Any, child: str) -> None:
 
 
 def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
+    from runtime.orchestrator.executors import _run_command
     loop = asyncio.get_running_loop()
     queue = f.queue
     get, consume, put = queue._queue.get, queue._consume, queue._queue._put
     delegate = f.db.try_delegate
     snapshot = sequential_initiator.snapshot_delivery
+    admission = sequential_initiator.admission_delivery
+    f.deliveries = {}
     f.permits = asyncio.Semaphore(0)
     f.retired = asyncio.Queue()
     f.errors = []
@@ -333,8 +366,21 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
     def observe_snapshot(conn: Any, parent: str, agent: str, sid: str, **kwargs: Any) -> Any:
         assert conn.in_transaction
         result = snapshot(conn, parent, agent, sid, **kwargs)
+        assert not f.snapshots and not result['notifications']
         f.snapshots.append(sid)
         return result
+
+    @contextmanager
+    def observe_admission(conn: Any, predecessor: Any, agent: str, sid: str):
+        assert conn.in_transaction and predecessor.id == f.parent and agent == MANAGER
+        assert sid not in f.deliveries and sid != predecessor.current_session_id
+        with admission(conn, predecessor, agent, sid):
+            assert f.db.get_task(f.parent) == predecessor
+            keys = [row[0] for row in conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries '
+                'WHERE initiator_task_id=? AND session_id=? ORDER BY notification_id', (f.parent, sid))]
+            yield
+        assert conn.in_transaction and f.db.get_task(f.parent).current_session_id == sid
+        f.deliveries[sid] = (predecessor.current_session_id, keys)
 
     def provider(cmd: Any, workspace: Path, session_id: str, timeout_seconds: int, **kwargs: Any) -> ExecutorResult:
         from runtime.adapters.codex import CodexAdapter
@@ -345,6 +391,24 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
             worker = f.phase == 'ordinary' and (task in f.children or linked)
             recovery = f.org.sessions.is_recovery_session(task, agent, session_id)
             usage = None
+            if f.mode == 'manager_return' and f.snapshots:
+                assert task == f.parent and agent == MANAGER
+                dispatch = kwargs['task_dispatch']
+                assert dispatch.profile.kind == 'builtin' and type(dispatch.executor) is CodexExecutor
+                assert type(dispatch.adapter) is CodexAdapter and tuple(cmd) == dispatch.argv
+                assert Path(cmd[0]) == Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex'
+                assert tuple(kwargs['running'].process.args) == dispatch.argv
+                prompt = kwargs['input_text']
+                result = _run_command(cmd, workspace, session_id, timeout_seconds, **kwargs)
+                assert result.provider_launched and result.returncode == 0 and result.success
+                assert result.agent_session_id == f.provider_id
+                assert hashlib.sha256(prompt.encode()).hexdigest() in result.stdout_tail
+                assert session_id in prompt and '=== BLOCKED-JOBS-RESULTS (system) ===' not in prompt
+                assert ('resume' in cmd) == recovery
+                f.launches.append(session_id)
+                asyncio.run_coroutine_threadsafe(
+                    _manager_report(f, session_id, prompt, recovery), loop).result(20)
+                return result
             if worker:
                 dispatch = kwargs['task_dispatch']
                 assert dispatch.profile.kind == 'builtin' and type(dispatch.executor) is CodexExecutor
@@ -404,6 +468,7 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
     stack.enter_context(patch.object(queue, '_consume', dispatch))
     stack.enter_context(patch.object(f.db, 'try_delegate', spawn))
     stack.enter_context(patch.object(sequential_initiator, 'snapshot_delivery', observe_snapshot))
+    stack.enter_context(patch.object(sequential_initiator, 'admission_delivery', observe_admission))
     stack.enter_context(patch('runtime.orchestrator.executors._run_command', provider))
     f.child_wake = stack.enter_context(patch.object(run_step, '_enqueue_parent_if_waiting',
         wraps=run_step._enqueue_parent_if_waiting))
@@ -432,7 +497,7 @@ async def _advance(f: Any, action: str, *, drop: bool = False) -> None:
     _idle(f)
     assert len(f.entries) == before + int(not drop), (action, task_id, f.db.get_task(task_id).status)
     if drop:
-        assert task_id == f.parent
+        assert task_id == (f.ids.visit_task_id if f.mode == 'manager_return' else f.parent)
         return
     actual, owner, sid, result_id = f.entries[-1]
     assert (actual, owner) == (action, task_id)
@@ -622,6 +687,131 @@ async def _without_callback(f: Any, child: str) -> None:
     _idle(f)
 
 
+async def _manager_report(f: Any, sid: str, prompt: str, recovery: bool) -> None:
+    from scripts.workflow_source_page_cases import report_failure
+    task = f.db.get_task(f.parent)
+    assert task.current_session_id == sid and task.orchestration_step_count == f.step
+    with f.db.coherent_read_view() as conn:
+        page = sequential_initiator.delivered_page(conn, f.parent, MANAGER, sid)
+        assert not conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications').fetchone()
+    notice, = page['notifications']
+    key = notice['notification_id']
+    assert notice['run_id'] == f.ids.run_id and notice['cause'] == 'Shutdown unconfirmed'
+    assert page['cursor'] == key
+    if not recovery:
+        assert f.deliveries == {sid: (f.snapshots[0], [key])}
+        rendered = prompt.split('Workflow events (stored delivery for this session):\n', 1)[1]
+        item, = json.loads(rendered.splitlines()[0])['page']['notifications']
+        assert {k: v for k, v in item.items() if k not in ('run_number', 'display_id')} == notice
+        f.notice, f.origin = notice, sid
+        f.progress = await report_failure(f, sid, notice)
+        assert f.db.get_latest_task_result(f.parent, MANAGER, sid) is None
+        return  # clean exit with progress but no completion
+
+    assert notice == f.notice and f.deliveries[sid] == (f.origin, [key])
+    assert f.launches == [f.origin, sid] and sid != f.origin
+    assert f.db.get_latest_task_result(f.parent, MANAGER, f.origin) is None
+    assert 'Your previous turn ended without a HappyRanch completion callback' in prompt
+    assert 'Workflow events (stored delivery for this session)' not in prompt
+    claim, = f.conn.execute('SELECT origin_session_id,recovery_session_id,provider_session_id,'
+        'claimed_at,expires_at,state,accepted_result_id FROM task_completion_recoveries WHERE task_id=?', (f.parent,))
+    assert tuple(claim[:3]) == (f.origin, sid, f.provider_id) and tuple(claim[5:]) == ('claimed', None)
+    assert (datetime.fromisoformat(claim[4]) - datetime.fromisoformat(claim[3])).total_seconds() == 120
+    binding = load_session_policy_binding(db=f.db, task_id=f.parent, agent_name=MANAGER, session_id=sid)
+    body = dict(agent=MANAGER, session_id=sid, status='completed', confidence=80,
+                output_summary='Previously reported shutdown uncertainty and held conflicting work.',
+                manager_self_evaluation=_assessment(binding, f.parent, sid))
+    path = API + '/' + f.parent + '/completion'
+    denied = await f.client.post(path, headers=f.auth, json=dict(body,
+        decision=dict(action='delegate', agent=WORKER, prompt='new work')))
+    assert denied.status_code == 403 and denied.json()['detail']['code'] == 'recovery_purpose_forbidden'
+    assert f.db.get_latest_task_result(f.parent, MANAGER, sid) is None
+    f.wait = dict(action='workflow_wait', run_ids=[f.ids.run_id], consume_notifications=[key])
+    response = await f.client.post(path, headers=f.auth, json=dict(body, decision=f.wait))
+    assert response.status_code == 200
+    f.result = f.db.get_latest_task_result(f.parent, MANAGER, sid)
+    f.entries.append(('recover', f.parent, sid, f.result['id']))
+
+
+async def _manager_return(shell: dict, f: Any) -> None:
+    """Use S6b's private visit setup and the ordinary worker for both manager turns."""
+    from runtime.orchestrator.task_pause import DeferredRootPause, TaskInvocation
+    from runtime.workflows import sequential_cancel_clock as clocks
+    from scripts.workflow_source_page_cases import check_failure_receipt
+    run, = f.conn.execute('SELECT * FROM workflow_seq_runs')
+    f.ids = shell['dr_ids'](f, run)
+    f.batch_ids = (f.ids,)
+    await _advance(f, 'visit', drop=True)
+    shell['s6blaunch'](f, 0)
+    start = time.time_ns() // 1000
+    assert (await shell['founder_cancel_task'](f.ids.carrier_task_id,
+        shell['CancelBody'](rationale='private stop'), f.org))['ok']
+    upper = json.loads(shell['s6bclock'](f, f.ids, start)[1])['upper']
+    due = dict(upper, elapsed_us=upper['elapsed_us']+60000000, utc_us=upper['utc_us']+60000000)
+    with patch.object(clocks, '_sample', return_value=due):
+        await asyncio.to_thread(f.org.orchestrator._workflow_continuation.wake, f.parent)
+    f.step = f.db.get_task(f.parent).orchestration_step_count + 1
+    commit = TaskInvocation._commit_local
+    interrupted = []
+
+    def check_bind(inv: Any, ctx: Any = None) -> bool:
+        if inv.owner == 'recovery' and not inv.admitted:
+            assert inv.recovery_proof['origin_session_id'] == f.origin
+            assert inv.recovery_proof['provider_session_id'] == f.provider_id
+            assert inv.recovery_proof['origin_executor'] == 'codex'
+            assert not interrupted
+            claim = f.db._claim_task_completion_recovery_uncommitted
+            def competing(**kwargs: Any) -> bool:
+                # Writer fault only. The origin row and staged page must both
+                # roll back when the real claim sees an existing result.
+                f.db._insert_task_result(f.parent, MANAGER, f.origin, 'Late original', 80)
+                return claim(**kwargs)
+            try:
+                with patch.object(f.db, '_claim_task_completion_recovery_uncommitted', competing):
+                    commit(inv, ctx)
+            except DeferredRootPause as exc:
+                assert str(exc) == 'completion recovery no longer eligible'
+            else:
+                raise AssertionError('recovery overtook original result')
+            assert not inv.admitted and inv.recovery_deadline is None
+            assert f.db.get_latest_task_result(f.parent, MANAGER, f.origin) is None
+            assert inv.session_id not in f.deliveries
+            def abort() -> None:
+                assert f.db.get_task(f.parent).current_session_id == inv.session_id
+                assert f.deliveries[inv.session_id] == (f.origin, [f.notice['notification_id']])
+                raise InterruptedError('after recovery bind')
+            try:
+                with patch.object(inv, 'admission_effects', abort):
+                    commit(inv, ctx)
+            except InterruptedError as exc:
+                assert str(exc) == 'after recovery bind'
+                interrupted.append(inv.session_id)
+            else:
+                raise AssertionError('missing bind cut')
+            with shell['s5reopen'](f) as reader:
+                assert reader.execute('SELECT current_session_id FROM tasks WHERE id=?',
+                                      (f.parent,)).fetchone()[0] == f.origin
+                assert not reader.execute('SELECT 1 FROM task_completion_recoveries').fetchone()
+                assert not reader.execute('SELECT 1 FROM workflow_seq_inbox_deliveries WHERE session_id=?',
+                                          (inv.session_id,)).fetchone()
+            assert not inv.admitted and inv.recovery_deadline is None
+            del f.deliveries[inv.session_id]  # discard observation of the rolled-back staging
+        return commit(inv, ctx)
+
+    with patch.object(TaskInvocation, '_commit_local', check_bind):
+        await _advance(f, 'recover')
+    _, _, sid, result_id = f.entries[-1]
+    assert interrupted == [sid] and f.snapshots == [f.entries[0][2]]
+    with shell['s5reopen'](f) as reader:
+        row, = reader.execute('SELECT state,recovery_session_id,accepted_result_id FROM task_completion_recoveries')
+        assert tuple(row) == ('callback_consumed', sid, result_id)
+        assert not reader.execute("SELECT 1 FROM audit_log WHERE action='task_resumed_from_jobs'").fetchone()
+        assert [tuple(r) for r in reader.execute('SELECT session_id,notification_id FROM workflow_seq_inbox_deliveries '
+            'ORDER BY session_id')] == sorted((s, f.notice['notification_id']) for s in (f.origin, sid))
+    check_failure_receipt(shell, f, sid, f.wait, f.result, f.notice, f.progress)
+    print('PASS D6-R manager omission, provider resume, short pages and single receipt', flush=True)
+
+
 async def _prefix(shell: dict, f: Any) -> None:
     await _configure(shell, f)
     response = await f.client.post(API, headers=f.auth,
@@ -632,6 +822,9 @@ async def _prefix(shell: dict, f: Any) -> None:
     assert pending.status.value == 'pending' and pending.current_session_id is None
     if f.phase != 'ordinary':
         await _advance(f, 'start')
+        if f.mode == 'manager_return':
+            await _manager_return(shell, f)
+            return
         for node in OUTCOMES:
             await _advance(f, node)
         assert f.conn.execute('SELECT state FROM workflow_seq_runs').fetchone()[0] == 'finished'
@@ -835,6 +1028,8 @@ async def _arm(shell: dict, phase: str, scratch: str) -> None:
                 if phase != 'boot':
                     await _prefix(shell, f)
                     assert not shell['usage_failures'], shell['usage_failures']
+                    if mode == 'manager_return':
+                        return
                 if phase == 'lose':
                     (home / 'loss.json').write_text(json.dumps((f.parent, f.step, f.previous, f.children[0])))
                     return

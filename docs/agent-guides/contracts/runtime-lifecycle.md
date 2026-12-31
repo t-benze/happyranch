@@ -2118,7 +2118,13 @@ including human closes and returned or outstanding Stop attempts.
 A drain row alone cannot authorize reuse. Within one grant check, visit,
 run and event reads share charged column metadata on the same connection
 and ledger. Each original still requires its own linked events, receipts,
-native proofs and any late drain. The launch writer repeats the check
+native proofs and any late drain. At grant time the reader extracts the
+three clock values from each bounded elapsed receipt and regenerates
+the entire ordered record, including the previous digest. It charges the
+candidate, copies, sample fields and reconstruction against the same
+ledger. A missing or altered link fails the next comparison or the final
+witness. Settlement and history keep the full decoded replay.
+The launch writer repeats the check
 even when the queue reader just cleared that workspace. The probe and
 selected replays share the caller's read budget and deadline. An unavailable index,
 unreadable proof or exhausted budget cannot establish release.
@@ -2471,9 +2477,18 @@ still cannot identify a launched visit. The original supervisor must
 abandon its exact pending handle, confirm guardian closure, run the
 terminal hook and release that attempt's lease. The same worker must
 confirm empty scratch removal and descriptor close, complete its effect
-inventory and verify any original repository obligations. The registration
-audit binds these observations to the captured queue entry, reservation
-and Stop. A missing observation retains custody. Only a matching returned
+inventory and verify any original repository obligations. A returning
+worker can prove an exact closed inventory. The human close operation
+still excludes every repository preparation audit. For worker retirement,
+the reader checks the step, principal, invocation and reserved SID, original
+obligation set and order of each command stream through worker return,
+outer close and closure before the fence. The worker and reservation
+must share the original repository evidence. Its attempt precedes the
+host's first launch attempt on the same invocation. The retirement proof binds the
+ordered audit identities and contents. Missing closure or a different owner
+leaves custody unresolved. The registration audit binds these observations
+to the captured queue entry, reservation and Stop. A missing observation
+retains custody. Only a matching returned
 Stop and the full retirement chain qualify for release.
 
 After a safe outer cleanup, the journal writer rechecks ownership and
@@ -2511,7 +2526,14 @@ as timely confirmation. The outcome, event, human receipt and manager
 notice stay unchanged. This observation cannot issue Stop or start a retry.
 
 Workspace and worktree checks replay the original evidence before lifting
-the cancellation veto. Timely automatic confirmation suffices. After expiry
+the cancellation veto. The grant writer checks both the agent’s native
+steps and cancellation audits in one snapshot. It validates the original
+assignment, fence, terminal event and closure on the caller’s budget,
+including never-bound and pre-clock releases. It shares table descriptors
+only for that pass. A pre-clock Founder cancellation keeps its original
+timestamp. The reader measures the note, actor and escaped audit in bytes
+before acquiring them and requires the copies to agree.
+Timely automatic confirmation suffices. After expiry
 or human close, even physical retirement needs the committed drain. Neither
 path supplies workspace evidence for a never-admitted tree. Independent
 admission and tree protections still apply.

@@ -835,6 +835,12 @@ rollback and historical-task silence during queue attachment/new events. It is
 outside retired Python units and skipped general integration, and adds no CI
 trigger or required check.
 
+The recovered waits in `test_park_atomic` follow the two original jobs through
+terminal publication. Only the next ordinary admission records a resume.
+The test compares that ID in the committed Pause journal with the audit and
+checks that the original recovery still names the accepted blocked result.
+The launch is synthetic.
+
 The same dispatcher file covers ordinary Founder Continue (THR-461 C01–C08),
 including competing writers, equal-row episodes, hold and turn fences,
 rollback, publication and startup rediscovery. For a short selection use
@@ -957,8 +963,8 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
-| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. |
-| ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. |
+| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. Distinguishes the adoption snapshot from each subsequent admission under the predecessor SID. Compares staged and committed pages with intercepted command input, including empty pages. |
+| ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. The manager_return phase uses a private S6b visit and a deterministic local executable for the original manager and its provider resume. It compares stdin digests, both short stored pages, rollback after early binding, the original 120-second budget and a single result-bound acknowledgement. Progress and completion use the private ASGI fixture. Run only in the authorized process venue. |
 | successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Checks both completed visits and the retained engine-1 author, plus per-invocation task Usage on waits, replay, holds, cancellation, teardown and storage faults. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. The same selector pauses a real queue worker after shell registration and just before the preparation writer on Coding and retained Draft. Both manager and Founder cancellation must finish before any reservation, leave the journal and task inventory unchanged through worker return, and retire the exact queue owner and org attachment. After the journal commits, the selector repeats cancellation before live registration and after queue binding. It also cancels at dispatch and during the final queue check. It compares the original entry, reservation and repository inventory to the deferred event and audit, checks the two linked close receipts and verifies that direct finish refuses before reservation release. It rejects a substituted release owner, checks that the release audit links to the committed close only after actual removal, and compares the full inventory on duplicate observation and direct finish refusal before worker retirement. It requires a safe original cleanup, reservation removal and joined futures while the registered observer still reports incomplete shutdown. It checks the retirement audit after actual queue and attachment removal, the drain barrier during publication, refusal of a substituted release ID and read-only replay. After journal removal and again after reservation release, the worker waits for the settlement sweep to reach the finish writer and refuse early settlement. Reopening each snapshot without the worker checks refusal just before the deadline, failure at equality, retained custody and read-only replay. No backend is entered. After retirement the same cases check observation one microsecond before, at and one microsecond after the deadline, delayed finish, one member notice, read-only repeat and refusal of a missing retirement on replay. Holding the original worker through expiry or a timely human close checks passive drain discovery, unchanged business records and notice, exact replay, rejection of missing or damaged evidence, and both cancellation vetoes before and after clearance. A second history keeps the worker held while the non-root manager consumes the notice, completes and wakes its parent. The result, receipt and single consumption must survive late cleanup. Alongside the direct turn, the scheduled cleanup service runs on private SQLite snapshots from either side of the retirement commit. Two fresh org loads must keep custody without the last receipt or preserve one linked drain with it, without queue hints or active retries. Guest restart and independent worktree checks are separate. |
 | launch_refusals | Historical Draft and fresh Coding through the real queue with five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. The `launch`, `rediscovery` and `successor` cases check successful launch and outer settlement. |
@@ -6306,6 +6312,16 @@ event acknowledgement, readiness/final done with 262 retained settled
 children/carriers, pre-COMMIT dispatch refusal preserving an unfinished join,
 legacy-summary workflow callbacks retaining their parent barrier, and Resume
 republishing one ready wait-set initiator after a consumed paused wake.
+`blocked_job_wait_passthrough` also follows a job submitted before adoption
+through terminal publication, completion before parking, a lost wake and
+a rolled-back bind. Its separate spent-wait case checks that a cancellation
+notice arrives without earlier job outcomes. These cases use private job
+writers and synthetic native returns. They inspect constructed prompts,
+the manager's progress report and the single receipt and edge after a wait.
+An exact replay on reopen cannot write. An altered decision must fail.
+After the spent wait, duplicate publication yields one final manager turn
+with an empty page. A blocker without job IDs fails that non-root manager.
+The parent wakes after the independent sibling finishes.
 The queue-refusal case drains every member, retains a pending initiator event,
 and observes real closed queue admission retaining release intent, reopened
 admission publishing exactly once and acknowledging release, and coalesced
@@ -6873,14 +6889,22 @@ one indexed workspace probe per agent within the batch writer.
 This case uses synthetic native evidence and no provider.
 It also calls `release_cases` with zero and 236 elapsed checkpoints.
 After four verified releases it checks a new same-agent Start and a queued
-grant before and after reopening SQLite. Loss of the last proof must still
-stop a grant. `pending_cases` interrupts rejection of one original, loses
+grant before and after reopening SQLite. Separate histories use the released
+definition and the public plural completion route. They follow a new Start
+or a previously queued entry through the final session grant after four
+releases. Loss of proof after preparation must still stop a conflicting
+grant while another agent progresses. The whole-caller observations include
+elapsed time, outer database lock holds in seconds and cumulative and peak
+ledger charges for rows, bytes, work and SQL steps. Charged bytes include
+reserved copies. These observations do not measure physical memory traffic.
+`pending_cases` interrupts rejection of one original, loses
 the reply for another and reopens after parent closure. Each must have
 one authenticated rejection without execution or Stop. Busy root and DB
 locks must defer rejection. Two attachments with identical job IDs and a
 64-entry waiter list check independent cursor progress to every pending,
 running and waiter key within the discovery budget on each pass.
-It does not exercise public Start, daemon restart or owned execution.
+The public cases use private ASGI and synthetic original closure. They do
+not exercise daemon restart or executable input.
 
 PR1 targeted-cancel baseline extends that same S6b venue with
 `--s6b=selection_visit`, `selection_carrier`, `selection_source`,
@@ -7635,16 +7659,20 @@ It covers current SID/CLI audience, unchanged Founder-only task list, no-write
 traces, empty-page unfinished truth, addressed membership damage and the actual
 packaged CLI transport's bounded strict response parsing. Both layouts check
 the public run number and display ID against the stored rowid. A tagged v2
-manager claim stages the retained Held notice before replacing the SID,
-rolls back a substituted binding and verifies delivery after reopen.
+manager claim rejects untagged, stale and wrong-result attempts. It stages
+the retained Held notice before replacing the SID, rolls back a substituted
+binding after genuine generation settlement and verifies delivery after reopen.
 On eligible pending
 storage the same selector also runs five private S5 writer batches (8, 8, 8,
 8, 5) with synthetic producer closure. The S6 wait retains 32 Held notices
 with the shutdown failure arriving before or after the snapshot. A partial
 wait consumes only the last return and a sixth member in batch five returns
 below it after the snapshot. A control consumes all 32 ordinary returns.
-An ordinary fanout callback with synthetic completed children must repeat
-the original page at join. After the wait, the next admission must deliver
+An ordinary fanout callback with synthetic child returns must preserve the
+unfinished join and repeat the original page at join. Only the first batch
+uses the adoption snapshot. Later sessions use the actual admission writer.
+After a refused enqueue or lost publication the cold sweep must find the
+waiting source. After the wait, the next admission must deliver
 only the higher failure, include it in the prompt and consume it once.
 Checks cover read-only receipt replay on reopen, rollback on damaged wait
 records, refused callbacks and interruptions after receipt or snapshot writes.
@@ -7727,7 +7755,10 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --visit-jo
 ```
 
 Substitute one literal V01–V25 selector, including the separate V13a/b/c,
-V16a/b/c/d, V22dup/stop and V24a/b/c cases. The separate V21failure,
+V16a/b/c/d, V22dup/stop and V24a/b/c cases. V13a and V14 compare the
+original closure digest, native journal ID, later visit receipt, rotated
+binding and segment-only header. `--s6b=cancel_rotating_wait` checks
+cancellation before and after that binding for both actors. The separate V21failure,
 V21failure-rotated, V21failure-cancel and V21failure-rotated-cancel selectors
 exercise authentic native FAILURE after an accepted wait, on initial and rotated
 SIDs, through causal Hold or running cancellation. They require original

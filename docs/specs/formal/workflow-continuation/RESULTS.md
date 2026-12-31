@@ -62,3 +62,16 @@ The job exited 0 after checking each invocation's expected exit and invariant.
 | `current.cfg` | 0 | 17,617,690 | 1,828,726 | 37 | Invariants hold |
 | `negative-return.cfg` | 12 | 1,791 | 563 | 6 | Violates SourceFinalOnly |
 | `negative-sum.cfg` | 12 | 6 | 3 | 2 | Violates NoCountRefusal |
+
+### Initiator waiting on a job · 2026-12-31
+
+Pinned TLC 2.19, OpenJDK 21.0.13.1, one worker, seed 1, fingerprint 0.
+See `dev_agent/output/TASK-25077/model1.txt` for hashes and receipts.
+
+| Configuration | Exit | Generated / distinct | Observation |
+| --- | --- | --- | --- |
+| job-wait | 0 | 244 / 96 | Safety and eventual handling, depth 18 |
+| negative-job-header | 12 | 47 / 24 | JobSafety fails when SID 2 shows SID 1's receipt |
+| negative-job-wake | 13 | 129 / 51 | JobHandled fails with terminal C, SID 2 parked and F pending |
+| sole | 0 | 136 / 75 | Depth 21 |
+| delivery | 0 | 87 / 74 | Depth 33 |

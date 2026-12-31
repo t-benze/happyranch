@@ -4732,6 +4732,21 @@ ordinary decisions pass through to unchanged native handling without acknowledgi
 pending events. Their original native causes remain intact. Ordinary final done
 still rechecks dependencies inside that same writer.
 
+An initiator can wait on a persistent job it submitted before adoption.
+New job submissions still fail with `workflow_document_only`. A blocked
+callback neither consumes a notice nor advances the delivery cursor.
+A pending notice cannot release a job wait. The terminal hook, immediate
+check after parking and durable waiter scan all require terminal jobs
+owned by the same task and agent. They coalesce wake requests through the
+generation-aware queue. The ordinary writer repeats the ownership check.
+
+Installed Pause records the ordinary writer's resume audit ID in the same
+transaction as the new session and its addressed page. If admission fails,
+the old wait and page survive. Only the winning session gets that resume
+header. A plural Start records its own receipt and can leave the previous
+resume as the latest ordinary audit. A later notice-only session receives
+the notice without the earlier job outcomes.
+
 After other dependencies drain, a pending **Shutdown unconfirmed** notice
 blocks done even beyond the current page. HTTP 409
 `workflow_seq_workflow_shutdown_pending` rolls back the result and leaves the

@@ -18,6 +18,11 @@ WaitDependency ==
 HostReturn ==
     /\ host = "expected" /\ host' = "recovered"
     /\ UNCHANGED <<vars, frozen, retired, due, decision, released>>
+\* CLOSED still names the attempt after loss of the expectation audit.
+LoseExpectation ==
+    /\ host = "expected" /\ host' = "stripped"
+    /\ UNCHANGED <<vars, frozen, retired, due, decision, released>>
+TrustAbsence == FALSE
 IgnoreHost == FALSE
 MissingExpectation == TRUE
 Admission == <<generation, consumed, node>>
@@ -45,10 +50,12 @@ Retirement ==
        \/ (phase = "prepared" /\ UNCHANGED vars)
     /\ retired' = TRUE /\ WaitDependency
     /\ UNCHANGED <<frozen, due, decision, released>>
-OriginalReady == retired /\ closure = "closed" /\ jobs = {1,2} /\ host # "expected"
-Drained == OriginalReady \/ (IgnoreHost /\ retired /\ closure = "closed" /\ jobs = {1,2})
+HostReady == host \in {"none", "recovered"}
+OriginalReady == retired /\ closure = "closed" /\ jobs = {1,2} /\ HostReady
+Drained == OriginalReady \/ ((IgnoreHost \/ (TrustAbsence /\ host = "stripped"))
+                              /\ retired /\ closure = "closed" /\ jobs = {1,2})
 Clear ==
-    /\ ~released /\ (Drained \/ (BorrowClose /\ host # "expected" /\ closure = "closed" /\ jobs = {1,2}))
+    /\ ~released /\ (Drained \/ (BorrowClose /\ HostReady /\ closure = "closed" /\ jobs = {1,2}))
     /\ released' = TRUE
     /\ UNCHANGED <<vars, frozen, retired, due, decision, host>>
 Clock ==
@@ -63,7 +70,7 @@ Writer ==
 AfterFence ==
     /\ control = "cancelling"
     /\ Contender \/ Retirement \/ Clear \/ Clock \/ Writer
-Step == BeforeFence \/ HostReturn \/ AfterFence \/ UNCHANGED all
+Step == BeforeFence \/ HostReturn \/ LoseExpectation \/ AfterFence \/ UNCHANGED all
 DeadlineSpec == Start /\ [][Step]_all /\ WF_all(Clock /\ control = "cancelling")
                 /\ WF_all(Writer /\ control = "cancelling") /\ WF_all(Clear)
 FrozenAdmission ==

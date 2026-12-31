@@ -117,3 +117,21 @@ agreement, including fault order, actor identity and JSON integer typing.
 Reader work and byte limits, SQLite progress and row charging, and classic
 admission exhaustion before the cancellation reserve also require separate
 evidence on the corresponding runtime paths.
+
+### Initiator waiting on a job
+
+Use the same pinned command with `job-wait.cfg`, `negative-job-header.cfg`
+and `negative-job-wake.cfg`. Start with a released batch. Session 1 either
+resumed from A and B before adoption or still owns running job C.
+Session 2 receives F alone. In the first history it reports and consumes F.
+In the second it blocks without consuming F. C can finish on either side
+of that park. A lost hint or rolled-back claim leaves the original wait
+available for rediscovery. Session 3 receives both F and the C header.
+
+`JobAdmission` abstracts a winning claim, binding and journal as one step.
+`receipt` identifies the SID that got the native receipt. The writer tests
+check its integer audit ID. `JobLoss` permits one loss before commit.
+`JobSafety` checks the header owner, stable page and result-bound
+consumption. `JobHandled` assumes eventual terminal C, eligible service
+and eventual Resume after an optional Pause. The model abstracts queue
+contents, job execution and the individual writes inside a transaction.

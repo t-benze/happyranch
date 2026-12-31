@@ -1215,10 +1215,13 @@ Between continuation reservation and binding, the visit retains its
 previous SID and charged wait. Both cancellation writers authenticate
 the closed wait and result, reserved invocation, queue binding and control
 before delivering Stop. They leave the original charge in place.
-If that wait owes a host finish, the wait writer pins the expectation in
-the close transaction, even when host binding publication was lost.
-The original host recovery must commit the matching finish before a
-positive observation. Recovery at or after the deadline can clear custody
+If that wait owes a host finish, the close receipt also pins the original
+record, attempt, invocation, request and handle digest in `host_attempt`.
+The same transaction writes the separate expectation, even when binding
+publication was lost. Losing that expectation before observation cannot
+turn the close into a host-free wait. Positive observation requires the
+matching expectation and the original binding and clean finish. Historical
+host-free closes retain their original bytes and proof requirements. Recovery at or after the deadline can clear custody
 but cannot reverse a failed shutdown.
 See [visit ownership](reusable-workflows.md#current-engine-2-visit-job-ownership).
 

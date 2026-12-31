@@ -4782,7 +4782,9 @@ def _blocked_jobs_resume_header_if_applicable(
     autoincrement, so id-ordering is equivalent to chronological ordering.
     Once the agent produces its first decision after resume,
     `log_orchestration_step` writes a row with a higher id and this helper
-    returns None on every subsequent call.
+    returns None on every subsequent call. A plural Start has its own
+    receipt instead of a step. For an adopted manager only the resume
+    recorded in the current admission journal belongs to this prompt.
 
     Spec: §6.4.
     """
@@ -4801,6 +4803,22 @@ def _blocked_jobs_resume_header_if_applicable(
         return None
     if last_step is not None and last_step["id"] > last_resumed["id"]:
         return None
+
+    from runtime.workflows.recovery import classify_task
+    db = orch._db
+    store = getattr(db, "_task_pause_store", None)
+    if store is not None and classify_task(db, task_id, org_slug=orch._slug).kind == "seq_source_wait_set":
+        with db.coherent_read_view():
+            current = db.get_task(task_id)
+            control = store.row_uncommitted(store.root_uncommitted(task_id)["id"])
+            if current is None or current.block_kind is not None or not control or not any(
+                entry["task_id"] == task_id and entry["agent"] == current.assigned_agent
+                and entry["session_id"] == current.current_session_id and entry["owner"] == "ordinary"
+                and entry["fingerprint"]["block_kind"] == "blocked_on_job"
+                and last_resumed["id"] in entry["context"].get("audit_ids", ())
+                for entry in control["journal"]["entries"]
+            ):
+                return None
 
     payload = last_resumed["payload"] or {}
     if isinstance(payload, str):
@@ -6192,6 +6210,17 @@ def _maybe_resume_blocked_task(
             return False
         from runtime.workflows.sequential_jobs import notify
         return notify(sequential, task_id, orch._queue)
+    if ownership.kind == 'seq_source_wait_set':
+        # A manager can still own a job submitted before first adoption.
+        # A pending notice alone never qualifies this native jobs park.
+        task = db.get_task(task_id)
+        queue = orch._queue
+        if (queue is None or getattr(db, '_task_pause_store', None) is None
+                or task is None or task.task_type != 'task' or db.ordinary_wait_outcomes(task) is None):
+            return False
+        return queue.enqueue_if_absent(orch._slug, task_id, publisher=lambda: _enqueue_task_generation_aware(
+            orch, task_id, queue=queue, legacy='enqueue',
+            metadata={'trigger': trigger, 'triggering_job_id': triggering_job_id}))
     if ownership.kind != 'legacy':
         return False
     audit = orch._audit

@@ -29,7 +29,8 @@ def _manager(conn: sqlite3.Connection, run: dict, event: str, body: dict, budget
     # the exact integer result also when reading a previously attached clock.
     actor = body.get('actor')
     _require(type(actor) is dict and type(actor.get('result_id')) is int
-             and 0 < actor['result_id'] < 2**63, _CONFLICT)
+             and 0 < actor['result_id'] < 2**63 and actor.get('task_id') == run['source_task_id']
+             and actor.get('principal') == run['source_principal'], _CONFLICT)
     budget.reserve(4096)
     with closing(conn.execute(
             "SELECT CASE WHEN typeof(r.created_at)='text' AND length(CAST(r.created_at AS BLOB))<=128 "
@@ -37,9 +38,10 @@ def _manager(conn: sqlite3.Connection, run: dict, event: str, body: dict, budget
             "ON r.id=c.actor_result_id AND r.task_id=c.actor_task_id AND r.agent=c.actor_principal "
             "AND r.session_id=c.actor_session_id WHERE c.run_id=? AND c.event_id=? AND c.action='cancel' "
             "AND c.actor_result_id=? AND c.actor_task_id=? AND c.actor_principal=? AND c.actor_session_id=? "
-            "AND c.request_digest=? AND r.status='completed' LIMIT 2",
+            "AND c.request_digest=? AND c.operation_key=? AND c.expected_cas=? AND c.new_visit_id IS NULL "
+            "AND r.status='completed' LIMIT 2",
             (run['id'], event, actor['result_id'], run['source_task_id'], run['source_principal'],
-             actor.get('session_id'), body.get('command_digest')))) as rows:
+             actor.get('session_id'), body.get('command_digest'), body['operation_key'], body['sequence'] - 2))) as rows:
         budget.candidate()
         row = rows.fetchone()
         _require(row is not None and row[0] is not None and rows.fetchone() is None, _CONFLICT)
@@ -53,29 +55,39 @@ def _native(conn: sqlite3.Connection, run: dict, visit: dict, body: dict, budget
     _require(type(origin) is dict and origin.get('source_task_id') == run['source_task_id']
              and body.get('visit_id') == visit['id'], _CONFLICT)
     for task in (visit['task_id'], run['carrier_task_id']):
-        budget.reserve(65536)
+        # Measure the original UTF-8 copies before acquiring them. The old
+        # serializer escapes non-ASCII, so its JSON can dwarf the native note.
+        budget.reserve(1024)
         with closing(conn.execute(
-                "SELECT CASE WHEN typeof(t.note)='text' AND length(CAST(t.note AS BLOB))<=10240 THEN t.note END,"
-                "t.status,CASE WHEN typeof(t.cancelled_at)='text' AND length(CAST(t.cancelled_at AS BLOB))"
-                "<=128 THEN t.cancelled_at END,a.id,CASE WHEN typeof(a.agent)='text' AND "
-                "length(CAST(a.agent AS BLOB)) BETWEEN 1 AND 1024 THEN a.agent END,"
-                "CASE WHEN typeof(a.payload)='text' AND length(CAST(a.payload AS BLOB)) BETWEEN 1 AND 8192 "
-                "THEN a.payload END FROM main.tasks t LEFT JOIN main.audit_log a INDEXED BY idx_audit_log_task_id "
+                "SELECT t.status IN ('completed','failed','superseded'),t.status='cancelled',"
+                "CASE WHEN typeof(t.cancelled_at)='text' AND length(CAST(t.cancelled_at AS BLOB))<=128 "
+                "THEN t.cancelled_at END,a.id,"
+                "CASE WHEN typeof(t.note)='text' THEN length(CAST(t.note AS BLOB)) END,"
+                "CASE WHEN typeof(a.agent)='text' THEN length(CAST(a.agent AS BLOB)) END,"
+                "CASE WHEN typeof(a.payload)='text' THEN length(CAST(a.payload AS BLOB)) END "
+                "FROM main.tasks t LEFT JOIN main.audit_log a INDEXED BY idx_audit_log_task_id "
                 "ON a.task_id=t.id AND a.action='task_cancelled' WHERE t.id=? LIMIT 2", (task,))) as rows:
             budget.candidate()
             row = rows.fetchone()
             _require(row is not None and rows.fetchone() is None, _CONFLICT)
-        note, status, stamp, key, actor, raw = row
-        if task == visit['task_id'] and status in ('completed', 'failed', 'superseded') and key is None:
+        terminal, cancelled, stamp, key, note_bytes, actor_bytes, audit_bytes = row
+        if task == visit['task_id'] and terminal and key is None:
             continue
-        _require(status == 'cancelled' and key and actor and raw and stamp is not None, _CONFLICT)
-        # These older audits were written by insert_audit_log_uncommitted
-        # using the default JSON serializer, including its whitespace.
-        budget.reserve(24 * len(raw) + 512)
+        _require(cancelled and key and stamp is not None and all(
+            type(n) is int and 0 < n <= 1048576 for n in (note_bytes, actor_bytes, audit_bytes)), _CONFLICT)
+        budget.reserve(8 * (note_bytes + actor_bytes) + 24 * audit_bytes + 512)
+        budget.candidate()
+        with closing(conn.execute(
+                "SELECT t.note,a.agent,a.payload FROM main.tasks t JOIN main.audit_log a ON a.task_id=t.id "
+                "WHERE t.id=? AND a.id=? AND a.action='task_cancelled'", (task, key))) as rows:
+            note, actor, raw = rows.fetchone()
+        # Preserve the old serializer's spelling, field order and whitespace.
         try:
             payload = json.loads(raw)
         except (ValueError, RecursionError):
             payload = None
+        from runtime.workflows.coding_authority_history import _decoded
+        _decoded(payload, budget)
         _require(type(payload) is dict and list(payload) == ['rationale', 'cascade']
                  and type(payload['cascade']) is bool and type(payload['rationale']) is str
                  and json.dumps(payload) == raw, _CONFLICT)

@@ -251,6 +251,18 @@ def _pending_manager(ns: dict) -> None:
         assert publication.status == 'claimed'
         previous = f.db.get_task(source)
         assert previous.status == 'pending' and previous.current_session_id == origin
+        before = tuple(f.conn.iterdump())
+        assert not f.db.try_claim_for_step(source, previous.status, None, previous.orchestration_step_count + 1,
+                                           expected=previous, metadata={})
+        assert tuple(f.conn.iterdump()) == before
+        for changed, reasons in (
+            (dict(generation_id='stale'), {'stale_generation'}),
+            (dict(result_id=causal['id'] + 1), {'identity_mismatch', 'evidence_drift'}),
+        ):
+            arguments = dict(identity, generation_id=publication.generation_id, next_session_id=sid)
+            result = f.db.try_claim_v2_continuation_generation(**(arguments | changed))
+            assert result.status == 'generation_pending' and result.reason in reasons, result
+            assert tuple(f.conn.iterdump()) == before
         invocation = TaskInvocation(f.org.orchestrator, previous, agent, sid, owner='v2',
             metadata={'authority_v2_generation': publication.generation_id})
         invocation.prepare()
@@ -290,6 +302,8 @@ def _pending_manager(ns: dict) -> None:
         _close_source(f, invocation)
         with ns['s5reopen'](f) as conn:
             assert conn.execute('SELECT current_session_id FROM tasks WHERE id=?', (source,)).fetchone()[0] == sid
+            assert not conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='task_resumed_from_jobs'",
+                                    (source,)).fetchone()
             keys = conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries '
                 'WHERE initiator_task_id=? AND session_id=?', (source, sid))
             assert [r[0] for r in keys] == [first[0]['notification_id']]
@@ -298,9 +312,81 @@ def _pending_manager(ns: dict) -> None:
         print('PASS M2 pending v2 manager, substituted binding rollback, delivery before SID replacement, reopen', flush=True)
 
 
+async def report_failure(f: object, sid: str, notice: dict) -> str:
+    from runtime.daemon.routes.tasks import ProgressBody, submit_progress
+    message = (f"{notice['run_id']} step {notice['step_task_id']} blocked. Shutdown unconfirmed. "
+               "Effects are unverified. Continue independent work. No automatic retry. "
+               "Conflicting work requires verified release and approval.")
+    progress = ProgressBody(session_id=sid, agent=f.source.assigned_agent, message=message)
+    assert await submit_progress(f.source.id, progress, f.org) == {'ok': True}
+    return message
+
+
+def check_failure_receipt(ns: dict, f: object, sid: str, decision: dict, result: dict,
+                          notice: dict, message: str) -> None:
+    """One addressed notice, independent progress and durable result replay."""
+    import hashlib
+    from runtime.workflows.sequential_initiator import consume_decision_uncommitted
+    from scripts.workflow_run_write_cases import _refused
+
+    source, agent = f.source.id, f.source.assigned_agent
+    key, = decision['consume_notifications']
+    assert (notice['notification_id'], notice['initiator_task_id'], notice['initiator_agent_id'],
+            notice['kind'], notice['terminal_outcome'], notice['cause'], notice['effect_disposition']) == (
+        key, source, agent, 'cancellation_finished', 'failed', 'Shutdown unconfirmed', 'unverified')
+    assert decision['run_ids'] == [notice['run_id']]
+    assert type(result['id']) is int
+    with ns['s5reopen'](f) as reader:
+        raw, digest = reader.execute('SELECT notification_bytes,notification_digest FROM workflow_seq_inbox '
+                                     'WHERE notification_id=?', (key,)).fetchone()
+        assert raw == ns['s4bytes'](notice) and digest == hashlib.sha256(raw).hexdigest()
+        if not ns['pr2_classic']:
+            assert not reader.execute('SELECT 1 FROM workflow_seq_pending WHERE notification_id=?', (key,)).fetchone()
+        else:
+            assert not reader.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_pending'").fetchone()
+        edge, = reader.execute('SELECT session_id FROM workflow_seq_consumed_notifications WHERE notification_id=?',
+                               (key,))
+        assert edge[0] == sid
+        beats = reader.execute("SELECT payload FROM audit_log WHERE task_id=? AND agent=? AND action='progress'",
+                               (source, agent))
+        assert [json.loads(r[0]) for r in beats].count({'message': message}) == 1
+        row, = reader.execute('SELECT t.id,t.decision_json,r.decision_bytes,r.receipt_bytes,c.notification_id '
+            'FROM task_results t JOIN workflow_seq_consumption_receipts r ON r.result_id=t.id '
+            'JOIN workflow_seq_consumed_notifications c ON c.receipt_id=r.id AND c.session_id=t.session_id '
+            'WHERE t.task_id=? AND t.session_id=? AND t.agent=?', (source, sid, agent))
+        assert row[0] == result['id'] and row[4] == key
+        saved = json.loads(row[1])
+        assert ns['s4bytes'](saved) == row[2]
+        saved.pop('_manager_self_evaluation', None)
+        assert saved == decision
+        receipt = json.loads(row[3])
+        assert receipt['effects'] == {'action': 'workflow_wait'} and receipt['consume_notifications'] == [key]
+        def unexpected():
+            raise AssertionError('repeated wait effects')
+        def replay(payload):
+            return consume_decision_uncommitted(reader, initiator_task_id=source, principal=agent,
+                session_id=sid, result_id=result['id'], decision=payload, apply=unexpected)
+        before = reader.total_changes
+        assert replay(row[2]) == row[3]
+        altered = dict(json.loads(row[1]), consume_notifications=[])
+        _refused(lambda: replay(ns['s4bytes'](altered)), 'workflow_seq_initiator_decision_conflict')
+        assert reader.total_changes == before
+    print('PASS D6 current blocker progress, one F edge, exact and altered replay', sid, flush=True)
+
+
+def _ack_failure(ns: dict, f: object, sid: str, decision: dict) -> dict:
+    notice, = ns['s5page'](f, sid)['notifications']
+    message = asyncio.run(report_failure(f, sid, notice))
+    result = ns['s6callback'](f, sid, decision)
+    check_failure_receipt(ns, f, sid, decision, result, notice, message)
+    return result
+
+
 def _retained_failure(ns: dict, mode: str) -> None:
     """S5 writer setup, S6 native wait and admission. No live hosts."""
+    from contextlib import ExitStack
     import time
+    from scripts.workflow_cancel_recovery_cases import _reopen
     from scripts.workflow_run_baseline import _measure
     from scripts.workflow_run_write_cases import _refused
     from runtime.infrastructure.db.tasks import RetryClaim
@@ -310,8 +396,19 @@ def _retained_failure(ns: dict, mode: str) -> None:
     from runtime.workflows.sequential_initiator import consume_decision_uncommitted
     from runtime.workflows.sequential_start import admit_batch_uncommitted, prepare_generic_batch
 
-    with ns['s5fixture'](admitted=False) as f:
+    with ns['s5fixture'](admitted=False) as f, ExitStack() as stack:
         source, principal = f.source.id, f.source.assigned_agent
+        f.org.orchestrator.attach_sessions(f.org.sessions)
+
+        def admit_source(session):
+            prior = f.db.get_task(source)
+            assert prior.block_kind == 'delegated'
+            entry = TaskInvocation(f.org.orchestrator, prior, principal, session)
+            entry.prepare()
+            assert entry.commit()
+            f.source = f.db.get_task(source)
+            assert f.source.current_session_id == session and f.source.block_kind is None
+            return entry
         # Operation keys chosen before admission so the event-3 failure sorts
         # strictly above every event-2 hold for this actual fixture identity.
         numbers = [*range(1, 7), 8, 9, *range(11, 17), *range(18, 21), 22,
@@ -321,9 +418,11 @@ def _retained_failure(ns: dict, mode: str) -> None:
         consumed = []
         for group in range(5):
             sid = f'retained-start-{group}'
-            f.source = ns['s6sid'](f, sid)
+            if not group:
+                f.source = ns['s6sid'](f, sid)
             if group:
-                page = ns['s5page'](f, sid, write=True)['notifications']
+                entry = admit_source(sid)
+                page = ns['s5page'](f, sid)['notifications']
                 assert len(page) == 1 + 7 * group
                 returns = len(page) if consuming else 2 if partial and group == 4 else 1
                 assert sum(item['kind'] == 'returned' for item in page) == returns
@@ -351,6 +450,11 @@ def _retained_failure(ns: dict, mode: str) -> None:
                 consume_decision_uncommitted(writer, initiator_task_id=source, principal=principal,
                     session_id=sid, result_id=result, decision=decision, apply=lambda: dict(
                         action='workflow_start', run_ids=[item.run_id for item in f.batch_ids]))
+                # The low-level S5 history seeds the delegated park. Every
+                # subsequent delivery now goes through the actual claim.
+                writer.execute("UPDATE tasks SET block_kind='delegated' WHERE id=?", (source,))
+            if group:
+                _close_source(f, entry)
             ns['s5release'](f)
             for index, f.ids in enumerate(f.batch_ids[:-1]):
                 if keys[index] == 'page-41':
@@ -384,8 +488,8 @@ def _retained_failure(ns: dict, mode: str) -> None:
                                                  'ORDER BY notification_id')]
         if mode == 'early':
             expire()
-        ns['s6sid'](f, sid)
-        page = ns['s5page'](f, sid, write=True)['notifications']
+        entry = admit_source(sid)
+        page = ns['s5page'](f, sid)['notifications']
         keys = [item['notification_id'] for item in page]
         assert len(set(keys)) == len(page) == 32 and keys == sorted(keys)
         count = 32 if consuming else 1 if partial else 0
@@ -405,7 +509,7 @@ def _retained_failure(ns: dict, mode: str) -> None:
         assert ns['s5page'](f, sid)['notifications'] == page
         join = None
         if mode == 'fanout':
-            join = _fanout_return(ns, f, sid, page)
+            join = _fanout_return(ns, f, sid, page, entry)
             sid = join.session_id
             assert pending() == [*keys, failure]
         wait = dict(action='workflow_wait', run_ids=[page[0]['run_id']])
@@ -423,8 +527,7 @@ def _retained_failure(ns: dict, mode: str) -> None:
         if mode == 'late':
             _interrupt_callback(ns, f, sid, first_wait)
         previous = ns['s6callback'](f, sid, first_wait)
-        if join is not None:
-            _close_source(f, join)
+        _close_source(f, join or entry)
         edges = f.conn.execute('SELECT c.notification_id FROM workflow_seq_consumed_notifications c '
             'JOIN workflow_seq_consumption_receipts r ON r.id=c.receipt_id WHERE r.result_id=? '
             'ORDER BY c.notification_id', (previous['id'],))
@@ -432,8 +535,27 @@ def _retained_failure(ns: dict, mode: str) -> None:
         assert pending() == [*remaining, failure]
         task = f.db.get_task(source)
         assert task.current_session_id == sid and task.block_kind == 'delegated'
+        if mode in ('early', 'late'):
+            # Drop any earlier S5 publications before testing this one.
+            while not f.queue._queue.empty():
+                f.queue._queue.get_nowait()
+            continuation = f.org.orchestrator._workflow_continuation
+            if mode == 'early':
+                with patch.object(f.queue, '_stopping', True):
+                    assert continuation.wake(source) is False and not ns['s6queue'](f)
+            else:
+                assert continuation.wake(source) and ns['s6queue'](f) == [source]
+                f.queue._queue.get_nowait()
+            f = stack.enter_context(_reopen(f))
+            assert f.db.get_task(source) == task and not ns['s6queue'](f)
+            f.org.orchestrator._workflow_continuation.rediscover()
+            assert ns['s6queue'](f) == [source]
+            f.queue._queue.get_nowait()
+            print('PASS D6-M cold wake after', 'refusal' if mode == 'early' else 'lost publication', flush=True)
         invocation = TaskInvocation(f.org.orchestrator, task, principal, 'retained-next')
         invocation.prepare()
+        invocation.publish_binding = lambda: f.org.sessions._set_active_locked(
+            source, principal, invocation.session_id, org_slug='scratch', recovery=False)
         if mode == 'late' or partial:
             _damaged_predecessor(ns, f, invocation, previous['id'], sid, page, failure, subset)
         if mode == 'late':
@@ -452,6 +574,7 @@ def _retained_failure(ns: dict, mode: str) -> None:
         record = _measure('retained-' + mode, 32, 'retained_wait_admission', admit)
         assert record['status'] == 'returned', record['code']
         delivered = ns['s5page'](f, invocation.session_id)['notifications']
+        assert not any(row['action'] == 'task_resumed_from_jobs' for row in f.db.get_audit_logs(source))
         assert [item['notification_id'] for item in delivered] == [failure], (
             'retained wait starved shutdown failure', len(delivered), delivered[0]['kind'] if delivered else None)
         from runtime.orchestrator.run_step import _build_agent_prompt
@@ -466,7 +589,8 @@ def _retained_failure(ns: dict, mode: str) -> None:
         last_sid = invocation.session_id
         if mode == 'late':
             _interrupt_callback(ns, f, last_sid, last_wait)
-        row = ns['s6callback'](f, last_sid, last_wait)
+        row = _ack_failure(ns, f, last_sid, last_wait)
+        f.org.sessions.clear_if_active_session(source, principal, last_sid)
         edge, = f.conn.execute('SELECT r.result_id FROM workflow_seq_consumed_notifications c '
             'JOIN workflow_seq_consumption_receipts r ON r.id=c.receipt_id WHERE c.notification_id=?',
             (failure,)).fetchall()
@@ -520,7 +644,7 @@ def _close_source(f: object, invocation: object) -> None:
     invocation.store.remove_live(invocation)
 
 
-def _fanout_return(ns: dict, f: object, sid: str, page: list) -> object:
+def _fanout_return(ns: dict, f: object, sid: str, page: list, caller: object) -> object:
     """Real ordinary callback, synthetic completed children, real join admission."""
     from runtime.orchestrator.fanout import FanoutState
     from runtime.orchestrator.task_pause import TaskInvocation
@@ -528,18 +652,33 @@ def _fanout_return(ns: dict, f: object, sid: str, page: list) -> object:
     children = [dict(agent=agent, prompt='Independent work') for agent in ('s3_author', 's3_review')]
     result = ns['s6callback'](f, sid, dict(action='fanout', children=children, width_cap_ack=2))
     assert json.loads(result['decision_json'])['action'] == 'fanout'
+    _close_source(f, caller)
     assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?',
                               (result['id'],)).fetchone()
     ids = [ns['s6ordinary'](f, parent=source, task_id='ordinary-' + child['agent'],
-        agent=child['agent'], status='completed', sid='child-' + child['agent']).id for child in children]
+        agent=child['agent'], sid='child-' + child['agent']).id for child in children]
     joined = FanoutState(children_ids=ids, children_details=children, width=2, manager_agent=principal,
                          join_summary='Independent work finished')
     f.db.update_task_active_fanout(source, joined.serialize())
     f.db.update_task(source, block_kind='delegated')
+    from runtime.orchestrator.fanout_dispatch import fanout_join_ready
+    for child_id in ids:
+        active = f.db.get_task(source)
+        assert active.active_fanout == joined.serialize() and not fanout_join_ready(f.org.orchestrator, active)
+        assert not f.conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='fanout_join'", (source,)).fetchone()
+        f.db.update_task(child_id, status='completed')
+    assert fanout_join_ready(f.org.orchestrator, f.db.get_task(source))
     invocation = TaskInvocation(f.org.orchestrator, f.db.get_task(source), principal, 'after-fanout')
     invocation.prepare()
     assert invocation.commit()
     assert f.db.get_task(source).active_fanout is None
+    with ns['s5reopen'](f) as reader:
+        event, = reader.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND action='fanout_join'", (source,))
+        assert json.loads(event[1])['children_ids'] == ids
+        raw, = reader.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                              (f.source.parent_task_id,))
+        entry, = [e for e in json.loads(raw[0])['entries'] if e['session_id'] == invocation.session_id]
+        assert entry['context']['audit_ids'] == [event[0]]
     assert ns['s5page'](f, invocation.session_id)['notifications'] == page, 'non-wait advanced delivery'
     print('PASS M2 ordinary fanout redelivers full prefix without consumption', flush=True)
     return invocation
@@ -626,3 +765,238 @@ def _damaged_predecessor(ns: dict, f: object, invocation: object, result_id: int
                 (page[0]['notification_id'],), 'initiator_pending_conflict', readiness='initiator_pending_conflict')
             reject('workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships WHERE run_id=?',
                 (page[0]['run_id'],), 'initiator_membership_conflict', readiness='initiator_membership_conflict')
+
+
+async def source_job_waits(ns: dict) -> None:
+    """The ordinary wait still belongs to the original task after plural Start."""
+    for cut in ('spent', 'terminal', 'early', 'lost', 'rollback'):
+        async with ns['seq_fixture']() as f:
+            f.loop = asyncio.get_running_loop()
+            f.call = lambda coro: asyncio.run_coroutine_threadsafe(coro, f.loop).result(30)
+            f.org.orchestrator.attach_sessions(f.org.sessions)
+            f.queue.bind_loop(f.loop)
+            await asyncio.to_thread(_source_job_wait, ns, f, cut)
+
+
+def _source_job_wait(ns: dict, f: object, cut: str) -> None:
+    """Private writers and prompt construction. Only the job process is synthetic."""
+    from contextlib import contextmanager, nullcontext
+    import time
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from runtime.daemon.job_recovery import JobRecovery
+    from runtime.daemon.routes import jobs
+    from runtime.orchestrator.active_authority_policy import (
+        _persist_session_policy_binding_uncommitted, resolve_active_team_policy_snapshot)
+    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+    from runtime.orchestrator.run_step import _build_agent_prompt, _consume_completion_report
+    from runtime.orchestrator.task_pause import TaskInvocation, release_live
+    from runtime.workflows import sequential_cancel_clock as clocks
+    from runtime.workflows.recovery import classify_task
+    from scripts.workflow_cancel_recovery_cases import _reopen
+    from scripts.workflow_run_write_cases import _refused
+
+    source, principal = f.source.id, f.source.assigned_agent
+    (f.root / 'workspaces' / principal).mkdir(parents=True, exist_ok=True)
+    call = f.call
+    print('D6-X source job', cut, flush=True)
+
+    def submit(label: str) -> dict:
+        body = jobs.SubmitBody(task_id=source, session_id=f.source.current_session_id, title=label,
+                               script='exit 0', interpreter='bash', persistent=True)
+        return call(jobs.submit_job(f.org.slug, body, f.org))
+
+    @contextmanager
+    def running(label: str):
+        with ns['visit_job_controlled'](f, None, auto_start=False) as control:
+            jid = submit(label)['id']
+            assert control['entered'].wait(5)
+            job = f.db.get_job(jid)
+            assert (job.task_id, job.agent_name, job.persistent, job.status) == (source, principal, True, 'running')
+            yield jid
+        assert not control['signals'] and f.db.get_job_status(jid) == 'completed'
+
+    def block(ids: list[str]) -> dict:
+        body = dict(session_id=f.source.current_session_id, agent=principal, status='blocked',
+                    output_summary='Wait for original jobs', confidence=0, waiting_on_job_ids=ids)
+        result, _ = call(ns['dr_post'](f, None, body=body, consume=False))
+        assert result['status'] == 'blocked' and set(json.loads(result['decision_json'])) == {'_manager_self_evaluation'}
+        return result
+
+    def park(row: dict, ids: list[str]) -> None:
+        report = ns['completion_report_from_result_row'](source, row, fallback_agent=principal)
+        _consume_completion_report(f.org.orchestrator, source, report, result_row_id=row['id'])
+        task = f.db.get_task(source)
+        assert task.block_kind == 'blocked_on_job' and json.loads(task.blocked_on_job_ids) == sorted(set(ids))
+        assert len([e for e in f.db.get_audit_logs(source) if e['action'] == 'task_blocked_on_jobs']) == 1
+
+    def admit(owner: object, sid: str, trigger: str | None, *, abort: bool = False):
+        assert ns['s6queue'](owner) == [source], (cut, trigger, ns['s6queue'](owner))
+        _, _, metadata = owner.queue._queue.get_nowait()
+        assert (metadata or {}).get('trigger') == trigger, metadata
+        task = owner.db.get_task(source)
+        invocation = TaskInvocation(owner.org.orchestrator, task, principal, sid, metadata=metadata or {})
+        invocation.prepare()
+        snapshot = resolve_active_team_policy_snapshot(root=owner.root, store=AuthorityPolicyStore(owner.db),
+            teams=owner.org.teams, agent_name=principal, team='engineering', eligible=True)
+        assert snapshot.family == 'v2'
+        invocation.publish_binding = lambda: owner.org.sessions._set_active_locked(
+            source, principal, sid, org_slug='scratch', recovery=False)
+        invocation.admission_effects = lambda: _persist_session_policy_binding_uncommitted(
+            db=owner.db, task_id=source, session_id=sid, agent_name=principal,
+            snapshot=snapshot, provider_id='synthetic', executor_kind='synthetic', model_id='synthetic')
+        if abort:
+            def interrupt() -> None:
+                assert owner.db.get_task(source).current_session_id == sid
+                assert [r[0] for r in owner.conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries '
+                    'WHERE session_id=?', (sid,))] == [failure]
+                assert len(resumes(owner)) == 1
+                raise ValueError('interrupt source after bind')
+            before = tuple(owner.conn.iterdump())
+            with patch.object(invocation, 'admission_effects', interrupt):
+                _refused(invocation.commit, 'interrupt source after bind')
+            assert not invocation.admitted and tuple(owner.conn.iterdump()) == before
+            assert owner.org.sessions.get_active(source, principal) is None
+            release_live(invocation)
+            return
+        assert invocation.commit()
+        owner.source = owner.db.get_task(source)
+        assert owner.source.orchestration_step_count == task.orchestration_step_count + 1
+        assert owner.source.current_session_id == sid and owner.source.block_kind is owner.source.blocked_on_job_ids is None
+        assert owner.org.sessions.get_active(source, principal) == sid
+        with ns['s5reopen'](owner) as reader:
+            control, = reader.execute('SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?',
+                                      (task.parent_task_id,))
+            entry, = [e for e in json.loads(control[0])['entries'] if e['session_id'] == sid and e['owner'] == 'ordinary']
+            assert entry['phase'] == 'possible_launch'
+            assert entry['context']['audit_ids'] == ([resumes(owner)[0]['id']] if trigger else [])
+        prompt = _build_agent_prompt(owner.org.orchestrator, task, principal)
+        assert prompt.count('=== BLOCKED-JOBS-RESULTS (system) ===') == int(trigger is not None), (cut, sid)
+        if trigger:
+            receipt, = resumes(owner)
+            assert type(receipt['id']) is int and receipt['payload']['trigger'] == trigger
+            assert receipt['payload']['blocking_job_ids'] == sorted(waited)
+            assert receipt['payload']['job_outcomes'] == {jid: 'completed' for jid in waited}
+            assert 'You self-blocked on ' + ', '.join(sorted(waited)) + '.' in prompt
+        if sid == 'source-final':
+            assert json.loads(prompt.splitlines()[-1])['page'] == dict(notifications=[], cursor=None)
+        elif sid != 'source-1':
+            notice, = json.loads(prompt.splitlines()[-1])['page']['notifications']
+            assert notice['notification_id'] == failure and notice['cause'] == 'Shutdown unconfirmed'
+        return invocation
+
+    def resumes(owner: object) -> list:
+        return [e for e in owner.db.get_audit_logs(source) if e['action'] == 'task_resumed_from_jobs']
+
+    def retry(owner: object) -> None:
+        call(JobRecovery().run_pass(SimpleNamespace(orgs_snapshot=lambda: {'scratch': owner.org})))
+
+    spent = cut == 'spent'
+    if spent:
+        with running('B') as b:
+            with running('A') as a:
+                waited = [a, b]
+                park(block([b, a, b]), waited)
+            assert not ns['s6queue'](f)
+        first = admit(f, 'source-1', 'job_terminal')
+
+        async def release() -> None:
+            _close_source(f, first)
+        f.before_release = release
+
+    with (nullcontext() if spent else running('C')) as job:
+        decision = call(ns['dr_compose'](f))
+        decision['consume_notifications'] = []
+        run, = call(ns['dr_start'](f, decision=decision))
+        assert not ns['s5page'](f, f.source.current_session_id)['notifications']
+        assert f.db.get_task(source).block_kind == 'delegated'
+        assert classify_task(f.db, source, org_slug='scratch').kind == 'seq_source_wait_set'
+        assert not ns['s6queue'](f)
+        target = f.ids
+        grant = f.dispatcher.queue_started(target.visit_task_id)['invocation']
+        assert grant.commit()
+        start = time.time_ns() // 1000
+        assert call(ns['founder_cancel_task'](target.carrier_task_id, ns['CancelBody'](rationale='private stop'), f.org))['ok']
+        upper = json.loads(ns['s6bclock'](f, target, start)[1])['upper']
+        due = dict(upper, elapsed_us=upper['elapsed_us']+60000000, utc_us=upper['utc_us']+60000000)
+        with patch.object(clocks, '_sample', return_value=due):
+            f.org.orchestrator._workflow_continuation.wake(source)
+        failure, = [row[0] for row in f.conn.execute('SELECT notification_id FROM workflow_seq_inbox')]
+        second = admit(f, 'source-2', None)
+        assert not any(e['action'] == 'orchestration_step' for e in f.db.get_audit_logs(source))
+        if not spent:
+            waited = [job]
+            assert f.db.get_job_status(job) == 'running'
+            jobs_before = tuple(f.conn.iterdump())
+            try:
+                submit('refused')
+            except HTTPException as exc:
+                assert exc.status_code == 403 and exc.detail['code'] == 'workflow_document_only'
+            else:
+                raise AssertionError('adopted manager allocated a fresh job')
+            assert tuple(f.conn.iterdump()) == jobs_before
+            row = block(waited)
+            if cut != 'early':
+                park(row, waited)
+            _close_source(f, second)
+            if cut != 'early':
+                f.org.orchestrator._workflow_continuation.rediscover()
+            assert not ns['s6queue'](f) and not resumes(f)
+    if not spent:
+        if cut == 'early':
+            assert not ns['s6queue'](f)
+            park(row, waited)
+        assert f.db.get_task(source).current_session_id == 'source-2'
+        assert classify_task(f.db, source, org_slug='scratch').kind == 'seq_source_wait_set'
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?', (row['id'],)).fetchone()
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications').fetchone()
+        assert ns['s6queue'](f) == [source], ('lost own-job publication', cut)
+        if cut == 'lost':
+            f.queue._queue.get_nowait()
+        if cut == 'rollback':
+            admit(f, 'aborted', 'job_terminal', abort=True)
+            assert not resumes(f) and f.db.get_task(source).block_kind == 'blocked_on_job'
+
+    cold = cut in ('lost', 'rollback')
+    with (_reopen(f) if cold else nullcontext(f)) as owner:
+        if not spent:
+            if cold:
+                assert not ns['s6queue'](owner)
+                owner.org.orchestrator._main_loop = f.loop
+                owner.queue.bind_loop(f.loop)
+            retry(owner)
+            retry(owner)
+            trigger = 'startup_recovery' if cold else 'block_submit' if cut == 'early' else 'job_terminal'
+            last = admit(owner, 'source-3', trigger)
+        else:
+            last = second
+        decision = dict(action='workflow_wait', run_ids=[run['id']], consume_notifications=[failure])
+        result = _ack_failure(ns, owner, last.session_id, decision)
+        assert type(result['id']) is int
+        with ns['s5reopen'](owner) as reader:
+            edge, = reader.execute('SELECT r.result_id,c.session_id,c.notification_id FROM workflow_seq_consumed_notifications c '
+                'JOIN workflow_seq_consumption_receipts r ON r.id=c.receipt_id')
+            assert tuple(edge) == (result['id'], last.session_id, failure)
+        assert len(resumes(owner)) == 1
+        _close_source(owner, last)
+        if spent:
+            from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
+            sibling = ns['s6ordinary'](owner, parent='s5-parent', agent='s3_review')
+            report = ns['completion_report_from_result_row'](source, result, fallback_agent=principal)
+            for _ in range(2):
+                _consume_completion_report(owner.org.orchestrator, source, report, result_row_id=result['id'])
+            final = admit(owner, 'source-final', None)
+            blocker = f"{run['id']} step {target.visit_task_id} Shutdown unconfirmed. Effects unverified."
+            body = dict(session_id=final.session_id, agent=principal, status='blocked',
+                        output_summary=blocker, confidence=0)
+            call(ns['dr_post'](owner, None, body=body))
+            _close_source(owner, final)
+            failed = owner.db.get_task(source)
+            assert failed.status.value == 'failed' and failed.note == 'self-blocked: ' + blocker
+            assert not ns['s6queue'](owner)
+            owner.db.update_task(sibling.id, status='completed')
+            _enqueue_parent_if_waiting(owner.org.orchestrator, sibling.id)
+            assert ns['s6queue'](owner) == ['s5-parent']
+            assert len(resumes(owner)) == 1
+            print('PASS M3 empty final delivery, non-root blocker and sibling-gated parent wake', flush=True)
+        print('PASS D6-X source jobs', cut, 'one winning resume and result-bound notice', flush=True)

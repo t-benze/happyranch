@@ -19,7 +19,7 @@ from runtime.workflows.sequential_contracts import Closed
 from runtime.workflows.sequential_control import validate_control_write
 from runtime.workflows.sequential_definition import _json, compile_generic_definition
 from runtime.workflows.sequential_engine import _engine_rows, _identity
-from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _sql_budget
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _native_rows, _sql_budget
 from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
 
 ACTION = 'sequential_never_launched_cancel_close'
@@ -190,9 +190,10 @@ def _root(conn: sqlite3.Connection, task: dict, budget: _ReadBudget) -> str:
         budget.step()
         require(root['id'] not in seen and len(seen) < 1024, 'history_conflict')
         seen.add(root['id'])
-        parents = _engine_rows(conn, 'tasks', budget, 'id=?', (root['parent_task_id'],), columns=('id', 'parent_task_id'))
+        parents = _native_rows(conn, 'tasks', ('id', 'parent_task_id'),
+            (('text',), ('text', 'null')), root['parent_task_id'], budget)
         require(len(parents) == 1, 'history_conflict')
-        root = parents[0]
+        root = dict(id=parents[0][0], parent_task_id=parents[0][1])
     return root['id']
 
 
@@ -259,9 +260,21 @@ def _proof(conn: sqlite3.Connection, org_slug: str, run: dict, command: CancelCl
 
 
 def _no_admission(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> dict:
-    tasks = _engine_rows(conn, 'tasks', budget, 'id=?', (visit['task_id'],))
-    require(len(tasks) == 1 and tasks[0]['assigned_agent'] == visit['principal'], 'history_conflict')
-    task, tid = tasks[0], visit['task_id']
+    task = _unadmitted_task(conn, visit, budget)
+    require(not _exists(conn, "SELECT 1 FROM audit_log WHERE task_id=? AND substr(action,1,22)='repository_preparation'",
+                        (task['id'],), budget), 'preparation_audit_present')
+    return task
+
+
+def _unadmitted_task(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) -> dict:
+    columns = ('id', 'parent_task_id', 'status', 'cancelled_at', 'completed_at', 'assigned_agent',
+               'current_session_id', 'executor_pid', 'orchestration_step_count')
+    text, optional = ('text',), ('text', 'null')
+    tasks = _native_rows(conn, 'tasks', columns, (text, optional, text, optional, optional,
+        text, optional, ('integer', 'null'), ('integer',)), visit['task_id'], budget)
+    require(len(tasks) == 1, 'history_conflict')
+    task, tid = dict(zip(columns, tasks[0], strict=True)), visit['task_id']
+    require(task['assigned_agent'] == visit['principal'], 'history_conflict')
     require(task['status'] == 'cancelled' and task['cancelled_at'] is not None
         and task['completed_at'] is None, 'visit_task_not_cancelled')
     require(not _exists(conn, "SELECT 1 FROM audit_log WHERE task_id=? AND action='session_start'", (tid,), budget),
@@ -274,8 +287,6 @@ def _no_admission(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) ->
         'executor_admission_present')
     for query, args, code in (
         ('SELECT 1 FROM jobs WHERE task_id=?', (tid,), 'job_present'),
-        ("SELECT 1 FROM audit_log WHERE task_id=? AND substr(action,1,22)='repository_preparation'",
-            (tid,), 'preparation_audit_present'),
         ("SELECT 1 FROM audit_log WHERE task_id=? AND action='task_native_launch_boundary'", (tid,), 'launch_boundary_present'),
         ('SELECT 1 FROM workflow_seq_evidence WHERE visit_id=? OR task_id=?', (visit['id'], tid), 'workflow_evidence_present'),
         ('SELECT 1 FROM task_results WHERE task_id=?', (tid,), 'callback_result_present'),
@@ -287,8 +298,7 @@ def _no_admission(conn: sqlite3.Connection, visit: dict, budget: _ReadBudget) ->
         (visit['id'], tid), budget), 'workflow_output_present')
     require(not _exists(conn, 'SELECT 1 FROM workflow_seq_events WHERE source_visit_id=? OR source_result_id IN '
         '(SELECT id FROM task_results WHERE task_id=?)', (visit['id'], tid), budget), 'workflow_result_event_present')
-    return {key: task[key] for key in ('id', 'parent_task_id', 'status', 'cancelled_at', 'completed_at',
-        'assigned_agent', 'current_session_id', 'executor_pid', 'orchestration_step_count')}
+    return task
 
 
 def _human_link(conn: sqlite3.Connection, run: dict, visit: dict, task: dict, root: str,

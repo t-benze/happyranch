@@ -537,8 +537,8 @@ def retry_terminal_job_waiter(org: Any, task_id: str, raw: str | None) -> None:
             admission.check_uncommitted(agents=(task.assigned_agent,), teams=(task.team,))
     from runtime.workflows.recovery import classify_task
     ownership = classify_task(db, task_id, org_slug=org.slug)
-    if ownership.kind == 'seq_visit':
-        # Sequential notify owns its sole reservation; never nest publishers.
+    if ownership.kind in ('seq_visit', 'seq_source_wait_set'):
+        # Both owners reserve their own publication. Never nest reservations.
         _maybe_resume_blocked_task(orch, task_id, trigger='startup_recovery', triggering_job_id=None)
         return
     if ownership.kind != 'legacy':

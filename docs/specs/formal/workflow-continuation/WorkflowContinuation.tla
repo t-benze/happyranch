@@ -260,4 +260,63 @@ SoleSafety ==
     /\ sourceDone => turn.sid = 3 /\ turn.page = {} /\ turn.count = 1
 PauseFencesAdmission == [][turn.pause # "paused" \/ turn.sid' = turn.sid]_allVars
 FinalDecision == <> sourceDone
+
+(* One adopted source after release. AB resumed on SID 1, or C was
+   already running when SID 1 adopted. Only C can require a third SID. *)
+RepeatHeader == FALSE
+StrandWait == FALSE
+FaultOn == TRUE
+JobInit ==
+    /\ phase = [r \in Runs |-> "cancelling"]
+    /\ batch = [r \in Runs |-> 1]
+    /\ results = {1} /\ receipts = {1} /\ released = {1}
+    /\ closed = {} /\ recovered = {} /\ carrierDone = {}
+    /\ inbox = {} /\ consumed = {}
+    /\ allowed = TRUE /\ ordinary = FALSE /\ sourceDone = FALSE /\ genuineDone = FALSE
+    /\ \E old \in BOOLEAN :
+        turn = [stage |-> "parked", sid |-> 1, page |-> {}, prompt |-> {},
+                wait |-> 0, report |-> 0, edge |-> 0, count |-> 0, order |-> "pending",
+                pause |-> "open", job |-> IF old THEN "spent" ELSE "running",
+                receipt |-> IF old THEN 1 ELSE 0, header |-> FALSE, lost |-> FALSE]
+JobFinish ==
+    /\ turn.job = "running" /\ turn.stage \in {"prompt","jobs"}
+    /\ turn' = [turn EXCEPT !.job = "terminal"]
+    /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
+JobAdmission ==
+    /\ turn.pause # "paused"
+    /\ \/ Rediscover
+       \/ (~StrandWait /\ turn.job = "terminal" /\ Stage("jobs","queued"))
+       \/ Preliminary
+       \/ /\ turn.stage = "prepared"
+          /\ turn' = [turn EXCEPT !.stage = "bound", !.sid = @ + 1,
+                       !.page = inbox \ consumed,
+                       !.receipt = IF turn.sid = 2 THEN 3 ELSE @,
+                       !.header = turn.sid = 2 \/ (RepeatHeader /\ turn.receipt = 1)]
+          /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
+JobLoss ==
+    /\ turn.sid = 2 /\ ~turn.lost /\ turn.stage \in {"queued", "prepared"}
+    /\ turn' = [turn EXCEPT !.stage = "jobs", !.lost = TRUE]
+    /\ UNCHANGED <<phase, carrierDone, inbox, consumed>>
+JobService ==
+    /\ \/ JobAdmission \/ Prompt
+       \/ (turn.sid = 2 /\ turn.job # "spent" /\ Stage("prompt","jobs"))
+       \/ ((turn.job = "spent" \/ turn.sid = 3) /\ Report)
+       \/ (turn.stage = "reported" /\ CommitWait)
+    /\ PageFrame
+JobNext == ((Expire \/ PauseChange \/ JobFinish \/ JobLoss) /\ PageFrame)
+           \/ JobService \/ UNCHANGED allVars
+JobSpec ==
+    /\ JobInit /\ [][JobNext]_allVars
+    /\ WF_allVars(Expire /\ PageFrame) /\ WF_allVars(PauseChange /\ PageFrame)
+    /\ WF_allVars(JobFinish /\ PageFrame) /\ WF_allVars(JobService)
+JobSafety ==
+    /\ turn.sid \in 1..3 /\ turn.count = Cardinality(consumed)
+    /\ turn.sid > 1 => turn.page = {"F"} /\ (turn.header = (turn.receipt = turn.sid))
+    /\ turn.sid = 2 => turn.receipt = (IF turn.job = "spent" THEN 1 ELSE 0)
+    /\ turn.sid = 3 => turn.job = "terminal" /\ turn.receipt = 3
+    /\ turn.stage = "jobs" => turn.wait = 0 /\ consumed = {}
+    /\ "F" \in consumed => turn.edge = turn.sid /\ turn.report = turn.sid
+                          /\ turn.sid = (IF turn.job = "spent" THEN 2 ELSE 3)
+JobHandled == <> ("F" \in consumed)
+
 =============================================================================

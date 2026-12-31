@@ -31,11 +31,15 @@ def _request(visit: dict, invocation: str) -> str:
     return _digest(dict(visit_id=visit['id'], invocation_id=invocation))
 
 
+def expected_attempt(record_id: str, attempt: str, terminal: dict) -> str:
+    return _digest([record_id, attempt, terminal['invocation_id'],
+                    terminal['request']['logical_id'], terminal['handle_digest']])
+
+
 def expect_finish(conn: sqlite3.Connection, run: dict, visit: dict, record_id: str,
                   attempt: str, terminal: dict) -> None:
     """Append with the first original terminal proof, without reading business history."""
-    digest = _digest([record_id, attempt, terminal['invocation_id'],
-                      terminal['request']['logical_id'], terminal['handle_digest']])
+    digest = expected_attempt(record_id, attempt, terminal)
     _append(conn, visit, _EXPECTED, dict(version=1, owner=_identity(run, visit), digest=digest))
 
 
@@ -218,13 +222,18 @@ def failure_witness(conn: sqlite3.Connection, run: dict, visit: dict, budget: _R
 
 
 def positive_witness(conn: sqlite3.Connection, run: dict, visit: dict, budget: _ReadBudget) -> dict | None:
+    from runtime.workflows.sequential_business_hold import _proof
+    from runtime.workflows.sequential_jobs import closed_wait
     _, bound, result = _read(conn, run, visit, budget, positive=True)
+    wait = closed_wait(conn, run, visit, budget)
+    if wait and 'host_attempt' in wait[2]:
+        # CLOSED commits independently of both host publications. A lost
+        # expectation cannot convert this original into a host-free wait.
+        _require(bound and result.get('expected', 0) > wait[1]
+                 and wait[2]['host_attempt'] == _attempt_digest(bound), 'hold_unsettled')
     if not bound:
         return None
     _require(result.get('code') == 'clean', 'hold_unsettled')
-    from runtime.workflows.sequential_business_hold import _proof
-    from runtime.workflows.sequential_jobs import closed_wait
-    wait = closed_wait(conn, run, visit, budget)
     terminal = wait[2] if wait else _proof(conn, run['id'], visit['id'], 'terminal', budget)[0]
     _require((terminal['invocation_id'], terminal['request']['logical_id'], terminal.get('handle_digest')) ==
              (bound['invocation'], bound['request'], bound['handle']), _CONFLICT)

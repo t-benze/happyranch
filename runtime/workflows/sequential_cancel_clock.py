@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Any, Iterator
@@ -294,7 +295,7 @@ def _validate_custody(value: object) -> None:
 
 
 def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
-                   body: dict, budget: _ReadBudget) -> dict | None:
+                   body: dict, budget: _ReadBudget, *, grant: bool = False) -> dict | None:
     """Check both directions, including apparently legacy deferred events."""
     receipts = _receipts(conn, visit['task_id'], budget)
     if 'cancel_clock' not in body:
@@ -303,7 +304,7 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             _require(receipts.keys() - {_CONFIRMED} == {_INTENT}, _CONFLICT)
             result = recovered(conn, run, visit, event, body, receipts[_INTENT], budget)
             return _observations(conn, run, visit, event, dict(intent=result['legacy']), result,
-                                 receipts, result['legacy'], budget)
+                                 receipts, result['legacy'], budget, grant=grant)
         with closing(conn.execute(
                 "SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
                 "WHERE task_id=? AND action=? LIMIT 1", (visit['task_id'], _ELAPSED))) as rows:
@@ -397,12 +398,12 @@ def validate_clock(conn: sqlite3.Connection, run: dict, visit: dict, event: str,
             and raw == _bytes(dict(version=1, batch=key, lower=_digest(bracket), upper=upper)), _CONFLICT)
     result = dict(bracket, upper=upper)
     after = max(link['intent'], batch.get(_OBSERVED, (0,))[0])
-    return _observations(conn, run, visit, event, link, result, receipts, after, budget)
+    return _observations(conn, run, visit, event, link, result, receipts, after, budget, grant=grant)
 
 
 def _observations(conn: sqlite3.Connection, run: dict, visit: dict, event: str, link: dict,
-                  result: dict, receipts: dict, after: int, budget: _ReadBudget) -> dict:
-    _restore_elapsed(conn, visit, link, result, after, budget)
+                  result: dict, receipts: dict, after: int, budget: _ReadBudget, *, grant: bool) -> dict:
+    _restore_elapsed(conn, visit, link, result, after, budget, grant=grant)
     if _CONFIRMED in receipts:
         ordinal, principal, raw = receipts[_CONFIRMED]
         value = _decode(raw, budget)
@@ -481,8 +482,26 @@ def _checkpoint(bracket: dict, intent: int, observed: dict) -> dict | None:
                 observed=observed, spent_us=spent)
 
 
+_OBSERVATION = re.compile(
+    r'"observed":\{"boot":(null|"[0-9a-f]{32}"),"elapsed_us":([0-9]{1,19}),"utc_us":([0-9]{1,19})\}')
+
+
+def _grant_sample(raw: str, budget: _ReadBudget) -> dict:
+    """Extract only the three inputs we cannot reconstruct from the prior link.
+
+    This match never authenticates a receipt. The caller rebuilds every field
+    and compares the entire canonical record before advancing the chain.
+    """
+    budget.reserve(4096)  # bounded match, sample, predecessor hash and regenerated receipt
+    budget.work(3)
+    match = _OBSERVATION.search(raw)
+    _require(match is not None, _CONFLICT)
+    boot, elapsed, utc = match.groups()
+    return dict(boot=None if boot == 'null' else boot[1:-1], elapsed_us=int(elapsed), utc_us=int(utc))
+
+
 def _restore_elapsed(conn: sqlite3.Connection, visit: dict, link: dict, bracket: dict,
-                     after: int, budget: _ReadBudget) -> None:
+                     after: int, budget: _ReadBudget, *, grant: bool) -> None:
     """Fold the step's ordered audit chain into the replay and decision digest."""
     with closing(conn.execute(
             "SELECT id,agent=?,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB)) "
@@ -497,9 +516,14 @@ def _restore_elapsed(conn: sqlite3.Connection, visit: dict, link: dict, bracket:
             budget.candidate()
             ordinal, owner, raw = row
             _require('proof' not in link and ordinal > after and owner == 1 and raw is not None, _CONFLICT)
-            value = _decode(raw.encode(), budget)
-            _require(type(value) is dict and _sample_valid(value.get('observed')), _CONFLICT)
-            expected = _checkpoint(bracket, link['intent'], value['observed'])
+            if grant:
+                observed = _grant_sample(raw, budget)
+            else:
+                value = _decode(raw.encode(), budget)
+                _require(type(value) is dict, _CONFLICT)
+                observed = value.get('observed')
+            _require(_sample_valid(observed), _CONFLICT)
+            expected = _checkpoint(bracket, link['intent'], observed)
             _require(expected is not None and _bytes(expected) == raw.encode(), _CONFLICT)
             bracket['elapsed'] = dict(expected, receipt=ordinal)
             after = ordinal
@@ -515,7 +539,36 @@ def _fence(conn: sqlite3.Connection, run: dict, visit: dict, key: str,
     _require(len(rows) == 1 and rows[0]['kind'] in ('cancelled', 'control'), _CONFLICT)
     fence = rows[0]
     body = _decode(_hashed(fence['event_bytes'], fence['event_digest']), budget)
-    bracket = validate_clock(conn, run, visit, key, body, budget)
+    if descriptors is not None:
+        # Grant readers do not have the full lifecycle replay around this
+        # operation. Rejoin the original event and the addressed cancellation.
+        from runtime.workflows.sequential_engine import _identity
+        sequence = run['event_count'] - 1
+        budget.work(8)
+        _require(type(body) is dict and type(body.get('sequence')) is int
+            and _bytes(body) == fence['event_bytes'] and key == _identity('event', run['id'], str(sequence))
+            and fence['sequence'] == sequence and fence['engine_version'] == 2
+            and fence['source_visit_id'] is None and fence['source_result_id'] is None
+            and body.get('format') == 'workflow-sequential-storage-event@2'
+            and all(body.get(k) == fence[k] for k in ('run_id', 'sequence', 'operation_key', 'kind', 'prior_digest')),
+            _CONFLICT)
+        with closing(conn.execute(
+                "SELECT 1 FROM workflow_seq_events WHERE run_id=? AND id=? AND sequence=? AND event_digest=?",
+                (run['id'], _identity('event', run['id'], str(sequence - 1)), sequence - 1,
+                 fence['prior_digest']))) as prior:
+            budget.candidate()
+            _require(prior.fetchone() is not None, _CONFLICT)
+        if fence['kind'] == 'cancelled':
+            origin = body.get('origin')
+            _require(body.get('visit_id') == visit['id'] and type(body.get('before_cas')) is int
+                and body['before_cas'] == sequence - 2
+                and fence['operation_key'] == 'native-cancel-' + str(sequence - 2)
+                and type(origin) is dict and origin.get('source_task_id') == run['source_task_id']
+                and origin.get('kind') in ('founder_cancel', 'source_terminal'), _CONFLICT)
+        else:
+            from runtime.workflows.sequential_cancel_legacy import _manager
+            _manager(conn, run, key, body, budget)
+    bracket = validate_clock(conn, run, visit, key, body, budget, grant=descriptors is not None)
     if recover and bracket is None:
         from runtime.workflows.sequential_cancel_legacy import attach
         attach(conn, run, visit, key, body, budget)
@@ -877,14 +930,22 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
     _require(len(visits) == 1, _CONFLICT)
     visit = visits[0]
     if visit['session_id'] is None:
-        # Exceptional human close and prepared retirement have extra predicates.
-        return not _retained(conn, org_slug, task_id, budget)
+        # Never acquire bound callback content to prove that an unbound
+        # preparation has none. Both automatic and human checks use these pins.
+        absent = _engine_rows(conn, 'workflow_seq_visits', budget,
+            'id=? AND result_id IS NULL AND result_bytes IS NULL AND result_digest IS NULL '
+            'AND verified_checks_bytes IS NULL AND generic_checks_bytes IS NULL', (owner,),
+            columns=('result_id', 'result_bytes', 'result_digest', 'verified_checks_bytes', 'generic_checks_bytes'),
+            descriptors=descriptors)
+        _require(len(absent) == 1, _CONFLICT)
+        visit.update(absent[0])
     runs = _engine_rows(conn, 'workflow_seq_runs', budget,
         "id=? AND org_slug=? AND engine_version=2 AND state='finished' AND progress IS NULL "
         "AND active_visit_id IS NULL AND visit_count=? AND terminal_outcome IN ('cancelled','failed')",
         (visit['run_id'], org_slug, visit['ordinal']), descriptors=descriptors,
-        columns=('id', 'org_slug', 'state', 'progress',
-            'terminal_outcome', 'event_count', 'last_event_id', 'cas', 'source_task_id', 'carrier_task_id'))
+        columns=('id', 'org_slug', 'state', 'progress', 'definition_id', 'settings_id', 'source_principal',
+            'assignment_snapshot_digest', 'visit_count', 'terminal_outcome', 'event_count', 'last_event_id',
+            'cas', 'source_task_id', 'carrier_task_id'))
     _require(len(runs) == 1, _CONFLICT)
     run = runs[0]
     sequence = run['event_count']
@@ -895,7 +956,7 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
             "SELECT 1 FROM workflow_seq_visits v JOIN workflow_seq_assignments a ON v.assignment_id=a.id "
             "JOIN main.tasks t ON t.id=v.task_id WHERE v.id=? AND a.run_id=v.run_id "
             "AND a.node_id=v.node_id AND a.principal=v.principal AND a.generation=v.assignment_generation "
-            "AND t.current_session_id=v.session_id AND t.status IN ('completed','failed','cancelled')",
+            "AND t.current_session_id IS v.session_id AND t.status IN ('completed','failed','cancelled')",
             (owner,))) as rows:
         budget.candidate()
         _require(rows.fetchone() is not None, _CONFLICT)
@@ -907,7 +968,10 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
     _require(len(events) == 1, _CONFLICT)
     event = events[0]
     body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
-    _require(type(body) is dict and body.get('visit_id') == owner, _CONFLICT)
+    _require(type(body) is dict and body.get('visit_id') == owner and type(body.get('sequence')) is int
+        and _bytes(body) == event['event_bytes'] and body.get('format') == 'workflow-sequential-storage-event@2'
+        and all(body.get(k) == event[k] for k in ('run_id', 'sequence', 'operation_key', 'kind', 'prior_digest')),
+        _CONFLICT)
     if run['terminal_outcome'] == 'failed':
         if _drain_row(conn, visit, budget) is None:
             return False
@@ -915,21 +979,45 @@ def _released(conn: sqlite3.Connection, org_slug: str, principal: str, task_id: 
         return True
     fence, bracket = _fence(conn, run, visit, _identity('event', run['id'], str(sequence - 1)),
                             budget, descriptors=descriptors)
-    if bracket is None:
-        # An authentic pre-clock close may not have any clock receipts.
-        return not _retained(conn, org_slug, task_id, budget)
     _require(fence['engine_version'] == 2 and fence['sequence'] == sequence - 1
-        and fence['event_digest'] == event['prior_digest']
-        and 'confirmed' in bracket and _drain_row(conn, visit, budget) is None, _CONFLICT)
+        and fence['event_digest'] == event['prior_digest'], _CONFLICT)
+    from runtime.workflows.sequential_cancel_close import ACTION, validate_human_close
+    confirmation = (bracket or {}).get('confirmed')
+    if visit['session_id'] is None and confirmation is None:
+        # Human closure alone never retires the owner. The human validator
+        # authenticates the separate late drain when present.
+        validate_human_close(conn, run, visit, event, body, bracket, budget)
+        if bracket:
+            return _drain_row(conn, visit, budget) is not None
+        with closing(conn.execute("SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
+                "WHERE task_id=? AND action=? LIMIT 1", (task_id, ACTION))) as rows:
+            budget.candidate()
+            if rows.fetchone() is not None:
+                return False
+    _require((bracket is None or confirmation is not None) and _drain_row(conn, visit, budget) is None, _CONFLICT)
     with closing(conn.execute(
             "SELECT 1 FROM main.audit_log INDEXED BY idx_audit_log_task_id "
-            "WHERE task_id=? AND action IN (?,?) LIMIT 1", (task_id, _EXPIRY, _FAILURE_OBSERVED))) as rows:
+            "WHERE task_id=? AND action IN (?,?,?) LIMIT 1", (task_id, _EXPIRY, _FAILURE_OBSERVED, ACTION))) as rows:
         budget.candidate()
         _require(rows.fetchone() is None, _CONFLICT)
     closure = generic_closed_visit(conn, run=run, visit=visit, budget=budget, cancellation=True)
     expected = dict(format='workflow-sequential-storage-event@2', kind=event['kind'], run_id=run['id'],
         sequence=sequence, operation_key=event['operation_key'], prior_digest=event['prior_digest'],
-        visit_id=owner, closure=closure, confirmation=bracket['confirmed'])
+        visit_id=owner, closure=closure)
+    if confirmation is not None:
+        expected['confirmation'] = confirmation
+    else:
+        # Genuine pre-clock events have neither clock nor confirmation.
+        # Authenticate the actual cancellation actor and native closure,
+        # not an inferred release from the absence of modern receipts.
+        from runtime.workflows.sequential_cancel_legacy import _native
+        from runtime.workflows.sequential_jobs import require_job_drain
+        from runtime.workflows.sequential_cancel_teardown import positive_witness
+        if fence['kind'] == 'cancelled':
+            _native(conn, run, visit, _decode(fence['event_bytes'], budget), budget)
+        require_job_drain(conn, run, visit, budget)
+        if visit['session_id'] is not None:
+            positive_witness(conn, run, visit, budget)
     _require(_bytes(expected) == event['event_bytes'], _CONFLICT)
     records = _receipts(conn, task_id, budget)
     return _TAKEN not in records or _RETURNED in records

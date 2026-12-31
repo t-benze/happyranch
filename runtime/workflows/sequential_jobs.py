@@ -1150,6 +1150,9 @@ def outer_wait(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
                 positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
                 release_removed=True, execution_unknown=False)
             record_id = getattr(invocation, 'sequential_host_record_id', None)
+            if record_id is not None:
+                from runtime.workflows.sequential_cancel_teardown import expected_attempt
+                closed['host_attempt'] = expected_attempt(record_id, invocation.refusal_attempt_id, closed)
             _, inserted = _append_with_status(conn, CLOSED, closed)
             if inserted and record_id is not None:
                 # The wait bypassed terminal_proof. Preserve its own host
