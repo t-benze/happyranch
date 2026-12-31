@@ -110,7 +110,11 @@ def _receipt(conn: sqlite3.Connection, task_id: str, action: str, result_id: int
     return identity, value
 
 
-def _append(conn: sqlite3.Connection, action: str, value: dict) -> tuple[int, bool]:
+def _append(conn: sqlite3.Connection, action: str, value: dict) -> int:
+    return _append_with_status(conn, action, value)[0]
+
+
+def _append_with_status(conn: sqlite3.Connection, action: str, value: dict) -> tuple[int, bool]:
     """Return the receipt ID and whether this transaction inserted it."""
     _require(conn.in_transaction and len(_bytes(value)) <= 16384, 'job_wait_receipt_bounds')
     prior = _receipt(conn, value['task_id'], action, value['wait_result_id'])
@@ -1040,7 +1044,7 @@ def continuation_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare
     positive = (unconsumed and not invocation.admitted and not invocation.launch_observed
         and not invocation.unsettled and not invocation.preparation_effects_entered and (p0 or p1))
     with invocation.store.writer(invocation.task.id):
-        intent_id, _ = _append(invocation.store.db._conn, FAILURE + '_intent', body)
+        intent_id = _append(invocation.store.db._conn, FAILURE + '_intent', body)
     if not positive:
         invocation.sequential_failure_retained = True
         if reservation is not None:
@@ -1146,7 +1150,7 @@ def outer_wait(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
                 positive=True, tracker_clear=True, native_phase=native_entry['phase'], close_removed=True,
                 release_removed=True, execution_unknown=False)
             record_id = getattr(invocation, 'sequential_host_record_id', None)
-            _, inserted = _append(conn, CLOSED, closed)
+            _, inserted = _append_with_status(conn, CLOSED, closed)
             if inserted and record_id is not None:
                 # The wait bypassed terminal_proof. Preserve its own host
                 # dependency in the same commit, before any fence can observe it.
