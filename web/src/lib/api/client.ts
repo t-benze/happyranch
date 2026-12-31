@@ -61,6 +61,8 @@ export interface RequestOptions {
    * replacement target. Ignored for non-GET requests.
    */
   pinnedRead?: string;
+  /** Original operation GET: keep the pin and allow only the bearer retry. */
+  originalOperation?: boolean;
   /**
    * Raw binary body (THR-413 P8 upload chunks). Sent verbatim as
    * `application/octet-stream`; mutually exclusive with `body`.
@@ -326,6 +328,8 @@ export function noteForwardedSuccess(captured: string): void {
   clearTransientNativeNotice();
 }
 
+type ReadPolicy = 'ordinary' | 'pinned' | 'original';
+
 export interface Fenced {
   res: Response;
   /** Generation captured at request start (`browser` without a bridge). */
@@ -339,21 +343,24 @@ export interface Fenced {
  *   only; never for GET /auth/bootstrap, which does not use this helper).
  * - Stale (generation changed): GET -> StaleTargetError; others ->
  *   ResultUnknownError. Nothing is retried.
- * - 429 too_many_requests / 503 busy: non-blocking notice; GET retries with
- *   backoff, others fail at once (not sent).
- * - Desktop 409 target_changed: re-read app.status. GET refetches once if the
- *   generation is unchanged (a changed generation is refetched by its new
- *   owners); others -> NotSentError, never retried.
+ * - 429 too_many_requests / 503 busy: ordinary and pinned GETs show a
+ *   notice and retry with backoff. Changes show a notice and fail at once.
+ *   Original checks fail locally without announcing a retry or PUT outcome.
+ * - Desktop 409 target_changed: re-read app.status. Ordinary and pinned GETs
+ *   refetch once on the same generation. Original checks keep the refreshed
+ *   page state and fail locally without a refetch.
+ *   Changes throw NotSentError and are never retried.
  * - 499 cancelled on a non-GET -> ResultUnknownError.
  * - Exact 403 remote_read_only on a non-GET -> RemoteReadOnlyError, even when
  *   the generation changed before its headers or body (S8-2b; never unknown).
  * Everything else is returned for the caller's existing error handling.
  */
-export async function schemeFetch(url: string, init: RequestInit, pinned?: string, strict = false): Promise<Fenced> {
+export async function schemeFetch(url: string, init: RequestInit, pinned?: string, policy: ReadPolicy = 'ordinary'): Promise<Fenced> {
   const read = (init.method ?? 'GET').toUpperCase() === 'GET';
+  const retryRead = read && policy !== 'original';
   const captured = pinned === undefined
     ? await pinTarget(read)
-    : strict ? strictPin(pinned, read) : await repinBeforeSend(pinned, read);
+    : policy === 'ordinary' ? await repinBeforeSend(pinned, read) : strictPin(pinned, read);
   // F2 editor custody: while an editor still shows an older target's data,
   // no change is sent to the current target (the draft stays, Not sent).
   if (!read && targetCustodyHeld()) throw notSent();
@@ -396,8 +403,8 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
     }
     const transient = (res.status === 429 && code === 'too_many_requests') || (res.status === 503 && code === 'busy');
     if (transient) {
-      reportNativeNotice(res.status === 429 ? 'throttled' : 'busy');
-      if (read && attempt < TRANSIENT_RETRY_DELAYS_MS.length) {
+      if (!read || retryRead) reportNativeNotice(res.status === 429 ? 'throttled' : 'busy');
+      if (retryRead && attempt < TRANSIENT_RETRY_DELAYS_MS.length) {
         try {
           await sleep(TRANSIENT_RETRY_DELAYS_MS[attempt] as number, init.signal);
         } catch (error) {
@@ -414,11 +421,13 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
       await refreshAppStatus();
       if (!read) throw notSent();
       if (isStaleTarget(captured)) throw new StaleTargetError();
-      if (!refetched) {
-        refetched = true;
-        continue;
+      if (retryRead) {
+        if (!refetched) {
+          refetched = true;
+          continue;
+        }
+        reportNativeRecovery({ code: 'target_changed' });
       }
-      reportNativeRecovery({ code: 'target_changed' });
       throw new NativeRecoveryError({ code: 'target_changed' }, { code: 'target_changed' });
     }
     if (res.status === 499 && code === 'cancelled') throw staleOutcome(read);
@@ -488,7 +497,7 @@ async function doFetch(
   init: RequestInit,
   token: string,
   pinned: string,
-  strict = false,
+  policy: ReadPolicy,
 ): Promise<Fenced> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -496,7 +505,7 @@ async function doFetch(
     headers.set('Content-Type', 'application/json');
   }
   headers.set('Accept', 'application/json');
-  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned, strict);
+  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned, policy);
 }
 
 export async function request<T = unknown>(
@@ -522,9 +531,10 @@ export async function request<T = unknown>(
   const read = (init.method ?? 'GET') === 'GET';
   // F1: one generation for the whole logical operation, pinned before the
   // bearer bootstrap and kept across the 401 re-send.
-  const strict = opts.pinnedRead !== undefined && read;
-  const pinned = strict
-    ? strictPin(opts.pinnedRead as string, read)
+  const pinnedRead = read ? opts.pinnedRead : undefined;
+  const policy: ReadPolicy = read && opts.originalOperation ? 'original' : pinnedRead !== undefined ? 'pinned' : 'ordinary';
+  const pinned = pinnedRead !== undefined
+    ? strictPin(pinnedRead, read)
     : opts.pinnedTarget !== undefined && !read
       ? await repinBeforeSend(opts.pinnedTarget, read)
       : await pinTarget(read);
@@ -536,7 +546,7 @@ export async function request<T = unknown>(
   } else {
     token = await pinnedToken(read);
   }
-  let fenced = await doFetch(url, init, token, pinned, strict);
+  let fenced = await doFetch(url, init, token, pinned, policy);
 
   if (fenced.res.status === 401 && !opts.auth) {
     // Master-bearer retry (scoped tokens are single-use, so skip).
@@ -544,7 +554,7 @@ export async function request<T = unknown>(
     token = await pinnedToken(read);
     if (opts.replayOnUnauthorized !== false) {
       // A change is never re-sent to a different target (repinBeforeSend).
-      fenced = await doFetch(url, init, token, fenced.captured, strict);
+      fenced = await doFetch(url, init, token, fenced.captured, policy);
     }
   }
   const res = fenced.res;

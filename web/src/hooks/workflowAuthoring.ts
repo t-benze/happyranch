@@ -6,7 +6,8 @@
  * whose journal (`lib/workflowDrafts`) owns the operation key, CAS base and
  * receipt check. Nothing here retries a save.
  */
-import { useQuery } from '@tanstack/react-query';
+import { useId, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, NativeRecoveryError, workflowSequential } from '@/lib/api';
 import { NotSentError, RemoteReadOnlyError, ThrottledError } from '@/lib/api/client';
 import { WorkflowDrafts, type RetireClaim, type RetireCoverage } from '@/lib/workflowDrafts';
@@ -14,25 +15,22 @@ import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
 
-/** List query options; also used by fresh reads outside a mounted observer (identity resolution). */
-export const authorListQuery = (slug: string) => ({
-  queryKey: ['workflow-authoring', slug, 'list'] as const,
-  queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<AuthorSummary[]> => {
-    const all: AuthorSummary[] = [];
-    const seen = new Set<string>();
-    let after: string | undefined;
-    // The server pages a few custom identities at a time, so follow next_after
-    // unchanged until null. A repeated cursor fails visibly instead of looping.
-    for (;;) {
-      const { workflows, next_after } = await workflowSequential.listAuthorWorkflows(slug, after, signal);
-      all.push(...workflows);
-      if (next_after === null) return all;
-      if (seen.has(next_after)) throw new Error('workflow_list_cursor_repeated');
-      seen.add(next_after);
-      after = next_after;
-    }
-  },
-});
+/** Only a completed chain can grant creation or resolve a saved identity. */
+export async function readAuthorWorkflows(slug: string, signal?: AbortSignal, show?: (rows: AuthorSummary[]) => void) {
+  const all: AuthorSummary[] = [];
+  const seen = new Set<string>();
+  let after: string | undefined;
+  for (;;) {
+    const { workflows, next_after } = await workflowSequential.listAuthorWorkflows(slug, after, signal);
+    signal?.throwIfAborted();
+    all.push(...workflows);
+    if (next_after === null) return all;
+    if (!next_after || seen.has(next_after)) throw new Error('workflow_list_cursor_repeated');
+    seen.add(next_after);
+    if (workflows.length) show?.(all.slice());
+    after = next_after;
+  }
+}
 
 export const authorDetailQuery = (slug: string, id: string) => ({
   queryKey: ['workflow-authoring', slug, 'detail', id] as const,
@@ -40,7 +38,23 @@ export const authorDetailQuery = (slug: string, id: string) => ({
 });
 
 export function useAuthorWorkflows(slug: string) {
-  return useQuery({ ...authorListQuery(slug), enabled: !!slug, retry: false, staleTime: 0, refetchOnWindowFocus: false });
+  // A mount owns its read. Preview rows never enter the query cache or
+  // create a successful state between pages. Invalidation still uses the org prefix.
+  const qc = useQueryClient();
+  const queryKey = ['workflow-authoring', slug, 'list', useId()] as const;
+  const [partial, setPartial] = useState<AuthorSummary[]>([]);
+  const q = useQuery({ queryKey, enabled: !!slug, retry: false, gcTime: 0, refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => {
+      setPartial([]);
+      return readAuthorWorkflows(slug, signal, setPartial);
+    },
+  });
+  const restart = () => {
+    // refetch alone coalesces with an unfinished first read.
+    void qc.cancelQueries({ queryKey });
+    void q.refetch();
+  };
+  return { q, queryKey, partial, restart };
 }
 
 export function useAuthorWorkflow(slug: string, id: string) {
@@ -68,8 +82,12 @@ function retireRefusal(error: unknown): string | undefined {
 
 /** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
 export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string },
-  covered: RetireCoverage) =>
-  new WorkflowDrafts(slug).retire(target, covered, body => workflowSequential.retireAuthorWorkflow(slug, body), retireRefusal);
+  covered: RetireCoverage, onPending: () => void) =>
+  new WorkflowDrafts(slug).retire(target, covered, body => {
+    // The journal verified the claim. A list refresh can evict the sending row before the reply.
+    onPending();
+    return workflowSequential.retireAuthorWorkflow(slug, body);
+  }, retireRefusal);
 /** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
 export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>
   new WorkflowDrafts(slug).recoverRetire(claim, key => workflowSequential.getAuthorOperation(slug, key));

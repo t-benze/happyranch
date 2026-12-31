@@ -1562,6 +1562,40 @@ class ThreadsMixin:
         # the surrounding transaction via uncommitted=True.
         return inv, new_cap
 
+    def escalation_followup_if_current(
+        self, *, thread_id: str, dispatcher: str, original_id: str,
+        source_task_id: str, system_payload: dict,
+        episode_owner: tuple[int, str, str | None], dispatch_id: int | None,
+    ) -> ThreadInvocation | None:
+        """Commit the ordinary escalation post only while its cause still owns delivery."""
+        from runtime.models import TaskStatus
+
+        episode, agent, session_id = episode_owner
+        with self.thread_continuation_transaction():
+            root, latest = self.get_continue_snapshot(source_task_id)
+            if (root is None or root.parent_task_id is not None or root.cancelled_at is not None
+                    or root.status != TaskStatus.ESCALATED or root.assigned_agent != agent
+                    or root.current_session_id != session_id or latest != episode
+                    or system_payload.get("causal_escalation_audit_id") != episode
+                    or not self._thread_has_open_participant_uncommitted(thread_id, dispatcher)):
+                return None
+            chain = self.walk_revisit_chain(source_task_id, max_hops=200, truncate=True)
+            if not chain or chain[-1].id != original_id or chain[-1].dispatched_from_thread_id != thread_id:
+                return None
+            dispatch = self.execute(
+                """SELECT id, agent, json_extract(payload, '$.dispatcher') FROM audit_log
+                   WHERE task_id=? AND action='thread_dispatch'
+                     AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task_id') END=?
+                   ORDER BY id DESC LIMIT 1""", (thread_id, original_id),
+            ).fetchone()
+            if dispatch is None or tuple(dispatch) != (dispatch_id, dispatcher, dispatcher):
+                return None
+            seq = self._append_thread_message_uncommitted(
+                thread_id=thread_id, speaker=dispatcher, kind=ThreadMessageKind.SYSTEM,
+                system_payload=system_payload,
+            )
+            return self._mint_followup_uncommitted(thread_id, dispatcher, original_id, source_task_id, seq)
+
     def supersession_followup_once(
         self, *, thread_id: str, dispatcher: str, original_id: str,
         source_task_id: str, system_payload: dict,
@@ -1572,8 +1606,6 @@ class ThreadsMixin:
         invocation's triggering_seq identifies its publication. Replays reuse
         those records, including when the invocation is already consumed.
         """
-        from runtime.infrastructure.audit_logger import AuditLogger
-
         with self.thread_continuation_transaction():
             row = self._conn.execute(
                 """SELECT seq FROM thread_messages
@@ -1601,22 +1633,28 @@ class ThreadsMixin:
                 if not self._thread_has_open_participant_uncommitted(thread_id, dispatcher):
                     return None, False
                 return self.get_pending_invocation(saved['invocation_token']), False
-            inv, new_cap = self.mint_followup_invocation_with_cap_extend(
-                thread_id=thread_id, agent_name=dispatcher, triggering_seq=seq,
-                uncommitted=True,
-            )
-            audit = AuditLogger(self)
-            if new_cap is not None:
-                audit.log_thread_turn_cap_auto_extended(
-                    thread_id, original_task_id=original_id,
-                    reason='task_followup', new_cap=new_cap, uncommitted=True,
-                )
-            audit.log_thread_task_followup_enqueued(
+            return self._mint_followup_uncommitted(thread_id, dispatcher, original_id, source_task_id, seq), True
+
+    def _mint_followup_uncommitted(
+        self, thread_id: str, dispatcher: str, original_id: str, source_task_id: str, seq: int,
+    ) -> ThreadInvocation:
+        from runtime.infrastructure.audit_logger import AuditLogger
+
+        inv, new_cap = self.mint_followup_invocation_with_cap_extend(
+            thread_id=thread_id, agent_name=dispatcher, triggering_seq=seq, uncommitted=True,
+        )
+        audit = AuditLogger(self)
+        if new_cap is not None:
+            audit.log_thread_turn_cap_auto_extended(
                 thread_id, original_task_id=original_id,
-                terminal_task_id=source_task_id, dispatcher=dispatcher,
-                invocation_token=inv.invocation_token, uncommitted=True,
+                reason='task_followup', new_cap=new_cap, uncommitted=True,
             )
-            return inv, True
+        audit.log_thread_task_followup_enqueued(
+            thread_id, original_task_id=original_id,
+            terminal_task_id=source_task_id, dispatcher=dispatcher,
+            invocation_token=inv.invocation_token, uncommitted=True,
+        )
+        return inv
 
     @_synchronized
     def set_thread_pinned_uncommitted(self, thread_id: str, *, pinned: bool) -> None:

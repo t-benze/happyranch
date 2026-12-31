@@ -4883,7 +4883,10 @@ committed writer sends existing root notifications/thread surfacing with the
 original reason/summary; replay/pending never repeats them. Nonroot escalation
 continues to fail to its parent without a founder notification.
 
-A resumed task can retain `blocked_on_job_ids` as history. Terminal status alone
+After an ordinary job-resume claim, recall `blocked_on_job_ids` and detail
+`blocked_on_jobs` are both null. The receipt retains IDs and outcomes. Recall
+can still expose old stored IDs until an eligible claim proves the wait was
+spent. Reads and startup leave those bytes alone. Terminal status alone
 permits the existing resume bridge, but authority eligibility separately requires
 complete original producer/submission/Pause/native custody; a preflight terminal
 before original native finish remains fenced. No callback field, UI/API shape,
@@ -7867,6 +7870,23 @@ section.
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
+The list shows actionable rows as soon as a page arrives. It follows
+`next_after` in order, including across empty pages, until null. The loading
+message stays below the rows while more pages are coming. Only successful
+exhaustion can show an empty list or establish that a pending Delete has no
+row. A failed read hides the rows and keeps original-key recovery available
+for pending Deletes. Refresh and Retry start at page one. A repeated cursor
+fails the read. Replacing a read immediately hides its rows and actions,
+even if the browser is offline and the new first page cannot start yet.
+The list stays in its loading state until the read resumes. Only pages
+from the current read can show rows or restore actions. Late pages from a
+replaced read or a different organization cannot bring back a confirmed removal.
+The list tracks a pending Delete as soon as this tab stores the claim,
+even if the sending row disappears before the reply. After Refresh, a
+returned row keeps Edit hidden and offers the original status check.
+Only a failed read or exhausted list without that row moves the check
+to the journal panel. Absence alone never settles the claim.
+
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
@@ -8002,7 +8022,13 @@ settings (same rule as above), which releases the lock only after the provider
 reconciles the journal; nothing is sent. While a request is being sent it says
 so. The Workflows list shows that panel for an uncertain or conflicted
 org-workflow run setting, also after its workflow was deleted, so another
-workflow is never locked until a full reload. There is no Disable here, and
+workflow is never locked until a full reload. On the list the Founder first
+chooses Refresh **in the conflict panel** to read the affected settings.
+Each settings read requires a panel Refresh. Opening the list, refreshing
+its rows, returning to the tab or reconnecting never fetches settings,
+even after a previous panel read.
+The same generation floor, explicit Continue and journal reconciliation
+apply. There is no Disable here, and
 Coding stays read-only.
 
 First creation (EM ruling, THR-424 round 3, binding): the authoring list route
@@ -8013,7 +8039,9 @@ veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`
 A fresh successful read that lists only a withdrawn preset still grants create
 (the list shows its empty state). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
-wait for this mount's own read to finish, and `/workflows/new` re-checks the
+wait for this mount's own read to finish through the final page, even
+when earlier rows are already usable. Removing a cached row cannot grant
+creation. The `/workflows/new` route re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
 read allocates nothing and hides New. While the read is pending both create
 routes show a "Checking whether you can create a workflow…" panel with a way
@@ -8091,9 +8119,10 @@ localStorage journal above). The editor's data access lives in
   over one.
 - A clean confirmation lands by identity. If a newer version already replaced
   the confirmed one (its `definition_id` reads 404), the editor opens the
-  identity's current version from the list with "Your save was confirmed. A
-  newer version was saved after it". If neither read resolves, it returns to
-  the list with that status. Once an earlier save confirmed, a save became
+  identity's current version only after a fresh, complete list read, with
+  "Your save was confirmed. A newer version was saved after it". A missing
+  identity or failure on any page, even after a match, returns to the list
+  with the saved-but-unlisted message. Once an earlier save confirmed, a save became
   unresolved (its reply may have committed) or a `base_version_stale` refusal
   arrived (another writer advanced the head), the edit URL's definition ID may
   be superseded, and it stays so for the rest of that editor's lifetime,
@@ -8212,7 +8241,9 @@ no API change.
   history available (Coding: the shipped preset stays available to other
   organizations). If the journal holds unsaved edits for it, the dialog says they
   will be discarded. Focus starts inside the dialog, Tab and Shift+Tab stay in
-  it, and Escape or Cancel returns focus to the opener.
+  it, and Escape or Cancel returns focus to the opener. If a refresh
+  replaced the list row, focus returns to the current Delete control for
+  that same definition and action on the originating list.
 - Same safety model as Save. `WorkflowDrafts.retire` stores a `retire` claim
   (operation key, CAS base, request digest, definition ID) in the journal
   before the one send. Unverifiable storage, or any pending claim for that
@@ -8266,12 +8297,21 @@ no API change.
   detail views in the same tab reread the journal even if the user has
   already left the dialog. A verified refusal in that document also ends
   a Check status binding to that exact request, even after the dialog
-  closes. An open Check shows the refusal. A late lookup cannot reopen
+  closes. If a later page fails while Delete is still sending, the list
+  removes the row and its dialog and offers one Check from the journal.
+  Opening Check there or on a row after Retry sends no lookup. If another
+  page fails, the open Check survives the loss of its row. A refusal shown
+  by the sender or by Check keeps its actions until dismissal, even after
+  the journal releases the claim and the row disappears. A late lookup cannot reopen
   the check or turn it into a confirmation. If no other claim blocks the
   workflow, Edit returns without a reload and a fresh Delete action is
   required to open a new confirmation. `base_version_stale` offers
   Back to Workflows. `retired` says the workflow was already removed and
   refreshes the view on close without claiming this request succeeded.
+  Closing either that notice or the failed detail check on the list
+  cancels any unfinished list read before invalidation. The new chain
+  starts at page one. An obsolete continuation cannot restore old
+  actions or make New workflow available.
   Any other outcome is uncertain: the dialog offers only Check status, which
   GETs the ORIGINAL operation (the claim this dialog sent, or the journal's
   claim adopted after a reload) and settles only on a receipt verified against
@@ -8308,10 +8348,24 @@ no API change.
   and aliases only when the entry's draft is the revision the confirmation
   discarded (or there is none); a different revision is kept. It also records the
   definition ID in the journal's `confirmedRetirements` (newest first, at most
-  32). The verified identity is dropped from the cached list at once and this
-  page never renders that definition's row again, so a list read already in
-  flight can't bring it back. It lands on the list with "Deleted “name” from
-  this organization…" (Coding: "Removed …"). Later visits to its detail or edit
+  32). This page immediately excludes the confirmed definition from rendered
+  rows, cancels outstanding list reads and invalidates the organization's
+  authoring queries. A late page can't bring the row back. When Check
+  status and the original PUT both verify the same operation, only the
+  first receipt restarts the list. During that refresh, including any
+  offline wait before the first request, another workflow's
+  Delete keeps its pending detail check, confirmation or sending dialog,
+  identity and create-alias locks, and any original claim. A failed check
+  releases its locks and keeps the notice available for dismissal. Only
+  current rows appear. Confirmation is disabled until the same eligible
+  target returns. A changed target or lost retire action cannot inherit
+  the confirmation. Leaving the view still releases its locks. A duplicate
+  receipt leaves the newer dialog and claim alone. The originating list shows
+  “Deleted ‘name’ from this organization…” once per operation
+  (“Removed …” for Coding), even if a page error already removed the row.
+  A late reply after leaving that list neither redirects the user nor shows
+  the notice elsewhere. Confirmation from an open detail view still lands
+  on the list with the notice. Later visits to its detail or edit
   URL in this page (for example browser Back) land on the list; in a fresh
   document a detail 404 lands on the list only when `confirmedRetirements`
   holds that definition ID. Any other 404 shows the existing "This workflow no

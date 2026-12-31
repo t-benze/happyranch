@@ -130,6 +130,20 @@ def _serialize_authority_audit_payload(payload: object | None) -> str | None:
 
 class AuthorityV1Mixin:
     @_synchronized
+    def authority_v1_job_veto(self, task_id: str) -> bool:
+        """A cleared wait must not turn a former v1 refusal into a grant."""
+        try:
+            return self.execute(
+                """SELECT 1 FROM audit_log WHERE task_id=?
+                   AND action IN ('task_blocked_on_jobs','task_resumed_from_jobs')
+                   UNION ALL SELECT 1 FROM jobs WHERE task_id=?
+                   AND (status IS NULL OR status NOT IN ('completed','failed','rejected')) LIMIT 1""",
+                (task_id, task_id),
+            ).fetchone() is not None
+        except sqlite3.Error:
+            return True
+
+    @_synchronized
     def get_authority_candidate_policy_pin(
         self, candidate_id: str
     ) -> AuthorityCandidatePolicyPin | None:
@@ -565,7 +579,7 @@ class AuthorityV1Mixin:
             else "block_kind = ?"
         )
         block_args = () if expected_block_kind is None else (expected_block_kind.value,)
-        self._conn.execute("BEGIN")
+        self._conn.execute("BEGIN IMMEDIATE").close()
         try:
             # -- 1. Candidate identity recheck (immutable claim tuple) --
             cand = self._conn.execute(
@@ -628,6 +642,7 @@ class AuthorityV1Mixin:
                 and t["active_chain"] is None
                 and t["active_fanout"] is None
                 and t["blocked_on_job_ids"] is None
+                and not self.authority_v1_job_veto(task_id)
                 and t["revisit_of_task_id"] is None
                 and budget_ok
                 and t["zombie_flagged_at"] is None

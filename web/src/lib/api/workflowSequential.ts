@@ -1,7 +1,8 @@
 import { WorkflowDrafts, type WorkflowDocument, type AuthorReceipt } from '../workflowDrafts';
 import type { WorkflowRefusal } from '../workflowRefusal';
 /** Sequential Founder reads/settings mirror; existing bearer, no start. */
-import { ApiError, request } from './client';
+import { ApiError, request, StaleTargetError } from './client';
+import { currentGeneration } from '../native/target';
 import { getToken } from '../auth';
 import type { WorkflowSetupStatus, SequentialProjectionUnavailable } from './types';
 
@@ -229,9 +230,19 @@ export const putSequentialSetup = async (slug: string, command: SetupCommand): P
     method: 'PUT', body, auth: { token: getToken },
   }), slug, body);
 };
+
+// Capture before any await, including Save's journal read. A generation
+// fences this Check only. It cannot prove where the original was issued.
+function originalOperationRead() {
+  const pinnedRead = currentGeneration();
+  if (pinnedRead === null) throw new StaleTargetError();
+  return { pinnedRead, originalOperation: true };
+}
+
 /** Original lookup validates against the entire original command, including its action. */
 export const getSequentialSetupOperation = async (slug: string, command: SetupCommand, signal?: AbortSignal): Promise<SetupReceipt> =>
   setupReceipt(await request(`/orgs/${slug}/workflows/sequential/${setupPath(command)}/operations`, {
+    ...originalOperationRead(),
     params: { operation_key: command.operation_key }, signal,
   }), slug, command);
 
@@ -384,7 +395,9 @@ export const saveAuthorWorkflow = (slug: string, key: string, revision: string) 
     request<AuthorReceipt>(`/orgs/${slug}/workflows/sequential/authoring/v1/save`,
       { method: 'PUT', body, auth: { token: getToken } }));
 
-export const recoverAuthorWorkflow = (slug: string, key: string, signal?: AbortSignal) =>
-  new WorkflowDrafts(slug).recover(key, operation_key =>
+export const recoverAuthorWorkflow = async (slug: string, key: string, signal?: AbortSignal) => {
+  const read = originalOperationRead();
+  return new WorkflowDrafts(slug).recover(key, operation_key =>
     request<AuthorReceipt>(`/orgs/${slug}/workflows/sequential/authoring/v1/operations`,
-      { params: { operation_key }, signal }));
+      { ...read, params: { operation_key }, signal }));
+};

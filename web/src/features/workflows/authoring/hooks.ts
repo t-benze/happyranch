@@ -8,11 +8,11 @@
  * only action is Check save status, which reads the ORIGINAL operation and can
  * confirm only the submitted revision. Later edits stay a separate dirty draft.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
-import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
+import { authorDetailQuery, readAuthorWorkflows, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
 import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type RetireClaim, type RetireCoverage, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
@@ -109,7 +109,7 @@ export interface PendingSaves {
 }
 const noPending = (ready: boolean): PendingSaves => ({ ready, identities: new Set(), creates: [], retires: new Set(), retireClaims: [], retiredDefinitions: new Set() });
 /** Same-tab journal changes the storage event never reports (it fires only in other tabs). */
-const retireSettled = new EventTarget();
+const retireEvents = new EventTarget();
 
 /** Only a verified release by this document's PUT can end another flow's binding. */
 class RetireRefused extends Event {
@@ -128,7 +128,7 @@ class RetireRefused extends Event {
  * `identities` are existing workflows; `creates` are first saves whose identity is not
  * known yet, so they are listed by their original draft key and never matched to a row.
  */
-export function usePendingSaves(slug: string): PendingSaves {
+export function usePendingSaves(slug: string, { includeSending = false } = {}): PendingSaves {
   const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
   const [pending, setPending] = useState<PendingSaves>(() => noPending(false));
   useEffect(() => {
@@ -150,9 +150,15 @@ export function usePendingSaves(slug: string): PendingSaves {
     void read();
     const off = drafts.subscribe(() => { void read(); });
     const local = () => { void read(); };
-    retireSettled.addEventListener('settled', local);
-    return () => { live = false; off(); retireSettled.removeEventListener('settled', local); };
-  }, [drafts]);
+    retireEvents.addEventListener('settled', local);
+    if (includeSending) retireEvents.addEventListener('pending', local);
+    return () => {
+      live = false;
+      off();
+      retireEvents.removeEventListener('settled', local);
+      retireEvents.removeEventListener('pending', local);
+    };
+  }, [drafts, includeSending]);
   return pending;
 }
 
@@ -255,7 +261,7 @@ export async function landingFor(qc: QueryClient, slug: string, receipt: Pick<Au
     if (!(error instanceof ApiError && error.status === 404)) return { to: `/orgs/${slug}/workflows`, state: flash ? { savedUnlisted: true } : undefined };
   }
   try {
-    const list = await qc.fetchQuery({ ...authorListQuery(slug), staleTime: 0, retry: false });
+    const list = await readAuthorWorkflows(slug);
     const row = list.find(w => w.identity === receipt.identity);
     if (row) return { to: detail(row.definition_id), state: flash ? { savedNewer: true } : undefined };
   } catch { /* fall through to the list */ }
@@ -278,15 +284,14 @@ export interface SavedResult { receipt: AuthorReceipt; dirty: boolean; generatio
  * the query state at the moment a draft would be allocated.
  */
 export function useCreateAdmission(slug: string) {
-  const q = useAuthorWorkflows(slug);
+  const { q, queryKey, partial, restart } = useAuthorWorkflows(slug);
   const qc = useQueryClient();
-  const [mountedAt] = useState(() => Date.now());
-  const allowed = q.isSuccess && !q.isFetching && q.dataUpdatedAt > mountedAt;
-  const fresh = useCallback(() => {
-    const s = qc.getQueryState(authorListQuery(slug).queryKey);
-    return !!s && s.status === 'success' && s.fetchStatus === 'idle' && s.dataUpdatedAt > mountedAt;
-  }, [qc, slug, mountedAt]);
-  return { q, allowed, fresh };
+  const allowed = q.isSuccess && q.fetchStatus === 'idle';
+  const fresh = () => {
+    const s = qc.getQueryState(queryKey);
+    return !!s && s.status === 'success' && s.fetchStatus === 'idle' && !s.isInvalidated;
+  };
+  return { q, allowed, fresh, partial, restart };
 }
 
 /**
@@ -516,6 +521,12 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
  * persisted `confirmedRetirements` instead (see `usePendingSaves`).
  */
 const retiredHere = new Set<string>();
+// The sender and an original-key lookup can both verify one receipt, even
+// across list mounts. Keep the effect guard for this document like retiredHere.
+const settledRetires = new Set<string>();
+export const retireOperation = (slug: string, c: RetireClaim): string =>
+  JSON.stringify([slug, c.command.identity, c.definition, c.owner, c.key, c.digest]);
+export const retireSettled = (slug: string, c: RetireClaim): boolean => settledRetires.has(retireOperation(slug, c));
 export const wasRetired = (slug: string, definitionId: string): boolean => retiredHere.has(slug + ' ' + definitionId);
 /** Rows this page confirmed deleted are never rendered again, whatever a late list read returns. */
 export const withoutRetired = (slug: string, rows: readonly AuthorSummary[]): AuthorSummary[] => rows.filter(r => !wasRetired(slug, r.definition_id));
@@ -545,6 +556,9 @@ export type RetireTarget = Pick<AuthorSummary, 'identity' | 'version' | 'definit
 export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.command.identity, version: c.command.base_version,
   definition_digest: c.command.definition_digest, definition_id: c.definition, origin: c.command.identity.startsWith('release/') ? 'release' : 'org' });
 
+/** A list owns feedback for its rows and journal panel, even when pagination replaces either. */
+export const ListRetireNotice = createContext<((flash: SavedFlash) => void) | null>(null);
+
 /**
  * `adopted`: an unresolved claim read from the journal with no live row (the server already hides a
  * committed Delete). The flow is bound to it from the start, so it only ever offers Check status.
@@ -552,6 +566,7 @@ export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.c
 export function useRetire(slug: string, w: RetireTarget, name: string, adopted?: RetireClaim) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const notifyList = useContext(ListRetireNotice);
   const [phase, setPhase] = useState<RetirePhase>({ kind: 'closed' });
   const hold = useRef<EditorHold | null>(null);
   // What the open confirmation covers (draft revision or none, and the locked create aliases).
@@ -580,24 +595,32 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       busy.current = false;
       setPhase(current => current.kind === 'uncertain' ? { kind: 'refused', code: event.code } : current);
     };
-    retireSettled.addEventListener('settled', settled);
-    return () => retireSettled.removeEventListener('settled', settled);
+    retireEvents.addEventListener('settled', settled);
+    return () => retireEvents.removeEventListener('settled', settled);
   }, [slug, w.identity, bind]);
 
-  const done = useCallback(() => {
-    retiredHere.add(slug + ' ' + w.definition_id);
-    qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
-    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
-    // list read that started before the Delete committed can't bring the row back.
-    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
-    void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
-    retireSettled.dispatchEvent(new Event('settled'));
+  const done = useCallback((original?: RetireClaim) => {
+    // Each channel closes its own binding. Only the first verified receipt
+    // can restart reads, otherwise a duplicate would evict a newer dialog.
     release();
     bind(null);
-    if (!live.current) return;
-    setPhase({ kind: 'closed' });
-    navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
-  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
+    if (live.current) setPhase({ kind: 'closed' });
+    if (original) {
+      const operation = retireOperation(slug, original);
+      if (settledRetires.has(operation)) return;
+      settledRetires.add(operation);
+    }
+    retiredHere.add(slug + ' ' + w.definition_id);
+    qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
+    // Restart even a first read that has only delivered preview rows. A
+    // cache write here would count as a fresh success without exhausting the cursor.
+    void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
+    void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    retireEvents.dispatchEvent(new Event('settled'));
+    const state: SavedFlash = w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name };
+    if (notifyList && original) notifyList(state);
+    else if (live.current) navigate(`/orgs/${slug}/workflows`, { state });
+  }, [qc, slug, w.definition_id, w.origin, name, navigate, notifyList, bind, release]);
 
   const open = useCallback(async () => {
     if (busy.current) return;
@@ -675,11 +698,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     busy.current = true;
     setPhase({ kind: 'sending' });
     try {
-      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
-      if (result.receipt) { done(); return; }
+      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered,
+        () => retireEvents.dispatchEvent(new Event('pending')));
+      if (result.receipt) { done(result.claim); return; }
       if (result.refusal) {
         // The verified release must refresh same-tab readers even if Back unmounted this dialog.
-        retireSettled.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
+        retireEvents.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
         if (live.current) setPhase({ kind: 'refused', code: result.refusal });
         return;
       }
@@ -719,7 +743,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       // A refusal can end this check while its GET is still in flight. Leave any newer flow alone.
       if (claim.current === original) busy.current = false;
     }
-    if (claim.current === original) done();
+    if (claim.current === original) done(original);
   }, [slug, w.identity, done, bind]);
 
   /** Closing is refused while a request or check is in flight. */
@@ -729,9 +753,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     setPhase({ kind: 'closed' });
     if ((phase.kind === 'notSent' && phase.code === 'workflow_retire_unavailable')
       || (phase.kind === 'refused' && phase.code === 'retired')) {
+      // A preview can still be on its first fetch. Invalidation alone
+      // would join that obsolete chain, leaving its actions on screen.
+      if (notifyList) void qc.cancelQueries({ queryKey: ['workflow-authoring', slug, 'list'] });
       void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     }
-  }, [release, phase, qc, slug]);
+  }, [release, phase, qc, slug, notifyList]);
 
   // An unresolved claim this flow sent or adopted: the page shows it after the dialog closes
   // (storage events only arrive from other tabs).

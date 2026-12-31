@@ -259,9 +259,16 @@ def _pending_manager(ns: dict) -> None:
         preliminary = _build_agent_prompt(f.org.orchestrator, previous, agent)
         assert first[0]['notification_id'] not in preliminary and tuple(f.conn.iterdump()) == before
         claim = invocation._claim_and_bind_uncommitted
-        def damage(entry):
-            claim(entry)
-            assert f.db.get_task(source).current_session_id == sid
+        def damage(entry: dict, audit_ids: list[int]) -> None:
+            assert f.db.get_task(source) == previous
+            staged = f.conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries '
+                'WHERE initiator_task_id=? AND session_id=?', (source, sid))
+            assert [row[0] for row in staged] == [first[0]['notification_id']]
+            claim(entry, audit_ids)
+            assert not audit_ids and f.db.get_task(source).current_session_id == sid
+            settled = f.db.get_authority_policy_v2_recovery_notification(publication.generation_id)
+            assert settled.state == 'settled' and settled.next_session_id == sid
+            assert all(getattr(settled, key) == value for key, value in identity.items())
             f.conn.execute("UPDATE tasks SET current_session_id='foreign' WHERE id=?", (source,))
         before = tuple(f.conn.iterdump())
         with patch.object(invocation, '_claim_and_bind_uncommitted', damage):

@@ -2239,16 +2239,9 @@ class Orchestrator:
                 parts.append((f"  - Output: `{mask(t.final_output_dir, snapshot)}`\n", False))
         path.write_text(mask_rendered(parts, snapshot))
 
-    def _log_step_result(
-        self,
-        task_id: str,
-        result: ExecutorResult,
-        report: CompletionReport | None,
-        *,
-        result_row_id: int | None = None,
-    ) -> None:
-        if report is None:
-            return
+    def _completion_attribution(
+        self, task_id: str, report: CompletionReport, result_row_id: int | None,
+    ) -> dict:
         # A v2 manager result carries an admitted attempt or THR308 T-0
         # omission evidence bound to the immutable result. Attribute the
         # ordinary completion audit to that exact result/session so the later
@@ -2274,6 +2267,20 @@ class Orchestrator:
                         "_result_row_id": result_row_id,
                         "_result_session_id": stored["session_id"],
                     }
+        return attribution
+
+    def _log_step_result(
+        self,
+        task_id: str,
+        result: ExecutorResult,
+        report: CompletionReport | None,
+        *,
+        result_row_id: int | None = None,
+        defer_unattributed: bool = False,
+    ) -> None:
+        if report is None:
+            return
+        attribution = self._completion_attribution(task_id, report, result_row_id)
         if attribution:
             self._db.insert_audit_log(
                 task_id=task_id,
@@ -2281,17 +2288,15 @@ class Orchestrator:
                 action="completion_report",
                 payload={**report.model_dump(), **attribution},
             )
-            try:
-                observer = getattr(self, "_memory_collection", None)
-                if observer is not None and type(result_row_id) is int and result_row_id > 0:
-                    observer.reconcile_acceptance(result_row_id)
-            except Exception:
-                logger.debug("memory collection reconciliation unavailable")
-            return
-        if result_row_id is not None and report.decision and report.decision.escalation:
+        elif defer_unattributed:
+            return  # The accepted recovery writer includes this receipt in its transaction.
+        elif result_row_id is not None and report.decision and report.decision.escalation:
             self._db.log_escalation_completion_once(report, result_row_id)
         else:
             self._audit.log_completion_report(report=report)
+        self._reconcile_completion(result_row_id)
+
+    def _reconcile_completion(self, result_row_id: int | None) -> None:
         try:
             observer = getattr(self, "_memory_collection", None)
             if observer is not None and type(result_row_id) is int and result_row_id > 0:

@@ -84,7 +84,7 @@ export function isNetworkFailure(error: unknown): boolean {
  * Selection changes/refusals hide old data; cache never supplies fresh access.
  * A network refresh failure keeps this mount's last-loaded value with `refreshFailed`.
  */
-function useSequentialRead<T>(kind: string, id: string, load: (slug: string, signal: AbortSignal) => Promise<T>) {
+function useSequentialRead<T>(kind: string, id: string, load: (slug: string, signal: AbortSignal) => Promise<T>, manualRefresh = false) {
   const { slug = '' } = useParams();
   const qc = useQueryClient();
   const key = ['workflow-sequential', slug, kind, id];
@@ -121,7 +121,10 @@ function useSequentialRead<T>(kind: string, id: string, load: (slug: string, sig
       signal.removeEventListener('abort', relay);
     }
   },
-    enabled: !!slug && !!id, staleTime: 0, gcTime: 0, retry: false,
+    // List conflict recovery uses refetch() only, including after the first
+    // read. Never schedule an offline click to run later on reconnect.
+    enabled: !!slug && !!id && !manualRefresh, networkMode: manualRefresh ? 'always' : 'online',
+    staleTime: 0, gcTime: 0, retry: false,
     refetchOnMount: 'always', refetchOnWindowFocus: 'always', placeholderData: undefined });
   useEffect(() => () => {
     const ownedKey = ['workflow-sequential', slug, kind, id];
@@ -140,7 +143,8 @@ function useSequentialRead<T>(kind: string, id: string, load: (slug: string, sig
 }
 const sequentialReads = {
   useSequentialSetupDefinitions: () => useSequentialRead('setup-definitions', 'catalog', workflowSequential.listSequentialSetupDefinitions),
-  useSequentialSetupSettings: (id: string) => useSequentialRead('setup-settings', id, (slug, signal) => workflowSequential.getSequentialSetupSettings(slug, id, signal)),
+  useSequentialSetupSettings: (id: string, manualRefresh?: boolean) => useSequentialRead('setup-settings', id,
+    (slug, signal) => workflowSequential.getSequentialSetupSettings(slug, id, signal), manualRefresh),
   useSequentialDefinitions: () => useSequentialRead('definitions', 'catalog', workflowSequential.listSequentialDefinitions),
   useSequentialDefinition: (id: string) => useSequentialRead('definition', id, (slug, signal) => workflowSequential.getSequentialDefinition(slug, id, signal)),
   useSequentialSettings: (id: string) => useSequentialRead('settings', id, (slug, signal) => workflowSequential.getSequentialSettings(slug, id, signal)),

@@ -845,65 +845,35 @@ class Database(
     @_synchronized
     def try_escalate(
         self, task_id: str, *, reason: str,
-        escalation_claim: RetryClaim | None = None,
+        escalation_claim: RetryClaim,
+        structured: bool,
         recovery_owner: tuple[str, str] | None = None,
         recovery_result_id: int | None = None,
         recovery_completion_payload: dict | None = None,
         recovery_settled_at: str | None = None,
         recovery_fault_hook=None,
-    ) -> bool:
-        """Atomic CAS: transition task to ESCALATED (Path B top-level status,
-        block_kind cleared) only if it isn't cancelled or already terminal.
-
-        Closes the post-_is_already_terminal race in the escalate decision
-        branch — the Python-level check + UPDATE pair was non-atomic with the
-        cancel route's UPDATE. By gating the transition with a SQL `WHERE
-        cancelled_at IS NULL AND status NOT IN (...)` predicate under the
-        Database RLock (same lock the cancel route's update_task uses), the
-        operation serializes against cancel: either cancel ran first and we
-        see cancelled_at != NULL → bail, or we ran first and cancel observes
-        escalated → transitions cleanly to FAILED on its own.
-
-        Returns True iff the row transitioned.
-
-        See docs/specs/2026-05-26-cancel-race-design.md §5.3
-        (Codex review of PR #34 surfaced the residual race).
-        """
-        row = self._conn.execute(
-            "SELECT parent_task_id FROM tasks WHERE id=?", (task_id,),
-        ).fetchone()
-        if row is not None and row["parent_task_id"] is not None:
-            logger.error("refused non-root escalation for task %s", task_id)
-            return False
+    ) -> int | None:
+        """Return the exact audit ID of the winning root disposition, or None."""
         now = datetime.now(timezone.utc).isoformat()
-        if escalation_claim is not None and recovery_owner is None:
-            if self._conn.in_transaction:
-                raise RuntimeError("escalation requires an independent writer")
-            with self._conn:
-                self._conn.execute("BEGIN IMMEDIATE").close()
-                if (escalation_claim.task_id != task_id or escalation_claim.result_row_id is None
-                        or not self._retry_claim_matches(escalation_claim)):
-                    return False
-                self._conn.execute(
-                    """UPDATE tasks SET status='escalated', block_kind=NULL, note=?, updated_at=?
-                       WHERE id=?""", (reason, now, task_id)).close()
-                self.insert_audit_log_uncommitted(task_id, escalation_claim.assigned_agent, "escalation", {
-                    "reason": reason, "result_id": escalation_claim.result_row_id,
-                    "session_id": escalation_claim.current_session_id,
-                })
-                return True
         if recovery_owner is None:
-            cursor = self._conn.execute(
-                """UPDATE tasks
-                   SET status = ?, block_kind = NULL, note = ?, updated_at = ?
-                   WHERE id = ?
-                     AND cancelled_at IS NULL
-                     AND parent_task_id IS NULL
-                     AND status NOT IN ('completed', 'failed', 'superseded', 'cancelled')""",
-                (TaskStatus.ESCALATED.value, reason, now, task_id),
-            )
-            self._conn.commit()
-            return cursor.rowcount == 1
+            with self.task_transition_transaction():
+                if (escalation_claim.task_id != task_id or escalation_claim.result_row_id is None
+                        or not self._retry_claim_matches(escalation_claim)
+                        or self.get_callback_result_id(task_id, escalation_claim.assigned_agent,
+                                                       escalation_claim.current_session_id)
+                        != escalation_claim.result_row_id):
+                    return None
+                self._guard_coding_task_mutation_uncommitted(task_id)
+                if self.execute(
+                    """UPDATE tasks SET status='escalated', block_kind=NULL, note=?, updated_at=?
+                       WHERE id=? AND parent_task_id IS NULL""", (reason, now, task_id)).rowcount != 1:
+                    return None
+                payload = {"reason": reason}
+                if structured:
+                    payload.update(result_id=escalation_claim.result_row_id,
+                                   session_id=escalation_claim.current_session_id)
+                return self.insert_audit_log_uncommitted(
+                    task_id, escalation_claim.assigned_agent, "escalation", payload)
 
         # Recovery owns an immutable accepted result, not merely a task status.
         # Keep its final root escalation, both durable receipts, and consumption
@@ -913,10 +883,10 @@ class Database(
             raise ValueError("recovery escalation requires its accepted result receipt")
         agent, session_id = recovery_owner
         try:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("BEGIN IMMEDIATE").close()
             if recovery_fault_hook is not None:
                 recovery_fault_hook("before_effect")
-            cursor = self._conn.execute(
+            cursor = self.execute(
                 """UPDATE tasks
                    SET status = ?, block_kind = NULL, note = ?, updated_at = ?
                    WHERE id = ? AND assigned_agent = ? AND current_session_id = ?
@@ -933,17 +903,21 @@ class Database(
             )
             if cursor.rowcount != 1:
                 self._conn.rollback()
-                return False
+                return None
             if recovery_fault_hook is not None:
                 recovery_fault_hook("after_effect_before_ledger")
-            self.insert_audit_log_uncommitted(
-                task_id, agent, "completion_report", recovery_completion_payload,
-            )
-            self.insert_audit_log_uncommitted(
+            # A pre-fix interruption could leave the exact recovery completion
+            # committed before the diagnostic. Do not append it a second time.
+            if not self.has_task_completion_report_audit(
+                    task_id=task_id, agent=agent, session_id=session_id, result_row_id=recovery_result_id):
+                self.insert_audit_log_uncommitted(
+                    task_id, agent, "completion_report", recovery_completion_payload,
+                )
+            receipt_id = self.insert_audit_log_uncommitted(
                 task_id, agent, "escalation", {"reason": reason, **(
-                    {"result_id": recovery_result_id, "session_id": session_id} if escalation_claim else {})},
+                    {"result_id": recovery_result_id, "session_id": session_id} if structured else {})},
             )
-            marker = self._conn.execute(
+            marker = self.execute(
                 """UPDATE task_completion_recoveries
                    SET state='callback_consumed', accepted_result_session_id=?, settled_at=?
                    WHERE task_id=? AND agent=? AND recovery_session_id=?
@@ -953,10 +927,10 @@ class Database(
             )
             if marker.rowcount != 1:
                 self._conn.rollback()
-                return False
+                return None
             self._conn.commit()
-            return True
-        except Exception:
+            return receipt_id
+        except BaseException:
             self._conn.rollback()
             raise
 

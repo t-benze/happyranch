@@ -110,7 +110,7 @@ def eligible(orch: Any, task: TaskRecord) -> bool:
     if task.block_kind == BlockKind.BLOCKED_ON_JOB:
         try:
             ids = json.loads(task.blocked_on_job_ids or "[]")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             return False
         return (isinstance(ids, list) and bool(ids) and all(isinstance(jid, str) and
                 orch._db.get_job_status(jid) in {"completed", "failed", "rejected"} for jid in ids))
@@ -398,6 +398,7 @@ class TaskInvocation:
         from contextlib import nullcontext
         from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
         db = self.orch._db
+        audit_ids: list[int] = []
         current = db.get_task(self.task.id)
         if (current is None or fingerprint(current) != entry["fingerprint"]
                 or _owns_passive_chain(self.orch, current)
@@ -411,9 +412,9 @@ class TaskInvocation:
                 raise DeferredRootPause('workflow_continuation_unavailable')
             delivery = continuation.admitted_uncommitted(self, current)
         with delivery:
-            recovery_deadline = self._claim_and_bind_uncommitted(entry)
-        audit_ids: list[int] = []
-        if self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
+            recovery_deadline = self._claim_and_bind_uncommitted(entry, audit_ids)
+        # The ordinary claim already recorded its resume in this transaction.
+        if self.owner != "ordinary" and self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
             ids = json.loads(self.task.blocked_on_job_ids or "[]")
             audit_ids.append(db.insert_audit_log_uncommitted(
                 self.task.id, "orchestrator", "task_resumed_from_jobs",
@@ -435,7 +436,7 @@ class TaskInvocation:
             self.workflow_dispatcher._session_bound_uncommitted(self)
         return recovery_deadline
 
-    def _claim_and_bind_uncommitted(self, entry: dict) -> float | None:
+    def _claim_and_bind_uncommitted(self, entry: dict, audit_ids: list[int]) -> float | None:
         db = self.orch._db
         recovery_deadline = None
         if self.owner == "recovery":
@@ -480,7 +481,8 @@ class TaskInvocation:
             self.workflow_dispatcher._claim_launch_uncommitted(self)
         elif self.owner == "ordinary":
             if not db._try_claim_for_step_uncommitted(
-                    self.task.id, self.task.status, self.task.block_kind, self.task.orchestration_step_count + 1):
+                    self.task.id, self.task.status, self.task.block_kind, self.task.orchestration_step_count + 1,
+                    expected=self.task, metadata=self.metadata, audit_ids=audit_ids):
                 raise DeferredRootPause("ordinary claim refused")
         else:
             raise PauseControlError("pause_control_unavailable")

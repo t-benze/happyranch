@@ -66,6 +66,7 @@ from runtime.orchestrator.task_prompt_headers import (
 
 if TYPE_CHECKING:
     from runtime.models import CompletionReport, TaskRecord
+    from runtime.orchestrator.executors import ExecutorResult
     from runtime.orchestrator.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -1154,7 +1155,7 @@ def is_root(task: "TaskRecord") -> bool:
 
 def _enqueue_task_generation_aware(
     orch: "Orchestrator", task_id: str, *, metadata: dict | None = None,
-    legacy: str = "put_nowait", queue=None,
+    legacy: str = "put_nowait", queue=None, pending_child_of: str | None = None,
 ) -> None:
     """Route a producer's enqueue through the common DB-aware boundary.
 
@@ -1180,6 +1181,15 @@ def _enqueue_task_generation_aware(
             raw = lambda: queue.enqueue(orch._slug, task_id)
         else:
             raw = lambda: queue.enqueue(orch._slug, task_id, metadata=metadata)
+    elif pending_child_of is not None:
+        def raw() -> None:
+            # Admission is after generation routing. A previously admitted
+            # notification can drain late, but cannot claim a terminal child.
+            child = orch._db.get_task(task_id)
+            if (child is not None and child.parent_task_id == pending_child_of
+                    and child.status == TaskStatus.PENDING and child.block_kind is None
+                    and child.cancelled_at is None):
+                queue.put_nowait(orch._slug, task_id)
     else:
         raw = lambda: queue.put_nowait(orch._slug, task_id)
     enqueue_task_generation_aware(
@@ -1527,27 +1537,9 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
             logger.debug("run_step %s: child still running, skipping", task_id)
             return
     elif task.status in _PARKED_CARRIER_STATUSES and task.block_kind == BlockKind.BLOCKED_ON_JOB:
-        # Blocked-on-job task: re-check live job table to see whether all
-        # blocking jobs have reached a terminal state. Spec §5.1.
-        import json as _json
-        try:
-            job_ids = _json.loads(task.blocked_on_job_ids or "[]")
-        except _json.JSONDecodeError:
-            logger.debug("run_step %s: blocked_on_job_ids unparseable", task_id)
+        if db.ordinary_wait_outcomes(task) is None:
+            logger.debug("run_step %s: job wait invalid or unfinished", task_id)
             return
-        if not job_ids:
-            logger.debug("run_step %s: blocked_on_job_ids empty", task_id)
-            return
-        _TERMINAL_JOB_STATES = {"completed", "failed", "rejected"}
-        for jid in job_ids:
-            jstatus = db.get_job_status(jid)
-            if jstatus not in _TERMINAL_JOB_STATES:
-                logger.debug(
-                    "run_step %s: blocking job %s still in-flight (status=%s)",
-                    task_id, jid, jstatus,
-                )
-                return
-        # All jobs terminal — fall through to step 2 + step 3.
     else:
         logger.debug(
             "run_step %s: not eligible (status=%s, block_kind=%s)",
@@ -1565,10 +1557,8 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
         # ---- 2. Atomic claim (persisted count is monotonic telemetry) ----
         next_count = task.orchestration_step_count + 1
         # ---- 3. Atomic claim: unblock + increment + mark in_progress ----
-        # Conditional CAS on (expected_status, expected_block_kind) — if another
-        # worker has already claimed this task_id (duplicate enqueue from a
-        # multi-child fan-in race, or parent auto-resume colliding with a late
-        # callback), the UPDATE matches zero rows and we return silently.
+        # Recheck the snapshot under the writer. Duplicate wakes cannot spend
+        # the same step or take a later wait with the same status and kind.
         #
         # THR-229 C3d3b mandatory fence: a TAGGED queue item carrying a v2
         # continuation generation token is admitted ONLY by the atomic generation
@@ -1633,7 +1623,7 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
                 task_id,
                 expected_status=task.status,
                 expected_block_kind=task.block_kind,
-                new_count=next_count,
+                new_count=next_count, expected=task, metadata=metadata_dict,
             )
         if not claimed:
             logger.debug(
@@ -1647,27 +1637,6 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
             # dequeue admits/launches nothing and never rewrites the stale item.
             _request_pending_v2_publication(orch, task_id)
             return
-
-        # Spec §5.2: write task_resumed_from_jobs audit row immediately after the
-        # CAS wins on an in_progress(blocked_on_job) → in_progress(NULL) transition. The
-        # prompt-build at step 4 reads this row to inject BLOCKED-JOBS-RESULTS.
-        if (task.status in _PARKED_CARRIER_STATUSES
-                and task.block_kind == BlockKind.BLOCKED_ON_JOB):
-            import json as _json
-            try:
-                job_ids = _json.loads(task.blocked_on_job_ids or "[]")
-            except _json.JSONDecodeError:
-                job_ids = []
-            job_outcomes = {jid: (db.get_job_status(jid) or "unknown")
-                            for jid in job_ids}
-            md = metadata or {}
-            orch._audit.log_task_resumed_from_jobs(
-                task_id=task_id,
-                blocking_job_ids=job_ids,
-                trigger=md.get("trigger", "unknown"),
-                triggering_job_id=md.get("triggering_job_id"),
-                job_outcomes=job_outcomes,
-            )
 
         # Join only after all children have reached a terminal outcome.
         from runtime.orchestrator.workflow_continuation import fanout_join_ready
@@ -1900,6 +1869,13 @@ def _close_escalation_owner(orch: Orchestrator, task: TaskRecord, agent: str,
     if report.decision and report.decision.escalation is not None:
         return False, report
     return False, None
+
+
+def _recovery_diagnostic(orch: "Orchestrator", task: TaskRecord, report: CompletionReport) -> bool:
+    """Use the same legacy decision parser at inline return and recovery re-entry."""
+    return (task.parent_task_id is None and task.task_type == "task"
+            and report.status == "completed" and report.decision is None
+            and orch._parse_next_step(report).action == "escalate")
 
 
 def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, result, report,
@@ -2212,17 +2188,35 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
         getattr(result, "session_id", None), str
     ) and result.session_id:
         result_row_id = db.get_callback_result_id(task_id, agent, result.session_id)
-    # Structured recovery owns its completion audit in the same writer
-    # as the escalation and callback_consumed receipt.
+    # An accepted wait cannot publish even an attributed report until
+    # recovery dispatch selects the writer that will consume the callback.
+    inline_wait = None
     if not (accepted_recovery_callback and report.decision and report.decision.escalation):
-        orch._log_step_result(task_id, result, report, result_row_id=result_row_id)
+        if accepted_recovery_callback and report.status == "blocked" and report.waiting_on_job_ids:
+            inline_wait = result
+        else:
+            orch._log_step_result(
+                task_id, result, report, result_row_id=result_row_id,
+                defer_unattributed=accepted_recovery_callback and _recovery_diagnostic(orch, task, report),
+            )
     if accepted_recovery_callback:
         return _consume_accepted_completion_recovery(
             orch, task_id, report, agent=agent,
             session_id=recovery_session_id or "", result_row_id=result_row_id,
+            inline_wait=inline_wait,
         )
-    else:
-        return _consume_completion_report(orch, task_id, report, result_row_id=result_row_id)
+    # Only the live caller can attest that Cancel would have skipped
+    # notification for this unparked step. Replays have no such evidence.
+    live_claim = None
+    # Match the ordinary consumer: only "blocked" bypasses decision dispatch.
+    # The callback status is independent of the eventual terminal state.
+    if result.success and type(result_row_id) is int and report.status != "blocked":
+        # Retain even a stale snapshot. The writer checks the exact result
+        # against it, so a changed owner cannot fall back to an unclaimed write.
+        live_claim = RetryClaim.from_task(refetch, result_row_id=result_row_id)
+    return _consume_completion_report(
+        orch, task_id, report, result_row_id=result_row_id, live_claim=live_claim,
+    )
 
 
 @dataclass
@@ -2491,10 +2485,11 @@ class _CompletionConsumerHeld(str):
 
     status = "housekeeping_pending"
     task_disposition = None
-    reason = "caller_transaction_owned"
 
-    def __new__(cls):
-        return super().__new__(cls, "lost_owner")
+    def __new__(cls, reason: str = "caller_transaction_owned") -> _CompletionConsumerHeld:
+        held = super().__new__(cls, "lost_owner")
+        held.reason = reason
+        return held
 
 
 def _completion_consumer_entry_held(db) -> _CompletionConsumerHeld | None:
@@ -2515,7 +2510,7 @@ def _completion_consumption_pending(outcome) -> bool:
 
 def _consume_accepted_completion_recovery(
     orch: "Orchestrator", task_id: str, report, *, agent: str, session_id: str,
-    result_row_id: int,
+    result_row_id: int, inline_wait: ExecutorResult | None = None,
 ) -> _HumanFailedRecoveryOperation | str | None:
     """Reconcile one ledger-selected recovery callback at the effect boundary.
 
@@ -2555,7 +2550,22 @@ def _consume_accepted_completion_recovery(
             )
         except BaseException:
             raise primary
-        _recovery_kind = "foreign"
+        _recovery_kind = None
+
+    if _recovery_kind is None and report.status == "blocked" and report.waiting_on_job_ids:
+        # No dispatch decision. A second read in the common consumer could
+        # park outside the accepted-result transaction and leave it replayable.
+        return _CompletionConsumerHeld("recovery_classification_failed")
+
+    # Only the inline producer logged attributed waits on non-park paths.
+    # Startup and periodic re-entry must not synthesize that publication.
+    def log_wait_fallback() -> None:
+        if inline_wait is not None:
+            orch._log_step_result(task_id, inline_wait, report, result_row_id=result_row_id,
+                                  defer_unattributed=True)
+
+    if _recovery_kind != "no_v2":
+        log_wait_fallback()
     if _recovery_kind == "causal":
         # THR-229 C3d4b: the causal result R of a FINALIZED v2 continuation is
         # post-final bookkeeping only -- never the ordinary decision body.  Settle
@@ -2581,23 +2591,26 @@ def _consume_accepted_completion_recovery(
         current.status in TERMINAL_STATES
     )
     if report.status == "blocked" and report.waiting_on_job_ids:
-        import json as _json
         deduped = sorted(set(report.waiting_on_job_ids))
         # Preserve the ordinary blocked-report validation before the special
         # recovery transaction.  A missing job remains an ordinary fail-closed
         # outcome; it is not a recoverable partial receipt.
         if any(db.get_job_status(jid) is None for jid in deduped):
+            log_wait_fallback()
             return _consume_completion_report(
                 orch, task_id, report, result_row_id=result_row_id,
                 reclaim_terminal_worktree=False,
             )
+        attribution = orch._completion_attribution(task_id, report, result_row_id)
         transitioned = db.consume_accepted_blocked_task_completion_recovery(
             task_id=task_id, agent=agent, session_id=session_id,
             result_row_id=result_row_id, blocked_on_job_ids=deduped,
-            note=report.output_summary, completion_payload=report.model_dump(),
+            note=report.output_summary, completion_payload={**report.model_dump(), **attribution},
             settled_at=datetime.now(timezone.utc).isoformat(),
         )
         if transitioned:
+            if attribution:
+                orch._reconcile_completion(result_row_id)
             # This is deliberately post-commit.  A crash here leaves a fully
             # durable parked receipt and startup reconstructs the one wake.
             _maybe_resume_blocked_task(
@@ -2644,6 +2657,10 @@ def _consume_accepted_completion_recovery(
         _recovery_decision.get("action") if isinstance(_recovery_decision, dict)
         else getattr(_recovery_decision, "action", None)
     )
+    # An omitted decision can parse to an escalation too. Its completion
+    # receipt belongs to the same recovery writer as the diagnostic.
+    if _recovery_diagnostic(orch, current, report):
+        _recovery_action = "escalate"
     # A successful authority CONTINUE_SAME_ROOT changes the root to PENDING
     # before this recovery receipt is settled.  Re-entry after a crash must
     # recognize only the committed exact causal continuation, rather than
@@ -3075,6 +3092,7 @@ def _v2_decision_dispatch_gate(
 def _consume_completion_report(
     orch: "Orchestrator", task_id: str, report,
     *, result_row_id: int | None = None, recovery_reentry: bool = False,
+    live_claim: RetryClaim | None = None,
     recovery_owner: tuple[str, str] | None = None,
     recovery_result_id: int | None = None,
     reclaim_terminal_worktree: bool = True,
@@ -3158,8 +3176,14 @@ def _consume_completion_report(
                     return "lost_owner"
                 return _submit_human_failed_recovery(orch, task_id, agent, task.current_session_id or "", resolved_row_id,
                     bookkeeping=after_human_recovery)
+        if ownership.kind != "legacy":
+            live_claim = None
+        if (live_claim is not None and (decision is None or decision.action in ("done", "delegate"))
+                and (report.task_id != task_id or live_claim.task_id != task_id
+                     or live_claim.assigned_agent != report.agent or live_claim.result_row_id != resolved_row_id)):
+            return
         return _consume_completion_report_body(
-            orch, task_id, report, result_row_id=resolved_row_id,
+            orch, task_id, report, result_row_id=resolved_row_id, live_claim=live_claim,
             recovery_reentry=recovery_reentry, recovery_owner=recovery_owner,
             recovery_result_id=recovery_result_id,
             **reclaim_kwargs,
@@ -3222,6 +3246,7 @@ def _consume_completion_report(
 def _consume_completion_report_body(
     orch: "Orchestrator", task_id: str, report,
     *, result_row_id: int | None = None, recovery_reentry: bool = False,
+    live_claim: RetryClaim | None = None,
     recovery_owner: tuple[str, str] | None = None,
     recovery_result_id: int | None = None,
     reclaim_terminal_worktree: bool = True,
@@ -3312,11 +3337,6 @@ def _consume_completion_report_body(
             ):
                 logger.info("run_step %s: job parking lost decision claim", task_id)
                 return
-            orch._audit.log_task_blocked_on_jobs(
-                task_id=task_id, agent=agent,
-                blocking_job_ids=deduped,
-                output_summary_excerpt=(report.output_summary or "")[:200],
-            )
             # Immediate predicate check (caller B). Spec §5.6: runs HERE, after
             # the agent session has already been cleared by submit_completion.
             # No session race.
@@ -3351,9 +3371,15 @@ def _consume_completion_report_body(
         # same report row but historically did not both propagate
         # ``recovery_reentry``; never append a second decision audit for the
         # already-recorded step.
-        with db._lock if decision.escalation is not None else nullcontext():
-            if decision.escalation is not None and not db._retry_claim_matches(expected_claim):
+        root_escalation = decision.action == "escalate" and is_root(task)
+        with db._lock if root_escalation or decision.escalation is not None else nullcontext():
+            if (root_escalation or decision.escalation is not None) and not db._retry_claim_matches(expected_claim):
                 return
+            if root_escalation:
+                accepted = db.get_callback_result_row(task_id, agent, task.current_session_id)
+                if (accepted is None or accepted["id"] != result_row_id
+                        or (accepted["output_summary"] or "") != report.output_summary or report.agent != agent):
+                    return
             if db.has_orchestration_step_audit(
                 task_id=task_id, step_number=next_count,
             ):
@@ -3395,7 +3421,7 @@ def _consume_completion_report_body(
             completed = _complete(
                 orch, task_id,
                 note=decision.summary or report.output_summary,
-                output_dir=report.output_dir,
+                output_dir=report.output_dir, expected_claim=live_claim,
                 **reclaim_kwargs,
             )
         else:
@@ -3411,6 +3437,7 @@ def _consume_completion_report_body(
                                   ),
                                   **reclaim_kwargs)
         if not completed:
+            _post_cancelled_return(orch, live_claim)
             return
         if recovery_owner is None:
             _enqueue_parent_if_waiting(orch, task_id)
@@ -3543,14 +3570,12 @@ def _consume_completion_report_body(
         # Atomic CAS: transition to ESCALATED only if not cancelled
         # or terminal. Closes the post-_is_already_terminal race (Codex P2 on
         # PR #34) by serializing against /cancel via the Database RLock.
-        # If False: founder cancellation landed between Guard B's re-fetch and
-        # here. Drop the escalate silently — the founder's terminal state wins.
+        # A lost owner or a duplicate must not deliver a new notice.
         recovery_escalation = recovery_owner is not None
-        # Only structured decisions supply the immutable result claim.
-        # Recovery still requires the separate accepted callback receipt.
-        escalate_kwargs: dict = {"reason": reason}
-        if decision.escalation is not None:
-            escalate_kwargs["escalation_claim"] = expected_claim
+        # Bind diagnostic and structured reports alike. Only a structured
+        # receipt carries result_id, which selects the structured projection.
+        escalate_kwargs: dict = {"reason": reason, "escalation_claim": expected_claim,
+                                 "structured": decision.escalation is not None}
         if recovery_escalation:
             escalate_kwargs.update(
                 recovery_owner=recovery_owner,
@@ -3561,21 +3586,29 @@ def _consume_completion_report_body(
                 },
                 recovery_settled_at=datetime.now(timezone.utc).isoformat(),
             )
-        if not db.try_escalate(task_id, **escalate_kwargs):
-            logger.debug(
-                "run_step %s: cancelled between re-check and escalate, dropping",
-                task_id,
-            )
+        episode = db.try_escalate(task_id, **escalate_kwargs)
+        if episode is None:
+            logger.debug("run_step %s: escalation claim lost", task_id)
             return
-        # Recovery and structured requests already committed their causal
-        # audit with the disposition. Preserve the historical writer otherwise.
-        if not recovery_escalation and decision.escalation is None:
-            orch._audit.log_escalation(task_id, agent, reason)
+
+        def still_current() -> bool:
+            root, latest = db.get_continue_snapshot(task_id)
+            return (root is not None and root.status == TaskStatus.ESCALATED and latest == episode
+                    and root.assigned_agent == agent and root.current_session_id == task.current_session_id)
+
+        if not still_current():
+            return
         orch.notify_escalated(
             task_id=task_id, agent=agent, reason=reason,
             last_summary=getattr(report, "output_summary", "") or "",
         )
-        _maybe_post_thread_escalation(orch, task_id, reason=reason)
+        # Retain the accepted diagnostic result without changing the wire
+        # receipt. Structured projections use their existing bounded reader.
+        _maybe_post_thread_escalation(
+            orch, task_id, reason=reason, current_owner=still_current,
+            episode_owner=(episode, agent, task.current_session_id),
+            proof=(episode, accepted) if decision.escalation is None else None,
+        )
         # parent stays in_progress(delegated) until this task reaches a terminal.
         return
 
@@ -3947,7 +3980,7 @@ def _consume_completion_report_body(
                 attachments=delegate_attachment_params,
                 active_chain_json=chain_json,
                 uploaded_by=agent,
-                expected_claim=expected_claim,
+                expected_claim=live_claim or expected_claim,
                 revision_delta=revision_delta, revision_cap=cap,
                 attribute_targets=attribute_targets,
             )
@@ -3960,15 +3993,15 @@ def _consume_completion_report_body(
             return
         if isinstance(outcome, LostClaim):
             logger.debug(
-                "run_step %s: cancelled between re-check and delegate, dropping",
-                task_id,
+                "run_step %s: lost claim before delegate, dropping", task_id,
             )
+            _post_cancelled_return(orch, live_claim)
             return
         if not isinstance(outcome, Committed):
             raise TypeError(f"Unexpected spawn outcome: {type(outcome).__name__}")
         child_id = outcome.child_ids[0]
         logger.debug("run_step %s: try_delegate SUCCEEDED, child=%s", task_id, child_id)
-        _enqueue_task_generation_aware(orch, child_id)
+        _enqueue_task_generation_aware(orch, child_id, pending_child_of=task_id)
         return
 
     # ---- 8. Unknown action ----
@@ -4839,7 +4872,15 @@ def _is_already_terminal(orch: "Orchestrator", task_id: str) -> bool:
     )
 
 
+def _post_cancelled_return(orch: "Orchestrator", claim: RetryClaim | None) -> None:
+    if claim is not None and orch._db.cancelled_return_matches(claim):
+        _maybe_post_thread_followup(
+            orch, claim.task_id, status=TaskStatus.CANCELLED, auto_revisit_spawned=False,
+        )
+
+
 def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str | None = None,
+              expected_claim: RetryClaim | None = None,
               recovery_owner: tuple[str, str, int] | None = None,
               after_recovery_cleanup: Callable[[], None] | None = None,
               after_recovery_parent_effect: Callable[[], None] | None = None,
@@ -4849,10 +4890,8 @@ def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str 
     tail_failed = False
     try:
         from datetime import datetime, timezone
-        # Idempotence guard: /cancel may have already taken this task to FAILED
-        # between Popen return and here. Don't resurrect a cancelled task back to
-        # COMPLETED just because the subprocess happened to finish cleanly before
-        # SIGTERM arrived.
+        # Fast rejection only. A live ordinary return must still win its
+        # conditional write after this read and before any terminal effects.
         if _is_already_terminal(orch, task_id):
             return False
         if recovery_owner is not None:
@@ -4864,6 +4903,16 @@ def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str 
                 )
             if not committed:
                 return False
+        elif expected_claim is not None:
+            # Capture can observe a terminal row even if COMMIT subsequently
+            # fails. Only hand the batch to finally after a confirmed win.
+            captured = _RootWorktreeTransitions()
+            if task_id != expected_claim.task_id or not orch._db.complete_claimed_task(
+                expected_claim, note=note, output_dir=output_dir,
+                capture=_capture_root_worktree_transition(orch, task_id, '_complete', captured),
+            ):
+                return False
+            root_transitions = captured
         else:
             with _capture_root_worktree_transition(orch, task_id, '_complete', root_transitions):
                 orch._db.update_task(task_id, status=TaskStatus.COMPLETED, block_kind=None,
@@ -6212,6 +6261,7 @@ def _maybe_post_thread_escalation(
     *,
     reason: str,
     current_owner: Callable[[], bool] | None = None,
+    episode_owner: tuple[int, str, str | None] | None = None,
     proof: tuple[int, dict | None] | None = None,
 ) -> None:
     """Post a `task_escalated` SYSTEM message + re-invoke the dispatcher when a
@@ -6306,6 +6356,8 @@ def _maybe_post_thread_escalation(
             or cause.get("reason_code") in ("invalid_escalation", "unreadable_completion")):
         latest_result = proof[1] if proof and projection.primary else None
         reason = projection.primary or projection.secondary or reason
+    elif proof is not None:
+        latest_result = proof[1]
     else:
         results = db.get_task_results(task_id)
         latest_result = results[-1] if results else None
@@ -6344,6 +6396,8 @@ def _maybe_post_thread_escalation(
         original_id=original.id,
         source_task_id=task_id,
         system_payload=system_payload,
+        episode_owner=episode_owner,
+        dispatch_id=dispatch_rows[0]["id"],
     )
 
 

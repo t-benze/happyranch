@@ -7934,6 +7934,60 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=a
 node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 ```
 
+### Saved workflow list
+
+The focused `--s7a=author_routes` case above uses released, no-start
+fixtures. It pairs SQLite READ observations with the locked statement
+trace, checks paginated results across storage layouts and verifies that
+the complete reader still rejects unrelated history damage. It also moves
+one retirement at a time to a different identity while keeping the definition
+ID intact. The original and wrongly named pages must both refuse the read.
+The same case moves a current settings generation off its identity on the
+first and later pages, keeping the definition ID and receipt. It separately
+checks a superseded caps save. Rollback restores the exact visible rows
+and cursors. Run the full case as a durable job. The separate settings GET
+is a positive control.
+
+Use the existing workflow-setup browser runner with the ordinary local
+build and private `first_save` settings export. The list cases supply their
+own authoring responses. No run-history export is needed.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 WORKFLOW_SETUP_BROWSER_FIXTURE="$TMPDIR/setup.json" bash scripts/test-workflow-schema-load.sh --setup-admission=first_save
+node web/scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture "$TMPDIR/setup.json" --workflow-case List-held --dist ABS_LOCAL_DIST --out ABS_CASE_OUTPUT --head SOURCE_SHA
+```
+
+Run each selector separately with a new output directory. On long Linux
+paths use `--chrome-temp` with a short, exclusive private socket directory.
+Use `List-time` for the fixed two-second comparison, `List-held` for the
+independently held continuation, `List-refresh` for failures and restarts,
+`List-layout` for bilingual states and `List-actions` for row controls.
+Controlled write cases are `List-create`, `List-save`, `List-delete`,
+`List-recovery`, `List-conflict`, `List-original` and `List-floor`.
+`List-delete` checks a stale refusal on the sender and on Check status
+opened from the journal or a row after Retry. It exercises both orders
+of a second page failure and the refusal, then clicks Back to Workflows.
+It also closes a failed detail check or a `retired` refusal on both a
+preview and a complete list. It checks the new page-one request, current
+actions and creation grant after delivering the obsolete continuation.
+`List-recovery` covers same-tab Refresh, replacement during a Delete,
+reopening after a lost reply and duplicate receipts. It also holds the
+first receipt's refresh during another Delete, checks the same dialog
+and both Web Locks, then exercises Cancel or a stale refusal and Back.
+It delivers the other detail during the gap and after the row returns,
+checks failed reads through Close, and follows Cancel and Escape through
+focus restoration and the next Tab. Changed targets, lost actions, denial,
+departure and local draft or alias changes must allow no stale send.
+`List-refresh`, `List-delete` and `List-recovery` also take the test tab
+offline in Chrome before Refresh, before Close or while the first receipt
+waits for the journal lock. Check the paused list before reconnecting.
+Neither the previous success nor a held continuation may expose rows
+or actions. A second confirmation keeps its draft and both locks but
+stays disabled until the same eligible target returns.
+`List-conflict` checks the request log
+on tab return, including with a held continuation, and on reconnect.
+The existing D04 read-only checks remain separate.
+
 ### Custom start and retirement
 
 Use each focused selector independently with a disposable org. The closure
