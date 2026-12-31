@@ -638,14 +638,20 @@ async def test_cancel_batch_interruption(org_client: OrgClient, gap: str) -> Non
                               status=TaskStatus.IN_PROGRESS, parent_task_id="leaf",
                               block_kind=BlockKind.BLOCKED_ON_JOB))
     db.update_task("wait", blocked_on_job_ids='["JOB-9"]')
+    db.insert_task(TaskRecord(id="pending", brief="Queued", parent_task_id="TASK-child"))
+    db.insert_task(TaskRecord(id="terminal", brief="Done", parent_task_id="TASK-child",
+                              status=TaskStatus.COMPLETED))
     for tid, parent in [("cut", "TASK-child"), ("behind", "cut"), ("unrelated", None)]:
         db.insert_task(TaskRecord(id=tid, brief="Excluded", parent_task_id=parent))
     def stop(tid: str) -> str:
         return f"{PREFIX}/tasks/{tid}/cancel"
     assert (await client.post(stop("cut"), json={"cascade": False})).status_code == 200
     target = "TASK-parent" if gap == "root" else "TASK-child"
-    selected = {target, "TASK-child", "leaf", "wait"}
-    excluded = [db.get_task(t) for t in ("cut", "behind", "unrelated")]
+    selected = {target, "TASK-child", "leaf", "wait", "pending"}
+    excluded = [db.get_task(t) for t in ("cut", "behind", "unrelated", "terminal")]
+    stopped = Mock()
+    org.sessions.set_active("leaf", "worker", "sid", org_slug=org.slug)
+    org.sessions.set_cancel_control("leaf", "worker", "sid", stopped)
     before = interruption_rows(db)
     data = {"actor": "  keeper  ", "rationale": "  stop now  "}
     action, boundary = "task_cancelled", "BEFORE INSERT ON audit_log"
@@ -664,6 +670,8 @@ async def test_cancel_batch_interruption(org_client: OrgClient, gap: str) -> Non
         with fault as seen:
             await client.post(stop(target), json=data)
         assert not any(m.called for m in (batch, cleanup, kill, publish, post))
+        stopped.assert_not_called()
+        assert org.sessions.get_active("leaf", "worker") == "sid"
         assert seen and all(rows == before for _, rows in seen)
         assert interruption_rows(db) == before and not queued(org)
 

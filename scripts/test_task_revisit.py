@@ -226,13 +226,15 @@ async def test_revisit_family_interruption(org_client: OrgClient, gap: str) -> N
                 prior_block_kind=kind, founder_note=body["founder_note"], thread_id=None))
 
 
-@pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner", "successor"])
+@pytest.mark.parametrize("winner", ["continue", "cancel", "child", "pause", "brief", "path", "owner", "successor", "sibling"])
 async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> None:
     from unittest.mock import patch
     from runtime.daemon.routes import tasks
     from scripts.test_thread_supersede_dispatcher import interruption_rows
     org, client = org_client
     family(org, winner in ("pause", "child"))
+    if winner == "sibling":
+        seed(org, "TASK-017", status=TaskStatus.ESCALATED, predecessor="TASK-010")
     db = org.db
     original = tasks.admit_async
     entered, resume = asyncio.Event(), asyncio.Event()
@@ -250,10 +252,14 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
         if winner == "cancel":
             result = await client.post(f"{PREFIX}/tasks/TASK-001/cancel", json={"rationale": "stop"})
             assert result.status_code == 200
-        elif winner == "continue":
-            result = await client.post(f"{PREFIX}/tasks/TASK-001/resolve-escalation",
+        elif winner in ("continue", "sibling"):
+            resolved = "TASK-017" if winner == "sibling" else "TASK-001"
+            result = await client.post(f"{PREFIX}/tasks/{resolved}/resolve-escalation",
                                        json={"decision": "continue", "rationale": "try"})
             assert result.status_code == 200, result.text
+            if winner == "sibling":
+                sibling = db.get_task(resolved), db.get_audit_logs(resolved)
+                assert sibling[0].status == TaskStatus.PENDING
         elif winner == "child":
             db.insert_task(TaskRecord(id="new", parent_task_id="TASK-001", brief="Live"))
         elif winner == "pause":
@@ -272,7 +278,12 @@ async def test_revisit_after_admission(org_client: OrgClient, winner: str) -> No
     finally:
         resume.set()
         result = await asyncio.wait_for(pending, 8)
-    if winner == "cancel":
+    if winner == "sibling":
+        assert result.status_code == 200, result.text
+        assert queued(org) == [(org.slug, result.json()["new_root_task_id"], None)]
+        assert (db.get_task(resolved), db.get_audit_logs(resolved)) == sibling
+        assert all(db.get_task(tid).status == TaskStatus.SUPERSEDED for tid in ("TASK-001", "TASK-010", "TASK-011"))
+    elif winner == "cancel":
         assert result.status_code == 200 and result.json()["predecessor_status"] == "failed-cancelled"
         new = result.json()["new_root_task_id"]
         assert db.get_audit_logs(new)[-1]["payload"]["prior_status"] == "failed-cancelled"

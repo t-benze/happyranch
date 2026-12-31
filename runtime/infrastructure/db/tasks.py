@@ -3285,7 +3285,7 @@ class TasksMixin:
         Why this exists: two workers can pop the same task_id (e.g. a multi-
         child fan-in double-enqueued the parent). Without this CAS, both pass
         the check-then-update at run_step steps 1→3 and both spawn an agent
-        subprocess. The conditional WHERE ensures only the first writer wins.
+        subprocess. The writer rechecks the snapshot before spending the step.
 
         THR-229 C3d3b mandatory fallback fence: this ordinary claim is NOT
         generation admission.  In the SAME ``BEGIN IMMEDIATE`` that would claim
@@ -3304,6 +3304,28 @@ class TasksMixin:
             return self._try_claim_for_step_uncommitted(
                 task_id, expected_status, expected_block_kind, new_count, expected=expected, metadata=metadata,
             )
+
+    @_synchronized
+    def ordinary_wait_outcomes(self, task: TaskRecord) -> dict[str, str] | None:
+        """Check readiness before launch preparation and again in the claim writer."""
+        if (task.status != TaskStatus.IN_PROGRESS or task.block_kind != BlockKind.BLOCKED_ON_JOB
+                or not task.assigned_agent or not task.current_session_id or task.cancelled_at is not None):
+            return None
+        try:
+            ids = json.loads(task.blocked_on_job_ids or "[]")
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if (not isinstance(ids, list) or not ids or any(not isinstance(j, str) or not j for j in ids)
+                or ids != sorted(set(ids))):
+            return None
+        outcomes = {}
+        for jid in ids:
+            job = self.execute("SELECT task_id,agent_name,status FROM jobs WHERE id=?", (jid,)).fetchone()
+            if (job is None or job["task_id"] != task.id or job["agent_name"] != task.assigned_agent
+                    or job["status"] not in {"completed", "failed", "rejected"}):
+                return None
+            outcomes[jid] = job["status"]
+        return outcomes
 
     def _try_claim_for_step_uncommitted(
         self, task_id: str, expected_status: TaskStatus,
@@ -3333,22 +3355,9 @@ class TasksMixin:
         changes = {}
         outcomes = {}
         if current.block_kind == BlockKind.BLOCKED_ON_JOB:
-            if (expected is None or current.status != TaskStatus.IN_PROGRESS or not current.assigned_agent
-                    or not current.current_session_id):
+            outcomes = self.ordinary_wait_outcomes(current)
+            if expected is None or outcomes is None:
                 return False
-            try:
-                ids = json.loads(current.blocked_on_job_ids or "[]")
-            except (TypeError, ValueError, RecursionError):
-                return False
-            if (not isinstance(ids, list) or not ids or any(not isinstance(j, str) or not j for j in ids)
-                    or ids != sorted(set(ids))):
-                return False
-            for jid in ids:
-                job = self.execute("SELECT task_id,agent_name,status FROM jobs WHERE id=?", (jid,)).fetchone()
-                if (job is None or job["task_id"] != task_id or job["agent_name"] != current.assigned_agent
-                        or job["status"] not in {"completed", "failed", "rejected"}):
-                    return False
-                outcomes[jid] = job["status"]
             # Legacy launch binds later. Never replay the previous blocking
             # callback as the new step if the process stops before that bind.
             changes.update(blocked_on_job_ids=None, current_session_id=None)

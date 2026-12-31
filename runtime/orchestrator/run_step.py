@@ -1505,27 +1505,9 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
             logger.debug("run_step %s: child still running, skipping", task_id)
             return
     elif task.status in _PARKED_CARRIER_STATUSES and task.block_kind == BlockKind.BLOCKED_ON_JOB:
-        # Blocked-on-job task: re-check live job table to see whether all
-        # blocking jobs have reached a terminal state. Spec §5.1.
-        import json as _json
-        try:
-            job_ids = _json.loads(task.blocked_on_job_ids or "[]")
-        except (ValueError, TypeError, RecursionError):
-            logger.debug("run_step %s: blocked_on_job_ids unparseable", task_id)
+        if db.ordinary_wait_outcomes(task) is None:
+            logger.debug("run_step %s: job wait invalid or unfinished", task_id)
             return
-        if not isinstance(job_ids, list) or not job_ids or not all(isinstance(j, str) for j in job_ids):
-            logger.debug("run_step %s: invalid blocking jobs", task_id)
-            return
-        _TERMINAL_JOB_STATES = {"completed", "failed", "rejected"}
-        for jid in job_ids:
-            jstatus = db.get_job_status(jid)
-            if jstatus not in _TERMINAL_JOB_STATES:
-                logger.debug(
-                    "run_step %s: blocking job %s still in-flight (status=%s)",
-                    task_id, jid, jstatus,
-                )
-                return
-        # All jobs terminal — fall through to step 2 + step 3.
     else:
         logger.debug(
             "run_step %s: not eligible (status=%s, block_kind=%s)",
@@ -1543,10 +1525,8 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
         # ---- 2. Atomic claim (persisted count is monotonic telemetry) ----
         next_count = task.orchestration_step_count + 1
         # ---- 3. Atomic claim: unblock + increment + mark in_progress ----
-        # Conditional CAS on (expected_status, expected_block_kind) — if another
-        # worker has already claimed this task_id (duplicate enqueue from a
-        # multi-child fan-in race, or parent auto-resume colliding with a late
-        # callback), the UPDATE matches zero rows and we return silently.
+        # Recheck the snapshot under the writer. Duplicate wakes cannot spend
+        # the same step or take a later wait with the same status and kind.
         #
         # THR-229 C3d3b mandatory fence: a TAGGED queue item carrying a v2
         # continuation generation token is admitted ONLY by the atomic generation

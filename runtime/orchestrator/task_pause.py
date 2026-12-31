@@ -448,6 +448,15 @@ class TaskInvocation:
             if continuation is None:
                 raise DeferredRootPause('workflow_continuation_unavailable')
             continuation.admitted_uncommitted(self)
+        # Only the ordinary claim writes its own receipt. Other launch owners
+        # still need the native resume receipt here, before journal binding.
+        if self.owner != "ordinary" and self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
+            ids = json.loads(self.task.blocked_on_job_ids or "[]")
+            audit_ids.append(db.insert_audit_log_uncommitted(
+                self.task.id, "orchestrator", "task_resumed_from_jobs",
+                {"blocking_job_ids": ids, "trigger": self.metadata.get("trigger", "unknown"),
+                 "triggering_job_id": self.metadata.get("triggering_job_id"),
+                 "job_outcomes": {jid: db.get_job_status(jid) or "unknown" for jid in ids}}))
         from runtime.orchestrator.workflow_continuation import fanout_join_ready
         if self.task.active_fanout is not None and fanout_join_ready(self.orch, self.task):
             from runtime.orchestrator.run_step import _prepare_fanout_join_payload
