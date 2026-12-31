@@ -1948,6 +1948,35 @@ retirement, losing every companion object including definitions guards
 can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
+Readers distinguish the installed layout from a revisioned layout used
+in private compatibility fixtures. Only `workflow_seq_author_versions`
+differs. It requires an integer `publication_revision` of 1 or 2 without
+a default. Only an exact match to the installed layout implies revision 1
+for a row without that column. Both layouts use the same guards, foreign
+keys and rowid restrictions. Complete, selected and nested readers compare
+the full structure against independent references and charge the comparison
+even when the reference is cached. The installer refuses the revisioned
+layout. Historical lookups and exact replay of supported commands still
+work there, but fresh author operations are refused.
+
+Revision 1 records Disabled creation and permits an agent only at version
+one. A stored revision 2 uses the same command fields with
+`org-workflow-save@2`. Its `org-workflow-receipt@3` includes
+`publication_revision` and the resulting `admission`. Only agent receipts
+carry agent, task and session provenance. Revision 2 records Allowed
+creation. Later versions can alternate publication revisions. Each edit
+inherits admission, scalar limits and surviving node limits from the
+immediately preceding settings generation on the exact base version,
+including intervening Founder changes. Empty and omitted node maps stay
+distinct. Existing runs retain their original definition and settings pins.
+
+For revision 2 the actual author owns both derived settings IDs, the
+settings operation and its request. An agent settings operation must
+match the verified publication in the same snapshot. The key prefix
+alone never identifies an author. A revision 1 agent publication retains
+its agent-derived key and Founder-owned settings. The shipped command
+formats and permissions below are unchanged.
+
 The Founder authoring list uses one locked SQLite read snapshot per page
 on every supported authoring layout, including classic and pending. It joins
 an existing transaction without ending it. The five-second deadline covers
@@ -2033,7 +2062,7 @@ name. New runs stay Disabled until the Founder allows them. Only the
 Founder can edit, retire or change settings. Coding remains read-only.
 
 * Authoring principals are `founder` and `agent:<id>`, with the ID matching
-  `[a-z0-9_-]{1,64}`. The three authoring tables enforce Save only and
+  `[a-z0-9_-]{1,64}`. The installed authoring tables enforce Save only and
   version 1 for agents, with Founder-only retirement. The former
   Founder-only table shape fails exact comparison.
 * The immutable `org-workflow-receipt@2` has the same fields as the

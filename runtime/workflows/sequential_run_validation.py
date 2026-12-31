@@ -12,7 +12,8 @@ from collections.abc import Callable, Iterator
 
 from runtime.infrastructure.workflow_schema import _candidate_reserve, _execute_ddl, _schema_snapshot, _structure_cells
 from runtime.infrastructure.workflow_sequential_schema import (
-    sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS, AUTHOR_DDL, author_layout,
+    sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS,
+    author_reference, author_variant,
 )
 from runtime.infrastructure.workflow_sequential_ownership import (
     sequential_ownership_ddl, read_sequential_owner, sequential_binding_view_ddl,
@@ -22,8 +23,8 @@ from runtime.workflows.sequential_contracts import Counters, Limits, NextEdge, O
 from runtime.workflows.sequential_definition import CompiledDefinition, parse_result, parse_start, parse_transition, validate_start
 from runtime.workflows.sequential_reducer import ActiveVisit, AuthenticatedResult, RunState, reduce_result
 from runtime.workflows.sequential_history import (
-    StorageSettings, _storage_settings, _settings_bindings, _ReadBudget, _auxiliary, _bytes, _decode, _definitions,
-    _event_payload, _hashed, _native_contract, _native_rows, _parse, _record,
+    StorageSettings, _storage_settings, _settings_actor, _settings_bindings, _ReadBudget,
+    _auxiliary, _bytes, _decode, _definitions, _event_payload, _hashed, _native_contract, _native_rows, _parse, _record,
     _require, _result, _selection, _sql_budget, _pending_rows,
 )
 
@@ -101,7 +102,9 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
     if document == 'I' and coding:
         document = 'J'
     schema_version = 2
-    pending = bool({row[1] for row in actual[0]} & SEQUENTIAL_PENDING_OBJECTS)
+    objects = {row[1] for row in actual[0]}
+    pending = bool(objects & SEQUENTIAL_PENDING_OBJECTS)
+    authoring = author_variant(objects, actual[1]) if pending or coding else 0
     expected = sqlite3.connect(':memory:')
     try:
         # Only the code-owned reference gets a separate finite ledger.
@@ -116,8 +119,8 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
-            if (pending or coding) and author_layout({row[1] for row in actual[0]}):
-                _execute_ddl(expected, AUTHOR_DDL)
+            if authoring:
+                _execute_ddl(expected, author_reference(authoring))
             reference = _selected_structure(expected, reference_budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))
             _require(actual == reference, 'selected_layout_mismatch')
@@ -143,8 +146,9 @@ def _types(data: dict[str, list[dict]], budget: _ReadBudget) -> None:
                     _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
 
 
-def _selected_settings(data: dict[str, list[dict]], definitions: dict[str, CompiledDefinition],
-                       org_slug: str, budget: _ReadBudget) -> tuple[dict[str, dict], dict[str, StorageSettings]]:
+def _selected_settings(conn: sqlite3.Connection, data: dict[str, list[dict]],
+                       definitions: dict[str, CompiledDefinition], org_slug: str,
+                       budget: _ReadBudget) -> tuple[dict[str, dict], dict[str, StorageSettings]]:
     rows = {row['id']: row for row in data['workflow_seq_settings']}
     snapshots = {}
     for key, row in rows.items():
@@ -162,6 +166,7 @@ def _selected_settings(data: dict[str, list[dict]], definitions: dict[str, Compi
         target = rows.get(row['settings_id'])
         _require(target is not None and target['id'] not in seen and row['org_slug'] == org_slug,
                  'settings_operation_conflict')
+        _settings_actor(conn, target, row, snapshots[target['id']], budget)
         request = _record(row['request_bytes'], row['request_digest'], {
             'format', 'operation_key', 'principal', 'settings_id', 'expected_generation', 'snapshot_digest'}, budget)
         receipt = _record(row['receipt_bytes'], row['receipt_digest'], {
@@ -203,7 +208,7 @@ def _original_pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, d
         _require(len(data[table]) == 1, 'selected_pin_missing')
     _types(data, budget)
     definitions = _definitions(conn, data, budget, org_slug)
-    settings, snapshots = _selected_settings(data, definitions, org_slug, budget)
+    settings, snapshots = _selected_settings(conn, data, definitions, org_slug, budget)
     setting = settings[settings_id]
     _require(setting['definition_id'] == definition_id, 'run_pin_invalid')
     return definitions[definition_id], setting, snapshots[settings_id]

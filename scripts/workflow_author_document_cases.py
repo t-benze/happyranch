@@ -18,7 +18,7 @@ from runtime.workflows.sequential_authoring import _internal_key
 from runtime.workflows.sequential_definition import compile_generic_definition
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, read_sequential_history
 from runtime.workflows.sequential_logical_audit import AUTHOR_DOMAINS, PageFailure, check_page, initial_position
-from scripts.workflow_authoring_cases import ORG, A, B, C, D, save, retire, refused, snapshot
+from scripts.workflow_authoring_cases import ORG, A, B, C, D, save, retire, refused, snapshot, compare_layouts
 
 BASE = '/api/v1/orgs/scratch/workflows/sequential/'
 PATH = 'authoring/v1/'
@@ -312,6 +312,27 @@ async def phase(ns: dict, f: Any) -> None:
     assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 1
     print('PASS A1b A3b custom discovery, composition and direct callback')
 
+    # A committed custom run must stay on its original even across a new
+    # agent publication and a later real Founder Disable on that head.
+    from scripts.workflow_authoring_cases import publication_fixture, target_fixture
+    run, = f.conn.execute('SELECT id, definition_id, settings_id FROM workflow_seq_runs')
+    assert tuple(run)[1:] == (receipt['definition_id'], active['id'])
+    with f.conn:
+        target_fixture(f.conn)
+        edit, _ = publication_fixture(f.conn, identity, 2, 2, 'editor', 42, 3, 'Allowed',
+                                      active['snapshot']['limits'])
+    current = await request(f, 'views/v2/settings?definition_identity='+identity)
+    assert current['id'] == edit['settings_id']
+    disabled = await admission(ns, f, current, 'disable-after-edit', 'Disabled')
+    assert disabled['generation'] == 4 and disabled['snapshot']['admission'] == 'Disabled'
+    assert await request(f, PATH+'operations?operation_key='+receipt['operation_key']) == receipt
+    detail = await request(f, 'views/v2/runs/'+run[0])
+    assert detail['run']['definition']['version'] == 1 and detail['workflow_name'] == 'é'*64
+    with ns['s5reopen'](f) as reader:
+        assert run[0] in read_sequential_history(reader, expected_org_slug=ORG).run_ids
+        assert tuple(reader.execute('SELECT id, definition_id, settings_id FROM workflow_seq_runs').fetchone()) == tuple(run)
+    print('PASS original run after target edit, Disable and reopen')
+
 
 async def publication(ns: dict, f: Any) -> None:
     command = save()
@@ -550,6 +571,7 @@ async def accumulated_edits(ns: dict, f: Any, shape: tuple[int, int]) -> None:
                 if pos == initial_position(domain):
                     break
             assert total == f.conn.execute('SELECT count(*) FROM workflow_seq_' + domain).fetchone()[0], domain
+    compare_layouts(f.conn)
     print('PASS F1', shape, '128+32 Saves, package GET after each, complete/startup and deferred pages')
     if shape == (16, 7):
         # Selected publication remains possible beyond the complete reader's

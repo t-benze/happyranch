@@ -7706,6 +7706,19 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=auth
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_routes
 ```
 
+Run the individual authoring and original receipt checks on frozen Python
+3.12 and 3.14 by setting `WORKFLOW_SCHEMA_PYTHON` for each invocation.
+`author_layout` exercises classic and pending storage, mixed publication
+revisions, creator attribution, paired settings, inherited limits, original
+pins and retirement. It alternates both layout orders in fresh processes
+and records complete and list times and reader charges. The classic copy
+includes 23,000 synthetic tasks and 43,000 results. These measurements
+leave OS caches intact and do not establish publication or control capacity.
+`author_rowids` checks sparse history, spent node keys and reference charges
+across rollback. `author_guards` tests both layouts with recursive triggers
+off and on. `author_migration` checks that the existing installer refuses
+the revisioned layout. Only private fixtures construct that layout.
+
 The [transaction model](../specs/formal/workflow-authoring/README.md) is
 review evidence. These cases add no required CI checks.
 
@@ -7719,7 +7732,11 @@ These focused isolated cases cover the compiler, HTTP, integrity and
 custom admission boundary respectively. Integrity covers 128 successive Saves
 and another 32 on a second definition for both 1×1 and 16×7 graphs. It checks
 the package GET after each Save, complete and startup reads, paged audits
-and retained-byte exhaustion with longer responsibilities.
+and retained-byte exhaustion with longer responsibilities. It compares
+both layouts on copies before the long-history refusal case.
+`author_phase` checks an original run after a revision 2 edit and Founder
+Disable. `audit_settings_resume` checks private startup, checkpoint reload
+through wrap and a late orphan from both settings and operation pages.
 Node cases use deferred responses and controlled storage. Use the existing
 workflow-setup browser runner with the `--setup-admission=first_save`
 export, ordinary local build and `--workflow-case D08,D09,D10` for the two-tab
@@ -7731,6 +7748,7 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=a
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_api
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_integrity
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_phase
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=audit_settings_resume
 node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 ```
 
@@ -7739,7 +7757,9 @@ node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 The focused `--s7a=author_routes` case above uses released, no-start
 fixtures. It pairs SQLite READ observations with the locked statement
 trace, checks paginated results across storage layouts and verifies that
-the complete reader still rejects unrelated history damage. It also moves
+the complete reader still rejects unrelated history damage. On the
+revisioned layout it follows the cursor across an empty retired page
+to a live successor and recovers both original Save receipts. It also moves
 one retirement at a time to a different identity while keeping the definition
 ID intact. The original and wrongly named pages must both refuse the read.
 The same case moves a current settings generation off its identity on the
