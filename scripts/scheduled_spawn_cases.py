@@ -253,7 +253,7 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                 "status": self.record().status.value})
         self.assertEqual(self.observed(), before)
 
-    async def cold(self, ids: list[str], *, consumed: bool = True) -> None:
+    def reopen(self) -> None:
         before = self.observed()
         old = self.org
         old.close()
@@ -265,6 +265,10 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
         self.db = self.org.db
         bind(self.org, self.state)
         self.assertEqual(before, self.observed())
+
+    async def cold(self, ids: list[str], *, consumed: bool = True) -> None:
+        before = self.observed()
+        self.reopen()
         if consumed and self.wake:
             self.assertEqual(work_hours_scheduler.schedule_due_wakes(org=self.org, now=NOW), 0)
             self.assertEqual(self.org.wake_queue.size, 0)
@@ -511,6 +515,41 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                         await self.replay()
                         await self.cold(ROOTS[:count])
                         self.partial(count, reply)
+
+    @contextmanager
+    def masks(self, *values: bytes) -> Iterator[None]:
+        from runtime.org_secrets.output import publish_snapshot
+
+        root = self.org.root.resolve()
+        current = Snapshot(7, "available", values)
+
+        def refresh() -> Snapshot:
+            publish_snapshot(root, current)
+            return current
+
+        with patch.object(store_for(root), "content_snapshot", refresh):
+            yield
+
+    async def test_W02_masked_error(self) -> None:
+        for count in (0, 1):
+            with self.subTest(count=count):
+                async with self.case(True):
+                    with self.masks(b"_"), self.watch(fault="tasks", when=f"NEW.id='{ROOTS[count]}'") as writes:
+                        reply = await self.post()
+                    ids = ROOTS[:count]
+                    self.assertEqual(writes.count("tasks"), count + 1)
+                    reason = "partial[REDACTED_ORG_SECRET]spawn"
+                    self.assertEqual(reply, dict(work_hour_id=WID, status="failed", spawned_task_ids=ids,
+                                                 error=f"{reason}: synthetic write fault"))
+                    self.delivered(ids)
+                    self.roots(ids, list("ABC"[:count]))
+                    expected = [("worker", "work_hour_spawned", dict(task_ids=ids, spawned_task_count=count))] if ids else []
+                    self.assertEqual(self.audits(), expected + [("worker", "work_hour_failed", dict(reason=reason))])
+                    self.assertFalse(saved(self.org.root))
+                    await self.cold(ids)
+                    row = self.record()
+                    self.assertEqual((row.status, row.spawned_task_ids, row.transcript_path), ("failed", ids, None))
+                    self.assertEqual(row.error, reply["error"])
 
     async def test_S05_W04_replace(self) -> None:
         for wake in (False, True):
@@ -1138,6 +1177,108 @@ class ScheduledSpawnTests(unittest.IsolatedAsyncioTestCase):
                             await self.cold(ROOTS)
                         else:
                             await self.abandoned()
+
+    @contextmanager
+    def lost_destination(self, stages: list[bytes]) -> Iterator[list[bytes]]:
+        attempts, errors = [], []
+        replace = os.replace
+
+        def lose(src: Any, dst: Any) -> None:
+            if Path(dst).parent.name == ".pending":
+                stages.append(Path(src).read_bytes())
+            if Path(dst) == self.target:
+                attempts.append(Path(src).read_bytes())
+                replace(src, self.scratch / "lost")
+                try:
+                    replace(src, dst)
+                except FileNotFoundError as exc:
+                    errors.append(exc.errno)
+                    raise
+            replace(src, dst)
+
+        with patch("os.replace", lose), self.assertLogs("runtime.daemon.scheduled_transcripts", "WARNING") as logs:
+            yield attempts
+        self.assertEqual(errors, [errno.ENOENT])
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         [f"Scheduled transcript publication deferred for {self.key}"])
+        self.assertFalse(self.target.exists())
+
+    async def test_S03_S05_W04_framing(self) -> None:
+        marker = "[REDACTED_ORG_SECRET]"
+        for wake in (False, True):
+            for phase in ("stage", "repair"):
+                for value, expected in ((b"---", "Morning"), (b"ing\n", "Morn" + marker),
+                                        (b"---\n\nMor", marker + "ning")):
+                    with self.subTest(wake=wake, phase=phase, value=value):
+                        async with self.case(wake, **({} if wake else dict(rule=DAILY, history=True))):
+                            ids = ROOTS if wake else ROOTS[1:2]
+                            stages = []
+                            with self.masks(value if phase == "stage" else b"absent"), self.lost_destination(stages) as writes:
+                                reply = await self.post(summary="Morning")
+                            self.assertEqual(reply, {("work_hour_id" if wake else "schedule_id"): self.key,
+                                                     "spawned_task_ids": ids, "status": "completed"})
+                            self.delivered(ids)
+                            pending, = (self.target.parent / ".pending").iterdir()
+                            self.assertEqual(stages, [pending.read_bytes()])
+                            self.assertEqual(pending.read_bytes().split(b"\n", 1)[1], writes[0])
+                            with self.masks(value):
+                                await self.cold(ids)
+                            self.transcript(ROOTS if wake else ROOTS[:2], expected, "completed" if wake else "fired")
+                            self.assertFalse(pending.exists())
+                            if phase == "stage":
+                                self.assertEqual(writes[0], self.target.read_bytes())
+
+    async def test_S03_S05_W04_stable(self) -> None:
+        marker = "[REDACTED_ORG_SECRET]"
+        for wake, authored in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(wake=wake, authored=authored):
+                async with self.case(wake, **({} if wake else dict(rule=DAILY, history=True))):
+                    ids = ROOTS if wake else ROOTS[1:2]
+                    route = work_hours if wake else schedules
+                    admit = route.admit_async
+
+                    async def rotate(*args: Any) -> Snapshot:
+                        admitted = await admit(*args)
+                        stack.enter_context(self.masks(b"hide-old", b"_"))
+                        return admitted
+
+                    stages = []
+                    summary = "hide-old • keep" + (" • " + marker if authored else "")
+                    expected = marker + " • keep" + (f" • [REDACTED{marker}ORG{marker}SECRET]" if authored else "")
+                    with ExitStack() as stack:
+                        with patch.object(route, "admit_async", rotate), self.lost_destination(stages) as writes:
+                            reply = await self.post(summary=summary)
+                        self.assertEqual(reply["spawned_task_ids"], ids)
+                        self.assertEqual(reply["status"], "completed")
+                        self.delivered(ids)
+                        pending, = (self.target.parent / ".pending").iterdir()
+                        original = stages[0]
+                        retained = [pending.read_bytes()]
+                        committed = snapshot(self.db.path)
+                        for _ in range(3):
+                            with self.lost_destination(stages) as retry:
+                                await _recover_startup_sources(self.state)
+                            writes.extend(retry)
+                            self.assertEqual(snapshot(self.db.path), committed)
+                            self.assertEqual(drain(self.state.queue), [])
+                            retained.append(pending.read_bytes())
+                        await _recover_startup_sources(self.state)
+                        self.assertFalse(pending.exists())
+                        self.assertEqual(retained, [original] * 4)
+                        self.assertEqual(stages, [original])
+                        self.transcript(ROOTS if wake else ROOTS[:2], expected, "completed" if wake else "fired")
+                        safe = self.target.read_bytes()
+                        self.assertEqual(writes, [safe] * 4)
+                        self.assertEqual(original.split(b"\n", 1)[1], safe)
+                        self.assertEqual(snapshot(self.db.path), committed)
+                        self.assertEqual(drain(self.state.queue), [])
+                    await self.cold(ids)
+                    self.reopen()
+                    await _recover_startup_sources(self.state)
+                    self.assertEqual(self.target.read_bytes(), safe)
+                    self.assertEqual(snapshot(self.db.path), committed)
+                    self.assertEqual(drain(self.state.queue), [])
+                    await self.replay()
 
     async def test_S03_S05_W04_unavailable(self) -> None:
         from runtime.org_secrets.output import publish_snapshot

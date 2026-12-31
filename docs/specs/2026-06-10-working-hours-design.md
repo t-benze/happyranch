@@ -251,6 +251,10 @@ Daemon-side handling of `work-hours spawn`:
    winning IDs and delivery. Startup verifies the staged bytes and header
    boundary against the completed slot, root and ordered receipts. Repair
    reapplies current protection without recovering previously redacted prose.
+   The binding includes the byte offsets of generated replacements. Repair
+   skips these replacements and scans the remaining text, including any
+   marker the author typed. A match across the closing YAML delimiter or
+   final newline masks only the summary portion. The frame stays intact.
    If the masking store is unavailable during staging, roll back the full
    success and return the closed 503 response. After commit, defer publication
    or repair with a wake ID warning. Preserve the masked stage, prior destination,
@@ -301,6 +305,7 @@ The dreaming guard is `UNIQUE(agent_name, local_date)` (one dream per agent per 
   or add a second outcome.
 - A caught creation failure stops the batch. Return 200 with status `failed`,
   a `partial_spawn` error and just the completed prefix, possibly empty.
+  The store masks the error once and the reply uses that exact saved value.
   Record `work_hour_failed` with reason `partial_spawn`. Only that prefix
   proceeds. There is no success transcript.
 - An aborted source, receipt or commit rolls back the whole pending unit.

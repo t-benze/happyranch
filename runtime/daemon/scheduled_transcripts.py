@@ -12,22 +12,53 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from runtime.org_secrets.matching import MARKER, covered_spans
 from runtime.org_secrets.names import SecretError
-from runtime.org_secrets.output import current_snapshot, mask_rendered, published_snapshot
+from runtime.org_secrets.output import current_snapshot, published_snapshot
 
 if TYPE_CHECKING:
     from runtime.infrastructure.database import Database
     from runtime.org_secrets.matching import Snapshot
 
 logger = logging.getLogger(__name__)
+_CLOSE = b"---\n\n"
+_MARKER = MARKER.encode()
 
 
-def _render(native: str, prose: str, snapshot: Snapshot) -> str:
-    # The closed diagnostic replaces the entire prose region, including
-    # the closing delimiter. It cannot serve as a durable transcript.
+def _render(data: bytes, layout: list[int], snapshot: Snapshot) -> tuple[bytes, list[int]]:
+    """Layout records the prose start and generated marker starts in output bytes."""
     if snapshot.availability == "store_unavailable":
         raise SecretError("store_unavailable", 503)
-    return mask_rendered([(native, True), (prose, False)], snapshot)
+    start = layout[0]
+    end = len(data) - 1
+    if not (0 < start <= end and data.startswith(b"---\n")
+            and data.endswith(b"\n" + _CLOSE, 0, start) and data.endswith(b"\n")):
+        raise SecretError("store_unavailable", 503)
+
+    # Scan contiguous original bytes, including both formatting boundaries.
+    # Only replace the prose intersection. A bound replacement is opaque,
+    # even when a current value matches part of its spelling.
+    result = bytearray(data[:start])
+    updated = [start]
+    cursor = start
+    offset = 0
+    for stop in [*layout[1:], None]:
+        if stop is not None and not (cursor <= stop < end and data.startswith(_MARKER, stop)):
+            raise SecretError("store_unavailable", 503)
+        for left, right in covered_spans(data[offset:stop], snapshot.values):
+            left, right = max(start, offset + left), min(end, offset + right)
+            if left < right:
+                result.extend(data[cursor:left])
+                updated.append(len(result))
+                result.extend(_MARKER)
+                cursor = right
+        result.extend(data[cursor:end if stop is None else stop])
+        if stop is not None:
+            updated.append(len(result))
+            result.extend(_MARKER)
+            offset = cursor = stop + len(_MARKER)
+    result.extend(b"\n")
+    return bytes(result), updated
 
 
 def _replace(path: Path, data: bytes) -> None:
@@ -48,7 +79,7 @@ def _replace(path: Path, data: bytes) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def _binding(db: Database, target: Path, receipt: int, length: int, data: bytes) -> str | None:
+def _binding(db: Database, target: Path, receipt: int, layout: int | list[int], data: bytes) -> str | None:
     """Bind staged bytes to the exact committed dispatch, even across ID reuse.
 
     Only the stable success history is needed after a repeat is edited, claimed
@@ -94,8 +125,8 @@ def _binding(db: Database, target: Path, receipt: int, length: int, data: bytes)
             "AND action IN ('schedule_fired','schedule_expired','schedule_failed')",
             (receipt - 2, key, source["agent_name"]),
         ).fetchone()
-    # The native/prose boundary controls re-masking and is part of the proof.
-    evidence = [length, tuple(source), root[0], tuple(branch) if branch else None,
+    # Bind every region exempt from re-masking to this winner and exact file.
+    evidence = [layout, tuple(source), root[0], tuple(branch) if branch else None,
                 *(tuple(row) for row in rows)]
     return hashlib.sha256(json.dumps(evidence).encode() + b"\0" + data).hexdigest()
 
@@ -106,10 +137,9 @@ class Publication:
     target: Path
     stage: Path | None = None
 
-    def save(self, receipt: int, native: str, rendered: str) -> None:
-        data = rendered.encode()
+    def save(self, receipt: int, data: bytes, layout: list[int]) -> None:
         with self.db._lock:
-            digest = _binding(self.db, self.target, receipt, len(native), data)
+            digest = _binding(self.db, self.target, receipt, layout, data)
         if digest is None:
             raise ValueError("missing scheduled dispatch evidence")
         # One slot per final receipt. A rolled-back SQLite id can be allocated
@@ -118,7 +148,7 @@ class Publication:
         if stage.parent.is_symlink() or self.target.parent.is_symlink():
             raise ValueError("invalid scheduled transcript directory")
         self.stage = stage
-        _replace(stage, f"{digest} {len(native)}\n".encode() + data)
+        _replace(stage, f"{digest} {json.dumps(layout)}\n".encode() + data)
 
     def publish(self, *, aborted: bool = False) -> None:
         if self.stage is None:
@@ -128,26 +158,28 @@ class Publication:
                 return
             receipt = int(self.stage.suffix[1:])
             metadata, data = self.stage.read_bytes().split(b"\n", 1)
-            digest, length = metadata.decode().split()
-            boundary = int(length)
+            digest, encoded = metadata.decode().split(" ", 1)
+            layout = json.loads(encoded)
             # Callers hold org.db_lock or run at joined startup before serving.
             # No other successful callback can supersede this file during I/O.
             with self.db._lock:
                 if self.db.in_transaction:
                     raise RuntimeError("publication before commit")
-                expected = _binding(self.db, self.target, receipt, boundary, data)
+                expected = _binding(self.db, self.target, receipt, layout, data)
             if expected != digest:
                 self.stage.unlink()  # abandoned, corrupted or superseded
                 return
             if aborted:
                 return  # uncertain commit, retain the verified repair input
-            text = data.decode()
-            native, prose = text[:boundary], text[boundary:]
-            safe = _render(native, prose, published_snapshot(self.target.parent.parent))
-            if safe != text:
+            if isinstance(layout, int):
+                # Older stages bound only a character count before the closing
+                # delimiter. No marker in them has proven provenance.
+                layout = [len(data.decode()[:layout].encode()) + len(_CLOSE)]
+            safe, updated = _render(data, layout, published_snapshot(self.target.parent.parent))
+            if updated != layout:
                 # Persist additional protection even if replace fails again.
-                self.save(receipt, native, safe)
-            _replace(self.target, safe.encode())
+                self.save(receipt, safe, updated)
+            _replace(self.target, safe)
             self.stage.unlink()
         except Exception:
             # Never log the exception or the summary, or undo committed delivery.
@@ -158,12 +190,12 @@ def write_transcript(target: Path, header: dict, summary: str, *,
                      pending: Publication | None, receipt: int) -> Path:
     root = target.parent.parent
     snapshot = current_snapshot(root) if pending is None else published_snapshot(root)
-    native = f"---\n{yaml.safe_dump(header, sort_keys=False)}"
-    rendered = _render(native, f"---\n\n{summary}\n", snapshot)
+    native = f"---\n{yaml.safe_dump(header, sort_keys=False)}".encode() + _CLOSE
+    rendered, layout = _render(native + summary.encode() + b"\n", [len(native)], snapshot)
     if pending is None:
-        _replace(target, rendered.encode())
+        _replace(target, rendered)
     else:
-        pending.save(receipt, native, rendered)
+        pending.save(receipt, rendered, layout)
     return target
 
 

@@ -273,10 +273,15 @@ publication or repair, retaining the verified masked winner and any prior
 destination. A healthy startup retries with current protection. Either
 an outage after commit or a destination failure logs the schedule ID
 and leaves the normal response and delivery intact. The joined startup
-source pass verifies pending bytes and the native header boundary against
-committed source history, root and ordered receipts. It rejects abandoned or superseded evidence, reapplies
-current masking to the protected rendering and never recreates work. The
-ordinary pending-task sweep handles queue loss independently.
+source pass verifies pending bytes, the prose boundary and the positions
+of generated replacements against committed source history, root and
+ordered receipts. It rejects abandoned or superseded evidence. Repair
+applies current masking to the remaining prose, including marker text the
+author typed. Generated replacements remain intact across failed retries
+and rotations. Matches spanning the closing YAML delimiter or final newline
+mask only the summary portion. An invalid frame cannot be staged or
+published. Repair never recreates work. The ordinary pending-task sweep
+handles queue loss independently.
 
 ### 7d. Pause / cancel / edit (founder + agent)
 `paused` suspends firing without deletion; `cancelled` is terminal;

@@ -199,14 +199,14 @@ async def spawn_work_hour(
                 except Exception as exc:
                     org.db.execute("ROLLBACK TO wake_routine")
                     org.db.execute("RELEASE wake_routine")
-                    partial_error = mask_db_text(org.db, f"partial_spawn: {exc}")
+                    partial_error = f"partial_spawn: {exc}"
                     break
                 org.db.execute("RELEASE wake_routine")
                 created.append(task_id)
 
             count = len(created)
             status = WorkHourStatus.FAILED if partial_error else WorkHourStatus.COMPLETED
-            org.db.work_hours._update_uncommitted(
+            partial_error = org.db.work_hours._update_uncommitted(
                 work_hour_id, status=status, ended_at=datetime.now(timezone.utc),
                 summary=summary, spawned_task_ids=created, spawned_task_count=count,
                 transcript_path=None if partial_error else str(pending.target), error=partial_error,

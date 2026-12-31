@@ -166,16 +166,19 @@ class WorkHoursStore:
             self._update_uncommitted(work_hour_id, **fields)
             self._conn.commit()
 
-    def _update_uncommitted(self, work_hour_id: str, **fields: object) -> None:
-        """Caller holds the shared lock and owns commit/rollback."""
+    def _update_uncommitted(self, work_hour_id: str, **fields: object) -> str | None:
+        """Return the masked error written for the reply. Caller owns lock and commit."""
         bad = set(fields) - _UPDATABLE
         if bad:
             raise ValueError(f"unsupported work_hour fields: {sorted(bad)}")
         assignments = []
         values: list[object] = []
+        saved_error = None
         for key, value in fields.items():
             if key in {'summary', 'error'} and isinstance(value, str):
                 value = mask_db_text(self._db, value)
+                if key == "error":
+                    saved_error = value
             assignments.append(f"{key} = ?")
             if key == "spawned_task_ids":
                 value = json.dumps(value)
@@ -187,6 +190,7 @@ class WorkHoursStore:
         values.append(work_hour_id)
         with closing(self._conn.cursor()) as cursor:
             cursor.execute(f"UPDATE work_hours SET {', '.join(assignments)} WHERE id = ?", values)
+        return saved_error
 
     def recover_running(self) -> int:
         """Mark stale ``running`` rows ``failed`` after a daemon restart.
