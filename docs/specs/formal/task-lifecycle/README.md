@@ -115,8 +115,11 @@ imports the product nor verifies aliases, data flow, guard use or SQL.
   Other outcomes test all four terminal values without modeling their causes.
 * `Consume` models ordinary `done` via `_complete` / `_is_already_terminal`.
   The blind fault ignores the new status. **The model takes one atomic step.**
-  Ordinary Python reads and updates separately. A writer between them is outside
-  this check. Runtime race freedom and liveness remain unverified.
+  The early terminal read and the update are separate. A live nonblocked
+  return rechecks its claim inside the writer. See [CancelReturn](CancelReturn.tla)
+  and the [cancellation spec](../../2026-05-26-cancel-race-design.md#ordinary-return-after-guard-b)
+  for races after the early read. This check alone cannot establish runtime
+  race freedom or liveness.
 * `Revisit` abstracts `revisit_from_notification` through successor start for
   an eligible completed, failed or cancelled root with no live successor.
   Two IDs, one optional successor and at most one fresh callback per ID.

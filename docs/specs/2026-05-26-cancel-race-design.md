@@ -20,6 +20,52 @@
 
 `happyranch cancel <task>` must be a hard stop. Once the founder cancels a task, no subsequent decision from that task's in-flight session can spawn a child task, overwrite the cancellation status, or rewrite the founder's note.
 
+### Ordinary return after Guard B
+
+This section supersedes the historical Python-only check below for live
+ordinary completion. A single delegate and a completion compete with
+Cancel for the active step. The claim includes the exact callback row.
+Only `blocked` takes the ordinary consumer's separate blocking path. For
+example, a wire status of `done` keeps its original value in the result and
+audit. A manager can still delegate. Manager completion and synthesized
+leaf completion both write the terminal status `completed` on success.
+Completion checks it again inside the native writer and updates only the
+active unparked step with no cancellation or completion stamp. Losing or
+rolled-back captures never reach the outer cleanup batch. Verdict, history,
+job stops, cleanup, parent delivery and thread publication follow commit.
+
+Cancellation of a live thread root leaves notification to Guard B or, if
+that guard already passed, the matching original return. The latter needs
+the same root, agent, session, step and latest nonblocked result for that
+session, plus the committed cancellation stamp and audit. Escalation and
+cancellation both log `thread_task_followup_enqueued`. Founder Continue
+can start a new step while the escalation notice is still pending. Compare
+audit IDs on that root so only a later enqueue covers the cancellation.
+A parked delegate belongs to Cancel. A committed child must still be pending at
+ordinary publication admission. Consumption of an earlier notification
+cannot revive a cancelled child.
+
+[CancelReturn.tla](formal/task-lifecycle/CancelReturn.tla) models one accepted
+manager or leaf completion or one delegate, claim replacement, cancellation
+and separate tails, queue admission and drain. Both accepted wire values
+are independent of the decision. The continued manager starts with one
+prior notice. Continue abstracts resolution, dequeue and the second intake.
+One sequential repeat checks suppression after a successful late notice.
+The model assumes atomic cascade selection and a single returning caller.
+Rollback stutters. Delivery counts the earlier notice separately from
+eligible terminal posts and parent wakes once both tails finish. The model excludes
+crashes, scheduling fairness, SQLite implementation and external delivery.
+The standalone `scripts/test_task_cancel.py` cases exercise the actual
+writers. Both selection orders must be verified together before landing.
+
+Using the [pinned TLC recipe](formal/task-lifecycle/README.md#run-tlc) with
+`-config cancel-return.cfg CancelReturn` on 2026-12-31, TLC 2.19 and Java
+21.0.13.1 checked Terminal, Admission and Delivery with exit 0, 258 generated
+states, 186 distinct and depth 8. Changing only Fault in scratch configs
+produced exit 12 for each counterexample. `literal` (lost wire claim) and
+`overwrite` violated Terminal. `drop`, `generic`, `prior` (task-wide veto)
+and `duplicate` violated Delivery. `late` violated Admission.
+
 ## 2. Motivation — what TASK-497 showed
 
 Founder ran `happyranch cancel TASK-497 --cascade` at `2026-05-26T01:57:16.726Z`. Nineteen seconds later TASK-501 was created as a child of TASK-497 and ran to terminal completion, shipping PR #165 against `main` from a task tree the founder had explicitly cancelled.

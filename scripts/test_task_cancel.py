@@ -53,6 +53,74 @@ async def org_client(tmp_path: Path) -> AsyncIterator[OrgClient]:
             yield value
 
 
+@pytest.mark.parametrize("case,leaf", [
+    ("GuardB", False), ("D01", False), ("D02-put", False), ("D02-before", False),
+    ("D01-walk", False), ("F01-walk", False), ("F01-walk", True),
+    ("D02-drain", False), ("F01", False), ("F01", True), ("F02", False), ("F02", True),
+])
+@pytest.mark.parametrize("outer", [False, True])
+async def test_ordinary_return_cancel(
+    org_client: OrgClient, case: str, leaf: bool, outer: bool,
+) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, case, leaf, outer)
+
+
+@pytest.mark.parametrize("case,leaf", [
+    ("D01", False), ("D02-before", False),
+    ("F01", False), ("F01", True), ("F02", False), ("F02", True),
+    ("D01-walk", False), ("F01-walk", False), ("F01-walk", True),
+])
+@pytest.mark.parametrize("outer", [False, True])
+async def test_ordinary_return_done(
+    org_client: OrgClient, case: str, leaf: bool, outer: bool,
+) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, case, leaf, outer, wire="done")
+
+
+@pytest.mark.parametrize("case", ["D01-foreign", "F01-foreign", "F01-replaced", "F01-rollback"])
+async def test_ordinary_return_refusal(org_client: OrgClient, case: str) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, case, leaf=False, outer=True)
+
+
+async def test_ordinary_return_done_replaced(org_client: OrgClient) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, "F01-replaced", leaf=False, outer=True, wire="done")
+
+
+async def test_ordinary_return_after_continue(org_client: OrgClient) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, "F01", leaf=False, outer=True, continued=True)
+
+
+async def test_ordinary_return_self_block(org_client: OrgClient) -> None:
+    from runtime.orchestrator import run_step
+    from scripts.test_thread_supersede_dispatcher import PREDECESSOR, launch_step
+
+    org, client = org_client
+    loop = asyncio.get_running_loop()
+    org.db.insert_task(TaskRecord(id=PREDECESSOR, assigned_agent="manager", team="retiring", brief="Wait"))
+
+    def send(sid: str) -> None:
+        response = asyncio.run_coroutine_threadsafe(client.post(f"{PREFIX}/tasks/{PREDECESSOR}/completion",
+            json=dict(agent="manager", session_id=sid, status="blocked", confidence=0,
+                      output_summary="Need input")), loop).result(5)
+        assert response.status_code == 200
+
+    with (patch.object(run_step, "_consume_completion_report", wraps=run_step._consume_completion_report) as consume,
+          patch.object(run_step, "_kill_jobs_for_terminating_task"),
+          patch.object(run_step, "_root_worktree_batch_impl", return_value=run_step._RootWorktreeBatchDisposition(
+              "safe", "inert"))):
+        sid, _ = await launch_step(org, "manager", send)
+    task = org.db.get_task(PREDECESSOR)
+    assert task.status == TaskStatus.FAILED and task.note == "self-blocked: Need input"
+    assert task.current_session_id == sid and task.block_kind is task.cancelled_at is None
+    assert consume.call_count == 1 and consume.call_args.kwargs["live_claim"] is None
+    assert not queued(org) and not org.thread_queue.size
+
+
 def seed(org: OrgState, *, child_status: TaskStatus = TaskStatus.PENDING,
          child_block: BlockKind | None = None) -> None:
     org.db.insert_task(TaskRecord(id="TASK-parent", brief="Synthetic waiting manager",
