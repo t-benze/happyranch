@@ -343,10 +343,12 @@ export interface Fenced {
  *   only; never for GET /auth/bootstrap, which does not use this helper).
  * - Stale (generation changed): GET -> StaleTargetError; others ->
  *   ResultUnknownError. Nothing is retried.
- * - 429 too_many_requests / 503 busy: non-blocking notice. Ordinary and
- *   pinned GETs retry with backoff. Original checks and changes fail at once.
+ * - 429 too_many_requests / 503 busy: ordinary and pinned GETs show a
+ *   notice and retry with backoff. Changes show a notice and fail at once.
+ *   Original checks fail locally without announcing a retry or PUT outcome.
  * - Desktop 409 target_changed: re-read app.status. Ordinary and pinned GETs
- *   refetch once on the same generation. Original checks never refetch.
+ *   refetch once on the same generation. Original checks keep the refreshed
+ *   page state and fail locally without a refetch.
  *   Changes throw NotSentError and are never retried.
  * - 499 cancelled on a non-GET -> ResultUnknownError.
  * - Exact 403 remote_read_only on a non-GET -> RemoteReadOnlyError, even when
@@ -401,7 +403,7 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
     }
     const transient = (res.status === 429 && code === 'too_many_requests') || (res.status === 503 && code === 'busy');
     if (transient) {
-      reportNativeNotice(res.status === 429 ? 'throttled' : 'busy');
+      if (!read || retryRead) reportNativeNotice(res.status === 429 ? 'throttled' : 'busy');
       if (retryRead && attempt < TRANSIENT_RETRY_DELAYS_MS.length) {
         try {
           await sleep(TRANSIENT_RETRY_DELAYS_MS[attempt] as number, init.signal);
@@ -419,11 +421,13 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
       await refreshAppStatus();
       if (!read) throw notSent();
       if (isStaleTarget(captured)) throw new StaleTargetError();
-      if (retryRead && !refetched) {
-        refetched = true;
-        continue;
+      if (retryRead) {
+        if (!refetched) {
+          refetched = true;
+          continue;
+        }
+        reportNativeRecovery({ code: 'target_changed' });
       }
-      reportNativeRecovery({ code: 'target_changed' });
       throw new NativeRecoveryError({ code: 'target_changed' }, { code: 'target_changed' });
     }
     if (res.status === 499 && code === 'cancelled') throw staleOutcome(read);

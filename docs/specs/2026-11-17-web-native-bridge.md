@@ -718,10 +718,14 @@ requires a generation at entry and keeps it through bootstrap and any 401
 refresh. Save captures it before reading the journal. Only a first 401 can
 add one operation GET on that generation. A 503 `busy`, 429
 `too_many_requests` or 409 `target_changed` ends the attempt, including after
-the 401 retry. Desktop still refreshes `app.status` on that 409. Neither a
-refresh nor a switch authorizes another GET. A later Check is a separate
-invocation. This [transport rule](formal/workflow-authoring/transport/README.md)
-does not establish the original issuer or authorize recovery on another host.
+the 401 retry. Desktop refreshes `app.status` on that 409 and keeps the
+resulting page state. A ready response on the same generation leaves Check
+reachable. A busy or throttled lookup publishes no automatic retry notice.
+These errors reach the caller and leave the earlier PUT unresolved, with
+any existing outcome notice intact. Neither a refresh nor a switch authorizes
+another GET. A later Check is a separate invocation. This
+[transport rule](formal/workflow-authoring/transport/README.md) does not
+establish the original issuer or authorize recovery on another host.
 
 ### v2 compatibility rule
 

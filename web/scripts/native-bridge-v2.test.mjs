@@ -333,6 +333,7 @@ test('409 on a GET with unchanged generation refetches exactly once', async () =
   const err = await request('/orgs').catch((e) => e);
   assert.ok(err instanceof NativeRecoveryError);
   assert.equal(calls.length, 2, 'one refetch only');
+  assert.deepEqual(recovery.getNativeRecoveryState(), { code: 'target_changed' });
 });
 
 test('409 on a GET after a switch: dropped as stale (the new generation owner refetches)', async () => {
@@ -1387,7 +1388,15 @@ async function pendingCheck(t, route, command, edit) {
   const claim = before.entries[slot].pending;
   assert.equal(claim.key, body.operation_key);
   assert.ok(claim.owner);
-  if (binding) assert.deepEqual(binding.claim, claim);
+  if (command) {
+    assert.deepEqual(claim.command, command); // includes the original Allow/Disable direction
+  } else {
+    assert.deepEqual(before.aliases, edit ? { [key]: originalId } : {});
+    assert.equal(claim.base, edit ? 1 : 0);
+    assert.equal(claim.target, edit ? originalId : null);
+    assert.deepEqual(before.entries[slot].draft, later);
+    assert.deepEqual(binding.claim, claim);
+  }
   const raw = storage.getItem(journalKey(org));
   const lookup = command
     ? () => journal.setup(command, () => sequential.getSequentialSetupOperation(org, command), true, claim)
@@ -1427,23 +1436,47 @@ const bootstrapGet = ['GET', '/api/v1/auth/bootstrap', null];
 for (const [name, ...args] of checks) {
   for (const [status, code] of [[503, 'busy'], [429, 'too_many_requests'], [409, 'target_changed']]) {
     for (const expired of [false, true]) {
-      test(`Original Check ${name}: ${expired ? '401 then ' : ''}${status} ${code}`, async t => {
-        const check = await pendingCheck(t, ...args);
-        const expected = [check.operation];
-        if (expired) {
-          queue.push(json(401, { detail: 'expired' }), json(200, { token: 'tok-2' }));
-          expected.push(bootstrapGet, check.operation);
-        }
-        queue.push(json(status, { detail: { code } }), json(404, { detail: 'unexpected retry' }));
-        const error = await check.lookup().catch(e => e);
-        assert.deepEqual(operationCalls(), expected);
-        assert.equal(check.bridge.statusCalls, status === 409 ? 2 : 1);
-        assert.equal(error.status, status);
-        assert.equal(error.code, code);
-        check.unchanged();
-        queue.shift(); // discard the unused retry trap before a deliberate second Check
-        await check.settle();
-      });
+      const label = `Original Check ${name}: ${expired ? '401 then ' : ''}${status} ${code}`;
+      for (const dismissed of [false, true]) {
+        test(label + (dismissed ? ' (dismissed)' : ''), async t => {
+          const check = await pendingCheck(t, ...args);
+          // The lost PUT's outcome masks transient notices until the user dismisses it.
+          assert.equal(notices.getNativeNotice(), 'result_unknown');
+          if (dismissed) notices.dismissNativeNotice();
+          const outcome = dismissed ? null : 'result_unknown';
+          assert.equal(notices.getNativeNotice(), outcome);
+          assert.equal(recovery.getNativeRecoveryState(), null);
+          const noticeChanges = [], recoveries = [], statuses = [];
+          t.after(notices.subscribeNativeNotice(() => noticeChanges.push(notices.getNativeNotice())));
+          t.after(recovery.subscribeNativeRecovery(() => recoveries.push(recovery.getNativeRecoveryState())));
+          t.after(target.subscribeAppStatus(() => statuses.push(target.getAppStatus().state)));
+
+          const expected = [check.operation];
+          if (expired) {
+            queue.push(json(401, { detail: 'expired' }), json(200, { token: 'tok-2' }));
+            expected.push(bootstrapGet, check.operation);
+          }
+          queue.push(json(status, { detail: { code } }), json(404, { detail: 'unexpected retry' }));
+          const error = await check.lookup().catch(e => e);
+          assert.deepEqual(operationCalls(), expected);
+          assert.equal(check.bridge.statusCalls, status === 409 ? 2 : 1);
+          assert.deepEqual(statuses, status === 409 ? ['ready'] : []);
+          assert.equal(target.currentGeneration(), 'g1');
+          assert.equal(target.currentTargetIdentity(), 'local:local');
+          assert.equal(error.constructor, status === 429 ? ThrottledError : NativeRecoveryError);
+          assert.equal(error.status, status);
+          assert.equal(error.code, code);
+          check.unchanged();
+
+          // Observe even a brief publication, before a later success can clear it.
+          assert.deepEqual(recoveries, [], 'ready Check must not hide the page');
+          assert.equal(recovery.getNativeRecoveryState(), null);
+          assert.deepEqual(noticeChanges, [], 'Check must not promise a retry or change the PUT outcome');
+          assert.equal(notices.getNativeNotice(), outcome);
+          queue.shift(); // discard the unused retry trap before a deliberate second Check
+          await check.settle();
+        });
+      }
     }
   }
 
@@ -1500,26 +1533,32 @@ for (const [name, route, read] of [
   ['retirement', 'authoring/v1', () => sequential.getAuthorOperation(org, 'prior')],
   ['legacy settings', 'settings', () => sequential.getSequentialSettingsOperation(org, 'prior')],
 ]) {
-  test(`Check control ${name}: same URL keeps ordinary retries`, async () => {
+  test(`Check control ${name}: same URL keeps ordinary retries`, async t => {
     const bridge = desktop();
+    const published = [];
+    t.after(notices.subscribeNativeNotice(() => published.push(notices.getNativeNotice())));
     const get = ['GET', root + route + '/operations?operation_key=prior', 'g1'];
     queue.push(json(503, { detail: { code: 'busy' } }), json(409, { detail: { code: 'target_changed' } }),
       json(401, { detail: 'expired' }), json(200, { token: 'tok-2' }), json(404, { detail: 'absent' }));
     const error = await read().catch(e => e);
     assert.deepEqual(operationCalls(), [get, get, get, bootstrapGet, get]);
+    assert.deepEqual(published, ['busy', null]);
     assert.equal(bridge.statusCalls, 2);
     assert.equal(error.status, 404);
   });
 }
 
-test('Check control pinned task: retries transient reads but never changes generation', async () => {
+test('Check control pinned task: retries transient reads but never changes generation', async t => {
   const bridge = desktop();
+  const published = [];
+  t.after(notices.subscribeNativeNotice(() => published.push(notices.getNativeNotice())));
   await target.captureTarget();
   const get = ['GET', '/api/v1/orgs/demo/tasks/TASK-7', 'g1'];
   queue.push(json(429, { detail: { code: 'too_many_requests' } }), json(409, { detail: { code: 'target_changed' } }),
     json(401, { detail: 'expired' }), bootstrapThen(() => bridge.emit(REMOTE_STATE())));
   const error = await tasks.getTask(org, 'TASK-7', { pinnedRead: 'g1' }).catch(e => e);
   assert.deepEqual(operationCalls(), [get, get, get, bootstrapGet]);
+  assert.deepEqual(published, ['throttled', null]);
   assert.equal(bridge.statusCalls, 2);
   assert.ok(error instanceof StaleTargetError);
 });
