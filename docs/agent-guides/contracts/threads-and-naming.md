@@ -37,12 +37,20 @@ independent retirement of the original operation is required before
 succession or outside disposition. A fresh authorized keyed read can
 recover the committed answer and lead summary after a lost return.
 
-A private selected read or exact-version Stop requires an owner binding to
-the current store and the original assignment before index access. Recheck
-that binding before either protected layout and index lookup, compare both
-complete sealed views, and return only the confirmed loaded identity, phase
-and version after disposal. Selected Stop uses independent live control
-and the original revocation cell, without the raw key or exchange state.
+A private selected read, inspection or exact-version Stop requires an owner
+binding to the operation, current store and original assignment before index
+access. Recheck before each protected layout and lookup, compare both complete
+sealed views and validate through construction and release. Read and Stop
+return only the confirmed loaded identity, phase and version. Selected Stop
+uses independent live control and the original revocation cell, without the
+raw key or exchange state.
+
+Only a [separately bound inspection](../../specs/2026-12-22-subthreads.md#selected-read-and-exact-version-stop)
+returns the exact question, ordered roles, ordered committed replies and
+their count, with any actual summary or recorded summary failure. It uses
+the same Founder scope, no Start key, version or pending owner. Inspection
+leaves all custody, pending evidence and durable state unchanged.
+
 Both Stops, logical failure, a supplied result and checked delivery revoke
 the exact pending sender under the common gate before a possible write.
 The veto covers preparation, each page and fragment, and receipt

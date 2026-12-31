@@ -144,6 +144,45 @@ paths. Run SANY once and use each name below for the TLC invocation.
 - turnsPath negates reachability. Expect Witness to fail after rollback,
   lost return, two reopens, four answers and delivered terminal summary.
 
+### Private inspection
+
+Run the Turns commands above with the following additional configurations.
+`InspectionInit` and `InspectionNext` use a separate search. A and B
+represent the two assignments at one cutoff. B already has its own finished
+v5. A can reserve an opening, commit an answer, reserve the lead summary
+and finish. `FreezePrefix` represents the competing logical Stop at each
+earlier cut. The pending slot clears and the prior veto, custody and slot
+debits survive. Once the summary wins there is no later freeze.
+
+`BeginInspection` separates requested action and child from the owner's
+binding. `InspectEntry`, `InspectLayout`, `InspectIndex` and `InspectLoad`
+represent both post-wait checks and the indexed family reads. The detached
+view abstracts validated seals, anchors, edges and history. Its right
+neighbor can differ on the second load. Each commit, disposal and validation
+is a separate step. `InspectReplay` stands for replay and content screening
+between windows. `InspectCopy` uses the second family and first replay.
+Only `InspectRelease` exposes the result. `InspectAgain` replaces the binding
+and clears the views, marking the fresh handle for the last A.
+
+`InspectInterrupt` models an expired SQL, content or control bound, loss
+and regrant, uncertain disposal and independent wall expiry. A release
+before loss remains valid. If loss wins, regrant cannot revive the binding.
+`InspectionSafety` checks unchanged families and parent, authorization,
+timing, view equality, retained debt and exact bodies against independent
+tuples computed from the cut. These finite examples abstract clocks, SQLite,
+the gate and physical retirement. Direct stopped inspection is unexercised.
+
+| Configuration | Expected result |
+| --- | --- |
+| inspect | InspectionSafety holds with an empty queue. |
+| inspectPair | PairWitness fails at finished A, B, fresh A without Stop. |
+| inspectEmpty, inspectReserved | EmptyWitness and ReservedWitness fail at stopped v2 and v3 with zero answers. |
+| inspectAnswered, inspectSummary | AnsweredWitness and SummaryDebtWitness fail at stopped v4 and v5 with answer 11 retained and no summary. The latter retains both debits. |
+| inspectWithheld | WithheldWitness fails at second-window withholding after work expiry, loss and regrant. |
+| inspectBody, inspectAction | InspectionSafety detects A's valid header with B's answer and summary, or a mismatched operation admitted before layout. |
+| inspectNeighbor, inspectFirst, inspectRelease | InspectionSafety detects a changed second neighbor, replay after first expiry or release after second expiry. |
+| inspectOmission, inspectInvented, inspectDebt | InspectionSafety detects a missing stopped answer, an invented summary or a lost summary debit. |
+
 ### Disconnected selected read and Stop
 
 The separate selected schedule begins with two distinct committed assignments

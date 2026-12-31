@@ -7867,25 +7867,42 @@ in two groups because the handoff cases hold a daemon lock until process
 exit. Start with the logical-turn cases.
 
 ```sh
-env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop' -q --tb=short -p no:cacheprovider
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop and not test_inspection' -q --tb=short -p no:cacheprovider
 ```
 
-Then run each parameter of `test_received_final` and the separate
-`test_selected_stop` control. Use Linux anonymous pipes,
+The second group includes each parameter of `test_received_final`,
+the separate `test_selected_stop` control and the `test_inspection` cases.
+Use Linux anonymous pipes,
 frozen offline dependencies, fresh task-private temporary and HOME paths,
 and no provider, route, shared connection tracing or global fault patch.
 
-Select one full pytest node ID per invocation. Repeat the whole block
-with a new directory for every case, including `test_selected_stop`.
+Select one authorized full pytest node ID per invocation. Run the whole
+block in a fresh shell for every case. Set the mask before creating
+anything. Environment clearing preserves the inherited mask.
 
 ```sh
-node='scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]'
+umask 0077
+[ "$(umask)" = 0077 ] || exit 1
+node='scripts/test_subthread_turns.py::test_inspection[siblings]'
 run=$(mktemp -d "$TMPDIR/turn.XXXXXXXX") || exit 1
 mkdir -m 700 "$run/home" "$run/daemon" "$run/cache" "$run/tmp" || exit 1
+for dir in "$run" "$run/home" "$run/daemon" "$run/cache" "$run/tmp"; do
+    [ "$(realpath -e "$dir")" = "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = "$(id -u):700" ] || exit 1
+done
 env -i HOME="$run/home" HAPPYRANCH_DAEMON_HOME="$run/daemon" XDG_CACHE_HOME="$run/cache" TMPDIR="$run/tmp" PATH="$PWD/.venv/bin:/usr/bin:/bin" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -p pytest_asyncio.plugin -p no:cacheprovider --assert=plain -s -q --tb=short "$node"
 ```
 
-The fixture checks both exclusion positions and the ordered incoming
+For inspection use `uv sync --frozen --offline` and the node above with
+one of `siblings`, `outcomes`, `controls`, `damage` or `expiry`. These cases
+check the two caller orders, frozen sibling contents and citations, counts
+and failures, opaque refusals, regrant and distinct work and control ends.
+Each creates and checks private parents explicitly and compares complete
+typed images under exclusion. Stopped inspection is covered only by source
+and the [finite schedules](../specs/formal/subthread-intent/README.md#private-inspection).
+
+For example, the received-final node
+`scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]`
+uses the same isolation. The received-final fixture checks both exclusion positions and the ordered incoming
 pages, byte-exact stored finals, cited writer ID, independent logical
 retirement, two keyed reads and typed store complements. A held sibling
 receipt and a held result delivered after selected Stop have independent
