@@ -712,6 +712,17 @@ SSE stops and resubscribes only after the new generation is known. Browser's
 generation is the constant `browser` and does not trigger this logic. The web
 implementation status is in the table below.
 
+Workflow Save and Setup original-operation checks are explicit receipt reads.
+Each invocation of `recoverAuthorWorkflow` or `getSequentialSetupOperation`
+requires a generation at entry and keeps it through bootstrap and any 401
+refresh. Save captures it before reading the journal. Only a first 401 can
+add one operation GET on that generation. A 503 `busy`, 429
+`too_many_requests` or 409 `target_changed` ends the attempt, including after
+the 401 retry. Desktop still refreshes `app.status` on that 409. Neither a
+refresh nor a switch authorizes another GET. A later Check is a separate
+invocation. This [transport rule](formal/workflow-authoring/transport/README.md)
+does not establish the original issuer or authorize recovery on another host.
+
 ### v2 compatibility rule
 
 Settled: `CLIENT=1`, `MIN_DAEMON=1`. Compatible iff health `api_contract` exists,
