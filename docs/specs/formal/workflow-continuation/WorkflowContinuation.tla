@@ -116,7 +116,9 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           scoped |-> <<0>>, cancelled |-> FALSE, ordered |-> TRUE, marks |-> <<>>,
           invalid |-> <<>>, reported |-> "", cuts |-> {""},
           parks |-> <<>>, resumes |-> <<>>, residue |-> "",
-          triggers |-> <<>>, clears |-> <<>>]
+          triggers |-> <<>>, clears |-> <<>>, assigned |-> <<>>, finished |-> <<>>,
+          later |-> <<>>, missing |-> FALSE, stored |-> <<>>, consumed |-> FALSE,
+          notices |-> <<>>]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
                   !.results = <<63>>, !.displayed = 63, !.scoped = <<>>]
@@ -136,6 +138,13 @@ Waits == [RetryFailed EXCEPT !.parks = <<"A-ok","B-ok">>, !.resumes = <<"A-ok","
 LegacyWaits == [Waits EXCEPT !.residue = "B-ok"]
 TwoClears == [RetryFailed EXCEPT !.results = <<63,0,63,0>>, !.marks = <<"plain","plain">>,
               !.triggers = <<"T1","T2">>, !.clears = <<"T1","T2">>]
+ALaterChild == [RetryFailed EXCEPT !.later = <<"W">>, !.missing = TRUE,
+                !.reported = "missing", !.cuts = {"missing","present"}]
+SavedExit == [LiveTarget EXCEPT !.stored = <<"X">>]
+Delayed == [Waits EXCEPT !.notices = <<"immediate","A-ok">>]
+Middle == [TwoClears EXCEPT !.results = <<63,0,63,63,0>>,
+           !.assigned = <<"T1","Y","T3">>, !.finished = <<"T1","Y","T3">>,
+           !.triggers = <<"T1","T3">>, !.clears = <<"T1","T3">>]
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
@@ -155,7 +164,15 @@ Prior(k,a) ==
           Waits, LegacyWaits, [Waits EXCEPT !.resumes[1] = "A-failed"],
           [LegacyWaits EXCEPT !.residue = "A-ok"],
           TwoClears, [TwoClears EXCEPT !.clears = <<"T2","T1">>],
-          [TwoClears EXCEPT !.triggers = <<"T1","extra","T2">>]}
+          [TwoClears EXCEPT !.triggers = <<"T1","extra","T2">>],
+          ALaterChild, [ALaterChild EXCEPT !.reported = "present"],
+          [ALaterChild EXCEPT !.later = <<"W","rival">>],
+          SavedExit, [SavedExit EXCEPT !.stored = <<"other">>],
+          [SavedExit EXCEPT !.consumed = TRUE],
+          Delayed, [Delayed EXCEPT !.notices[2] = "unlisted"],
+          [Delayed EXCEPT !.notices[1] = "B-ok"],
+          Middle, [Middle EXCEPT !.assigned[2] = "other"],
+          [Middle EXCEPT !.finished = <<"T1","T3">>]}
     ELSE {Mixed}
 PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\ p.ended
               /\ p.displayed = (IF p.results = <<>> THEN 80 ELSE p.results[Len(p.results)])
@@ -163,17 +180,26 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ (p.invalid # <<>> => p.reported = Head(p.invalid))
               /\ p.parks = p.resumes
               /\ (p.residue # "" => p.residue = p.parks[Len(p.parks)])
+              /\ (p.missing => p.later = <<"W">> /\ p.reported = "missing")
+              /\ p.stored \in {<<>>, <<"X">>} /\ ~p.consumed
+              /\ \A i \in DOMAIN p.notices :
+                    p.notices[i] = "immediate" \/ \E j \in 1..i : p.notices[i] = p.parks[j]
               /\ p.triggers = p.clears
+              /\ p.assigned = p.finished
+              /\ (p.assigned # <<>> =>
+                    /\ p.triggers = <<p.assigned[1],p.assigned[3]>>
+                    /\ p.results = <<63,0,63,63,0>>)
               /\ Len(p.results) > 1 =>
                     /\ p.ordered
                     /\ p.scoped = (IF p.cancelled THEN <<63>> ELSE <<>>)
                     /\ p.marks = CASE Len(p.results) = 2 -> <<"plain">>
-                                    [] Len(p.results) = 4 -> <<"plain","plain">>
+                                    [] Len(p.results) \in {4,5} -> <<"plain","plain">>
                                     [] OTHER -> <<"1","plain","2">>
 Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
 CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                    /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked,
-                                         LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears}
+                                         LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears,
+                                         ALaterChild, SavedExit, Delayed, Middle}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

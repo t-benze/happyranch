@@ -250,3 +250,21 @@ retry target, one consistent version for both attribute names, paired
 waits with cleared or retained IDs and two ordered rollback intervals.
 The model abstracts storage and assumes fair service. The enclosing
 verification job exited 123 on two separate component checks.
+
+## Historical allocation and delayed notification
+
+TLC 2.19 (5a47802) ran both configurations with the pinned jar,
+OpenJDK 21.0.13.1, one worker, fingerprint 0, seed 1, a 512 MiB heap
+and separate metadirs. Each started with 1,368 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 265,886 | 112,668 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 73,139 | 30,820 | 5 | A stale paid chain publishes, violating JoinOwner |
+
+The positive search exhausted the queue. It includes an allocation after
+a missing target, storage before a failed exit, an earlier notice claiming
+a later wait and a completed child between clears. The model assumes fair
+service and abstracts SQL, callback contents and worker retirement.
+Both runs finished before the enclosing job exited 123 on two separate
+rollback checks in the component suite.

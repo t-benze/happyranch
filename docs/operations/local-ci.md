@@ -1033,6 +1033,19 @@ and claim. Observe the uncommitted park, rollback, duplicate hint and
 matching resume ID in the committed launch journal. A stale parent
 producer prevents entry to the DB claim. In the separate `job-loss`
 phase, one listed job changes inside the writer and the claim rolls back.
+Check the full parked task at selection and on both sides of the losing
+claim, accounting for the two timestamps from each observed queue heartbeat.
+
+In both the tagged return and the sole stop, let the next delegation
+allocate a missing retry target. Compare a still missing target and an
+already allocated passive carrier. Save an external result before exit 7.
+Keep the original terminal notice from A in flight until B parks, let
+it claim B alone and dispatch B's own notice before the next POST.
+Complete a plain delegation between two rollback clears. At selection,
+before preparation and inside the claim, independently substitute the
+wrong reason, a foreign result session, an unlisted terminal job or
+a different middle brief. Check the exact refusal and retained charges.
+Withhold the middle worker and the first trigger separately.
 
 For cross-version checks use the same private child procedure below,
 with `--sequential=ordinary_failures` and the phase suffix

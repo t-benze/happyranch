@@ -1314,17 +1314,27 @@ spend no attachment opportunity. Check late direct feedback against
 the trigger and winning clear. A passive carrier writes no such result.
 
 Check each rejected proposal against the evidence available in its own
-interval. The original retry check tests status before agent identity.
-The rejecting manager could not have observed itself failed. A different
-target can also fail later. An end alone does not date the failure write.
-Use the bound turn and any independent post-failure evidence to constrain
-the possible reasons. Preserve the first invalid leg in fanout order.
+interval. The retry check tests existence, then status, then agent identity.
+An ID missing at lookup can belong to the parent's next delegate. Prove
+the earlier batch, terminal intervals and the unique next allocation
+before using it to check the rejection and reconstruct the saved join.
+A passive carrier already existed at spawn even if it never started.
+Preserve the first invalid leg in fanout order.
+
+The rejecting manager could not have observed itself failed. Another
+task can save a result and exit unsuccessfully before consumption.
+Check all results of that task, the exact session spanning feedback
+and any applicable policy binding. A foreign result cannot count as
+absence. An end alone does not date the failure write. An earlier
+failed leaf needs independent post-failure evidence such as a matching
+rejected review before lookup with no POST.
 For initial attribute rejection, group reserved spellings by definition
 and check the ordered errors at one possible cut across all versions.
 Successful admissions still require the original validated definitions.
 For successive failed advances, prove each allocation through its own
-trigger and clear. Exclude a later child only after proving its separate
-allocation. An extra child or an unexplained successor blocks the return.
+trigger and clear. An intervening plain delegation has one POST and
+no feedback row. Match its own child, completion and retirement before
+excluding it from an earlier allocation. An extra child or an unexplained successor blocks the return.
 
 A preceding blocked job report uses one result and no decision, system
 feedback or correction opportunity. For each wait match the session,
@@ -1332,7 +1342,11 @@ report, reserved evaluation and admission where bound, park, terminal
 jobs, resume receipt and following start. Check every interval even
 when [the claim cleared both wait fields](../../specs/2026-05-28-task-blocked-by-job-design.md).
 An older retained list must match the writer's exact JSON for the
-sorted, distinct IDs of the final wait. Check for active jobs separately,
+sorted, distinct IDs of the final wait. An earlier terminal notification
+can reach dispatch after another take has resumed that wait. Its job
+must belong to a verified current or earlier wait of this owner. Only
+the current wait supplies IDs and outcomes to the claim and input.
+Check for active jobs separately,
 including jobs outside the last list.
 
 The zero remains on display whether a new session fails without a

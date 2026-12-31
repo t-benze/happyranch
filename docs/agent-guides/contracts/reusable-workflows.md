@@ -4456,7 +4456,10 @@ membership only after proving retirement. The prior join remains in
 history and the new turn receives no copy of its header. Reproduce
 [system feedback in that join](task-orchestration.md#workflow-continuation-terminality-s6a)
 from the latest result while proving the terminal turn independently.
-Check the original rejection and every prior job resume in order.
+Prove the next allocation independently of that display. It can explain
+a target that was absent at lookup. Separate a saved result from its
+consumption, a terminal notification from the jobs actually resumed and
+a successful delegation from the clears on either side of it.
 The last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check

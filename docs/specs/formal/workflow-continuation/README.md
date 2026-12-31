@@ -146,6 +146,13 @@ one matching trigger per clear, in order. These cases abstract the
 evidence at each interval. The component cases check the actual writer
 transactions, version reservations, releases and session identities.
 
+`ALaterChild` checks a missing target against a unique later allocation.
+`SavedExit` allows a result from the live target without consumption.
+`Delayed` checks the notice against the prefix of verified waits while
+keeping both claimed outcomes exact. `Middle` adds a completed child
+between two clears. Its five results carry only two feedback marks.
+Changing just the middle assignment must prevent selection.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The

@@ -4484,9 +4484,12 @@ separately, including cancellation before the retry. Match the entire earlier
 batch, including any never-started siblings, before a repeated delegate
 or a new one-member chain can return.
 
-An earlier rejection can outlive the target's status, a key rename or
-another rolled-back advance. Use the evidence for that proposal and
-check each intervening job wait against its own resume. A historical
+Check a retry against the allocations at lookup. A later child can take
+an unused ID, and an external task can save a result before a failed
+exit without consuming it. Verify each intervening delegation separately,
+including a successful child between two rolled-back advances. A delayed
+notification from an earlier verified wait can trigger the current
+resume. The current wait supplies the exact outcomes. A historical
 match confers no present retry right. Pause rechecks producer custody
 immediately before the ordinary claim. The claim rechecks job ownership
 and outcomes and supplies the resume receipt to the launch journal.

@@ -83,9 +83,12 @@ HISTORY = ('direct-archive-history', 'prior-stop', 'prior-refused', 'prior-carri
 PRIOR_WORKERS = ('cancel-first', 'cancel-last', 'prefix', 'failed', 'mixed')
 PRIOR_NO_FEEDBACK = ('manager-first', 'subscribe-first', 'release-first', 'absent', 'aliases-current')
 # Each changed history reaches both the sole stop and matching worker.
-PRIOR_WAITS = {'wait': 1, 'wait-again': 2}
-PRIOR_CHANGED = ('retry-self', 'retry-external', *PRIOR_WAITS, 'aliases', 'two-clears')
-PRIOR_CLEARS = ('late-feedback', 'two-clears')
+PRIOR_WAITS = {'wait': 1, 'wait-again': 2, 'wait-delayed': 2}
+PRIOR_EXTERNAL = ('retry-external', 'retry-saved')
+PRIOR_LOOKUPS = ('retry-next', 'retry-missing', 'retry-carrier')
+PRIOR_DOUBLE = ('two-clears', 'middle-child')
+PRIOR_CHANGED = ('retry-self', *PRIOR_EXTERNAL, *PRIOR_LOOKUPS, *PRIOR_WAITS, 'aliases', *PRIOR_DOUBLE)
+PRIOR_CLEARS = ('late-feedback', *PRIOR_DOUBLE)
 PRIOR_ALIASES = ('aliases', 'aliases-between', 'aliases-old', 'aliases-current')
 # The same latest system result can survive either a silent retry or cancellation.
 PRIOR_FEEDBACK = {
@@ -235,6 +238,7 @@ with guardian_test_scope():
                 ('feedback-first', ('pair-select', 'pair-prepare', 'pair-claim', 'late-prepare', 'late-debit')),
                 ('late-feedback', ('late-claim', 'late-failure')),
                 ('two-clears', ('late-prepare', 'late-claim', 'late-debit', 'late-failure')),
+                ('middle-child', ('late-prepare', 'late-claim')),
             ):
                 for gate in gates:
                     loss = 'join-unknown' if gate in ('late-debit', 'late-failure') else 'none'
@@ -600,9 +604,9 @@ async def _configure(shell: dict, f: Any) -> None:
         f.alias_id = response.json()['definition']['definition_id']
         if f.prior != 'aliases-between':
             _rename_unused(f)
-    if f.prior == 'two-clears':
+    if f.prior in PRIOR_DOUBLE:
         f.levels = [f.db.create_task_attribute_definition(type='string', key=key, name=key)
-                    for key in ('level1', 'level2')]
+                    for key in ('level1', 'level3' if f.prior == 'middle-child' else 'level2')]
         f.drift = 'archive'
     if f.prior == 'late-feedback' or f.variant in (*DIRECT_ARCHIVE, *CARRIER_ARCHIVE, 'legacy-joint'):
         f.drift = f.variant.split('-', 1)[1].removesuffix('-later')
@@ -674,6 +678,12 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         assert agent == WORKER and task.dispatched_from_thread_id == 'THR-private'
         action = 'linked'
         body['decision'] = dict(action='done', summary='Private linked return')
+    elif f.prior == 'retry-saved' and task_id == getattr(f, 'target', None):
+        assert agent == 's3_alt' and task.task_type == 'task' and task.parent_task_id is None
+        assert binding is None and f.handles[sid].poll() is None
+        assert f.db.get_task(f.sibling).status == 'pending' and f.feedback_writes
+        action = 'external'
+        body['decision'] = dict(action='done', summary='Independent result')
     elif task_id == getattr(f, 'outer', None):
         assert task.parent_task_id is None and agent == MANAGER and task.block_kind is None
         body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
@@ -702,13 +712,17 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         assert task.parent_task_id == f.parent and task.task_type == 'subtask' and agent == 's3_alt'
         action = 'peer'
         body.update(confidence=0, verdict='APPROVE')
+    elif task_id == getattr(f, 'middle', None) and f.prior == 'middle-child':
+        assert task.parent_task_id == f.sibling and task.task_type == 'subtask'
+        assert task.brief == 'Middle work' and agent == WORKER
+        action = 'middle'
     elif task_id == getattr(f, 'inner', None):
         assert task.parent_task_id == f.sibling and task.task_type == 'subtask'
         action = 'inner'
         if (f.variant in (*PIPELINES, *CARRIER_FAILURES, 'prior-carrier-later', 'sole-prior-carrier')
                 or f.prior in PRIOR_CLEARS or task_id == getattr(f, 'joint_trigger', None)):
-            assert agent == ('s3_review' if f.prior == 'two-clears' and len(f.triggers) == 2 else 's3_alt')
-            if f.prior == 'two-clears' and len(f.triggers) == 1:
+            assert agent == ('s3_review' if f.prior in PRIOR_DOUBLE and len(f.triggers) == 2 else 's3_alt')
+            if f.prior in PRIOR_DOUBLE and len(f.triggers) == 1:
                 with closing(sqlite3.connect(f.db_path)) as writer, writer:
                     f.trigger_gap, = writer.execute("UPDATE sqlite_sequence SET seq=seq+1 WHERE name='audit_log' "
                                                     "RETURNING seq").fetchone()
@@ -734,7 +748,10 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
         else:
             body['manager_self_evaluation'] = _assessment(binding, task_id, sid)
         step = task.orchestration_step_count
-        if f.prior in PRIOR_WAITS and 2 <= step <= PRIOR_WAITS[f.prior] + 1:
+        if f.prior == 'wait-delayed':
+            if step == 3:
+                await _inert_notice(f, sid)
+        elif f.prior in PRIOR_WAITS and 2 <= step <= PRIOR_WAITS[f.prior] + 1:
             from runtime.daemon.jobs_runner import fire_resume_check_for_job
             before = _attempts(f)
             fire_resume_check_for_job(f.org, _resume_payload(f, step - 1)['blocking_job_ids'][0])
@@ -750,13 +767,20 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
             if f.prior == 'aliases-current':
                 body['decision']['attributes'] = {'current': 'two'}
             if f.prior in PRIOR_FEEDBACK:
-                if f.prior in PRIOR_CLEARS:
-                    if f.prior == 'two-clears':
-                        f.definition = f.levels[step - 1]
+                if f.prior == 'middle-child' and step == 2:
+                    body['decision'].update(agent=WORKER, prompt='Middle work')
+                elif f.prior in PRIOR_CLEARS:
+                    if f.prior in PRIOR_DOUBLE:
+                        index = len(f.triggers)
+                        f.definition = f.levels[index]
                         f.proposal = {f'level{step}': 'private'}
-                        body['decision']['agent'] = ('s3_alt', 's3_review')[step - 1]
+                        body['decision']['agent'] = ('s3_alt', 's3_review')[index]
+                        if f.prior == 'middle-child':
+                            body['decision']['prompt'] = f'Trigger {step}'
+                            if step == 3:
+                                assert f.middle in prompt and 'Private return' in prompt
                     body['decision'].update(expect_verdict='APPROVE', then=[
-                        dict(agent=WORKER if step == 2 else 's3_review', prompt='Must not run',
+                        dict(agent=WORKER if step > 1 else 's3_review', prompt='Must not run',
                              expect_verdict='APPROVE', attributes=f.proposal)])
                 elif f.prior in PRIOR_ALIASES:
                     values = {'prior': 'one'}
@@ -769,7 +793,7 @@ async def _callback(shell: dict, f: Any, sid: str, prompt: str) -> None:
                         dict(agent='s3_review', prompt='Other work', revisit_of_task_id=f.parent)])
                 elif f.prior == 'retry-self':
                     body['decision']['revisit_of_task_id'] = task_id
-                elif f.prior in ('retry-external', 'retry-earlier'):
+                elif f.prior in (*PRIOR_EXTERNAL, *PRIOR_LOOKUPS, 'retry-earlier'):
                     body['decision']['revisit_of_task_id'] = f.target
                 elif f.prior == 'marked-feedback' and step in (1, 3):
                     body['decision']['attachments'] = [dict(display_name='Missing', storage_key=f'absent-{step}')]
@@ -3327,7 +3351,11 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
             f.allow_work.set()
             await asyncio.wait_for(asyncio.shield(f.held_work.task), 20)
             assert f.held_work.tick_returned and not f.held_work.failures
-        f.retired.put_nowait(item[1])
+        if f.prior == 'wait-delayed' and (item[2] or {}).get('triggering_job_id') == 'JOB-201':
+            assert item is f.notices['JOB-201'].item
+            f.inert.set()
+        else:
+            f.retired.put_nowait(item[1])
 
     def spawn(*args: Any, **kwargs: Any) -> Any:
         if f.scenario == 'spent':
@@ -3350,6 +3378,19 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                     print('HISTORY initial rollback', f.mode, targets, exc, flush=True)
                     raise
                 raise AssertionError('stale spelling admitted')
+        if f.prior in PRIOR_LOOKUPS and args[0] == f.parent:
+            owner, factory = args
+            assert kwargs['expected_claim'].step == 4 and callable(factory)
+
+            def allocating() -> Any:
+                child = factory()
+                assert f.db.in_transaction and f.db._lock._is_owned()
+                with closing(_reader(f)) as peer:
+                    assert [k for k, in peer.execute('SELECT id FROM tasks ORDER BY rowid')] == f.before_ids
+                assert (child.id == f.target) == (f.prior == 'retry-next')
+                return child
+
+            args = owner, allocating
         outcome = delegate(*args, **kwargs)
         if f.scenario == 'spent':
             from runtime.infrastructure.db.tasks import LostClaim
@@ -3361,7 +3402,10 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
                 f.prior in PRIOR_DISPLAY and kwargs['expected_claim'].task_id != f.parent):
             assert kwargs['expected_claim'].task_id == f.sibling
             f.inner, = outcome.child_ids
-            if f.prior in PRIOR_CLEARS:
+            if f.prior == 'middle-child' and kwargs['expected_claim'].step == 2:
+                assert not kwargs['active_chain_json']
+                f.middle = f.inner
+            elif f.prior in PRIOR_CLEARS:
                 f.triggers.append(f.inner)
             if f.prior == 'aliases-current':
                 assert f.db.get_task_attribute_definition(f.alias_id)['first_used_at']
@@ -3433,18 +3477,23 @@ def _instrument(stack: ExitStack, shell: dict, f: Any) -> None:
             f.handles[session_id] = handle
             assert Path(cmd[0]) == Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex'
             assert handle.poll() is None
-            if task == getattr(f, 'target', None) and f.prior in ('retry-external', 'retry-earlier'):
+            if task == getattr(f, 'target', None) and f.prior in (*PRIOR_EXTERNAL, 'retry-earlier'):
                 assert agent == 's3_alt' and f.db.get_task(task).current_session_id == session_id
-                if f.prior == 'retry-external':
+                if f.prior in PRIOR_EXTERNAL:
                     loop.call_soon_threadsafe(f.target_live.set)
                     assert f.target_release.wait(30)
+                    if f.prior == 'retry-saved':
+                        asyncio.run_coroutine_threadsafe(
+                            _callback(shell, f, session_id, kwargs['input_text']), loop).result(timeout=20)
+                        assert f.entries[-1][:3] == ('external', task, session_id)
+                        assert f.feedback_writes[0] < f.entries[-1][3]
                 return ExecutorResult(success=False, duration_seconds=1, session_id=session_id, returncode=7,
                                       provider_launched=True)
             if task == getattr(f, 'sibling', None) and f.prior in PRIOR_WAITS:
                 _wait_input(f, kwargs['input_text'], session_id)
             if (f.variant in NO_POST or f.prior in PRIOR_DISPLAY and f.prior not in PRIOR_CANCEL) and task == getattr(f, 'sibling', None) and (
                     f.variant == 'manager-first-rc' or f.prior == 'absent' or
-                    f.db.get_task(task).orchestration_step_count == 2 + PRIOR_WAITS.get(f.prior, 0) + int(f.prior == 'two-clears')):
+                    f.db.get_task(task).orchestration_step_count == 2 + PRIOR_WAITS.get(f.prior, 0) + {'two-clears': 1, 'middle-child': 2}.get(f.prior, 0)):
                 assert agent == MANAGER and load_session_policy_binding(db=f.db, task_id=task, agent_name=agent,
                                                                        session_id=session_id)['mode'] == 'v2'
                 return ExecutorResult(success=False, duration_seconds=1, session_id=session_id, returncode=7,
@@ -3603,6 +3652,9 @@ async def _advance(f: Any, action: str, *, drop: bool = False) -> None:
                 "(action='task_native_launch_boundary' AND json_extract(payload,'$.kind')='refused'))",
                 (task_id,)).fetchall() == ([(f.old_join,)] if hasattr(f, 'old_join') else [])
         print('ORIGINAL take retired without claim or debit', f.mode, task_id, f.step, flush=True)
+        if f.prior in PRIOR_CHANGED:
+            assert f.db.get_task(task_id).status == 'in_progress' and f.actions == ['done']
+            print('HISTORY missing done after intact take', task_id, f.step, flush=True)
     if f.errors:
         raise f.errors[0]
     _idle(f)
@@ -4195,7 +4247,8 @@ def _feedback_commit(f: Any, parent: str, direct: bool, step: int, prior: tuple[
         assert events[-1][1:] == ('orchestrator', dict(step_number=step, decision=dict(action='feedback', reason=f.reason)))
         if direct:
             assert events[-2][2]['decision']['action'] == 'delegate' and events[-2][2]['step_number'] == step
-            assert len(results) == (2 * step if parent != f.parent else step + 1) and results[-2][2] == sid
+            expected = step + len(f.clear_ids) + 1 if parent != f.parent else step + 1
+            assert len(results) == expected and results[-2][2] == sid
             assert results[-1][1:] == (MANAGER, '', 'completed', 0, f.reason, '[]', None)
             assert results[-2][0] < peer.execute('SELECT id FROM task_results WHERE task_id=?',
                                                  (f.trigger,)).fetchone()[0] < results[-1][0]
@@ -4503,7 +4556,7 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
             assert step['decision']['action'] == 'delegate' and not step['decision'].get('then')
             assert step['decision']['expect_verdict'] == origin['first_leg_expect_verdict']
     if earlier:
-        n = len(f.triggers)
+        n = len(f.bound_posts)
         manager = f.db.get_task(parent)
         assert manager.current_session_id == f.bound_posts[n - 1]['session_id']
         assert manager.orchestration_step_count == n and manager.revision_count == 0
@@ -4611,7 +4664,7 @@ async def _terminal_chain(f: Any, parent: str, first: str) -> None:
         assert clear(key, expected, **kwargs)
         if archive:
             assert kwargs['attributes_refusal'] == f.reason
-            _feedback_commit(f, parent, direct, len(f.triggers) if earlier else f.step if direct else 0, prior)
+            _feedback_commit(f, parent, direct, n if earlier else f.step if direct else 0, prior)
             if earlier:
                 f.clear_ids.append(f.feedback)
             _validation_edit(f, loop, 'after-clear')
@@ -4891,6 +4944,8 @@ def _original_ready(f: Any) -> None:
         assert not _unread(f)
         if f.prior in PRIOR_WAITS:
             expected = [('JOB-901', f.parent, MANAGER, 'completed')]
+            if f.prior == 'wait-delayed':
+                expected.append(('JOB-903', f.sibling, MANAGER, 'completed'))
             for step in range(1, PRIOR_WAITS[f.prior] + 1):
                 expected.extend((job, f.sibling, MANAGER, outcome)
                                 for job, outcome in _resume_payload(f, step)['job_outcomes'].items())
@@ -6125,6 +6180,16 @@ def _prior_damage(f: Any) -> dict:
                                   ('risks_flagged', '{}'), ('decision_json', '{}'), ('verdict', 'APPROVE'),
                                   ('estimated_cost', 1)):
                 cases['display-' + column] = (f'UPDATE task_results SET {column}=? WHERE id=?', (value, latest))
+            if f.prior == 'retry-saved':
+                cases['foreign-external'] = ("UPDATE task_results SET agent='other' WHERE task_id=?", (f.target,))
+                cases['duplicate-external'] = ("INSERT INTO task_results(task_id,agent,session_id,status,"
+                    "confidence_score,output_summary,decision_json,risks_flagged,created_at) SELECT task_id,agent,"
+                    "'foreign',status,confidence_score,output_summary,decision_json,risks_flagged,created_at "
+                    "FROM task_results WHERE task_id=?", (f.target,))
+                cases['wrong-external-action'] = ("UPDATE task_results SET decision_json='{}' WHERE task_id=?", (f.target,))
+                cases['consumed-external'] = ("INSERT INTO audit_log(task_id,agent,action,payload,timestamp) "
+                    "SELECT task_id,agent,'orchestration_step','{}',created_at FROM task_results WHERE task_id=?",
+                    (f.target,))
             if f.prior == 'marked-feedback':
                 for position, event in (('first', events[4]), ('last', events[14])):
                     for field, value in (('version', 2), ('opportunity', 3), ('accepted_result_id', latest),
@@ -6141,7 +6206,7 @@ def _prior_damage(f: Any) -> dict:
             if f.prior == 'late-feedback':
                 cases['foreign-trigger'] = ('UPDATE tasks SET parent_task_id=? WHERE id=?', (f.carrier, f.inner))
                 cases['successor'] = ('UPDATE tasks SET parent_task_id=? WHERE id=?', (f.sibling, f.pipeline_legs[1]))
-            if f.prior == 'two-clears':
+            if f.prior in PRIOR_DOUBLE:
                 # Keep the carrier and both of its legs. A pending extra
                 # would fail the current terminal check before allocation.
                 cases['unassigned-settled'] = (
@@ -6151,7 +6216,11 @@ def _prior_damage(f: Any) -> dict:
                     "AND parent_task_id=? AND completed_at IS NOT NULL", (f.triggers[1], f.sibling))
                 cases['crossed-trigger'] = ('UPDATE tasks SET assigned_agent=? WHERE id=?',
                                             ('s3_review', f.triggers[0]))
-                cases['missing-second-clear'] = ('DELETE FROM audit_log WHERE id=?', (events[9][0],))
+                cases['missing-second-clear'] = ('DELETE FROM audit_log WHERE id=?', (f.clear_ids[1],))
+                if f.prior == 'middle-child':
+                    cases['premature-first-clear'] = ('UPDATE audit_log SET id=? WHERE id=?',
+                                                       (f.trigger_gap, f.clear_ids[0]))
+                    cases['middle-agent'] = ("UPDATE tasks SET assigned_agent='s3_alt' WHERE id=?", (f.middle,))
             if f.prior in PRIOR_WAITS:
                 wait = f.wait_events
                 for label, entry in (('park', wait[3]), ('resume', wait[4])):
@@ -6170,7 +6239,14 @@ def _prior_damage(f: Any) -> dict:
                 for job in {wait[3][3]['blocking_job_ids'][0], wait[-2][3]['blocking_job_ids'][0]}:
                     cases['foreign-' + job] = ('UPDATE jobs SET task_id=? WHERE id=?', (f.parent, job))
                     cases['running-' + job] = ("UPDATE jobs SET status='running' WHERE id=?", (job,))
-                if f.prior == 'wait-again':
+                if f.prior == 'wait-delayed':
+                    cases['future-trigger'] = ("UPDATE audit_log SET payload=json_set(payload,'$.trigger',"
+                        "'job_terminal','$.triggering_job_id','JOB-201') WHERE id=?", (wait[4][0],))
+                    cases['foreign-trigger'] = ("UPDATE audit_log SET payload=json_set(payload,"
+                        "'$.triggering_job_id','JOB-901') WHERE id=?", (wait[9][0],))
+                    cases['missing-trigger'] = ("UPDATE audit_log SET payload=json_set(payload,"
+                        "'$.triggering_job_id','JOB-902') WHERE id=?", (wait[9][0],))
+                if f.prior in ('wait-again', 'wait-delayed'):
                     cases['crossed-resume'] = ('UPDATE audit_log SET payload=? WHERE id=?',
                                                (json.dumps(wait[9][3]), wait[4][0]))
                     cases['retained-first'] = ('UPDATE tasks SET blocked_on_job_ids=? WHERE id=?',
@@ -10294,7 +10370,7 @@ def _feedback_fault(f: Any, conn: sqlite3.Connection) -> tuple[str, list]:
         raw = payload(resume)
         body = json.loads(raw)
         assert body == _resume_payload(f, 1)
-        if f.prior == 'wait-again':
+        if f.prior in ('wait-again', 'wait-delayed'):
             second = _resume_payload(f, 2)
             assert json.loads(payload(f.wait_events[9][0])) == second
             assert conn.execute('SELECT blocked_on_job_ids IS NULL FROM tasks WHERE id=?',
@@ -10302,6 +10378,14 @@ def _feedback_fault(f: Any, conn: sqlite3.Connection) -> tuple[str, list]:
             for job, status in (body['job_outcomes'] | second['job_outcomes']).items():
                 assert tuple(conn.execute('SELECT task_id,agent_name,status FROM jobs WHERE id=?', (job,)).fetchone()
                              ) == (f.sibling, MANAGER, status)
+        if f.prior == 'wait-delayed':
+            assert tuple(conn.execute("SELECT task_id,agent_name,status FROM jobs WHERE id='JOB-903'").fetchone()
+                         ) == (f.sibling, MANAGER, 'completed')
+            assert second['triggering_job_id'] == 'JOB-101' and 'JOB-903' not in {
+                *body['blocking_job_ids'], *second['blocking_job_ids']}
+            resume = f.wait_events[9][0]
+            return 'ordinary_feedback_wait', [('audit_log', resume, 'payload', payload(resume),
+                                                json.dumps(dict(second, triggering_job_id='JOB-903')))]
         assert body['job_outcomes']['JOB-101'] == 'completed'
         body['job_outcomes']['JOB-101'] = 'failed'
         return 'ordinary_feedback_wait', [('audit_log', resume, 'payload', raw, json.dumps(body))]
@@ -10310,6 +10394,19 @@ def _feedback_fault(f: Any, conn: sqlite3.Connection) -> tuple[str, list]:
                                  "WHERE key='current' AND definition_id=?", (f.alias_id,))) as c:
             (row, stamp), = c.fetchall()
         return 'ordinary_chain_feedback', [('task_attribute_key_owners', row, 'reserved_at', stamp, 'other')]
+    if f.prior == 'middle-child':
+        assert [e[0] for e in f.pair_events if e[2] == 'orchestration_step'
+                and e[3]['decision']['action'] == 'feedback'] == f.clear_ids
+        with closing(conn.execute('SELECT rowid,brief FROM tasks WHERE id=? AND parent_task_id=?',
+                                  (f.middle, f.sibling))) as c:
+            (row, brief), = c.fetchall()
+        assert brief == 'Middle work'
+        return 'ordinary_feedback_allocation', [('tasks', row, 'brief', brief, 'Other work')]
+    if f.prior == 'retry-saved':
+        with closing(conn.execute('SELECT id,session_id FROM task_results WHERE task_id=?', (f.target,))) as c:
+            (row, sid), = c.fetchall()
+        assert (sid, 'done') == f.decoded_x
+        return 'ordinary_competing_owner', [('task_results', row, 'session_id', sid, 'foreign')]
     if f.prior.startswith('retry-') or f.prior == 'aliases-between':
         raw = payload(event)
         body = json.loads(raw)
@@ -10319,6 +10416,9 @@ def _feedback_fault(f: Any, conn: sqlite3.Connection) -> tuple[str, list]:
             wrong = "Invalid task attributes: {'attributes.prior': ['unknown_key'], 'attributes.current': ['unknown_key']}"
         elif f.prior == 'retry-fanout':
             wrong = reason.replace("child 1: FAILED child retry for 's3_alt'", "child 2: FAILED child retry for 's3_review'")
+        elif f.prior in PRIOR_LOOKUPS:
+            wrong = reason.replace(_retry_rejection(f), 'retry_not_found' if f.prior == 'retry-carrier'
+                                   else 'retry_not_failed')
         elif f.prior == 'retry-earlier':
             wrong = reason.replace('no_verified_supersession', 'retry_not_failed')
         else:
@@ -10362,12 +10462,21 @@ def _move_feedback(f: Any, *, writer: bool = False, restore: bool = False) -> No
                        "SELECT rowid,key,definition_id,? FROM task_attribute_key_owners WHERE rowid=? "
                        "AND reserved_at=? AND key='current'")
                 args = new, key, old
+            elif table == 'tasks':
+                assert f.prior == 'middle-child' and field == 'brief'
+                sql = 'UPDATE tasks SET brief=? WHERE rowid=? AND brief=? AND id=? AND parent_task_id=?'
+                args = new, key, old, f.middle, f.sibling
             else:
                 sql = f'UPDATE {table} SET {field}=? WHERE rowid=? AND {field}=? AND task_id=?'
-                args = new, old if field == 'id' else key, old, f.sibling
+                owner = f.target if field == 'session_id' else f.sibling
+                args = new, old if field == 'id' else key, old, owner
             with closing(conn.execute(sql, args)) as changed:
                 assert changed.rowcount == 1
         _check_fault(f, conn, not restore)
+        if f.prior == 'retry-saved':
+            with closing(conn.execute('SELECT count(*),sum(session_id=?) FROM task_results WHERE task_id=?',
+                                      (f.decoded_x[0], f.target))) as c:
+                assert tuple(c.fetchone()) == (1, int(restore))
     print('HISTORY fault', f.mode, f.expected_loss, [(t, k, col) for t, k, col, _, _ in f.fault_cells],
           'writer' if writer else 'restore' if restore else 'peer', flush=True)
 
@@ -10468,11 +10577,17 @@ async def _custody_cut(f: Any):
             assert f.sibling in proof.retired
             if f.prior in PRIOR_CLEARS:
                 assert all(t in proof.retired for t in f.triggers)
-                if f.prior == 'two-clears':
+                if f.prior in PRIOR_DOUBLE:
                     first, second = f.triggers
-                    assert key == first and second == f.inner
+                    assert second == f.inner
+                    if f.prior == 'middle-child':
+                        assert f.middle in proof.retired
+                        assert key == (f.middle if f.gate == 'late-prepare' else first)
+                        _feedback_worker(f, f.db.get_task(f.middle).current_session_id)
+                    else:
+                        assert key == first
                     _feedback_worker(f, f.db.get_task(second).current_session_id)
-                    print('CUSTODY first trigger only', stage, first, 'second retired', second, flush=True)
+                    print('CUSTODY one producer only', stage, key, 'second retired', second, flush=True)
         if stage in ('prepare', 'tagged-prepare', 'claim', 'debit', 'failure'):
             assert getattr(roster, 'owner', None) is prepared[0]
             if stage not in ('debit', 'failure'):
@@ -10605,8 +10720,9 @@ async def _custody_cut(f: Any):
                     # A retained-registration fault after the complete good
                     # read, before the first action. Real loop entry is cut
                     # separately by live-retry, tagged-stale and tagged-put.
-                    assert f.retired_child.item[1] == (f.triggers[0] if f.prior in PRIOR_CLEARS else
-                                                       f.sibling if feedback else f.trigger)
+                    assert f.retired_child.item[1] == (f.middle if f.prior == 'middle-child' and f.gate == 'late-prepare'
+                                                       else f.triggers[0] if f.prior in PRIOR_CLEARS
+                                                       else f.sibling if feedback else f.trigger)
                     retain_producer(owner)
                 sequence.append('changed')
             return result
@@ -10913,25 +11029,54 @@ async def _retry_target(f: Any) -> None:
         assert f.db.get_task(f.target).status == 'in_progress'
 
 
+def _retry_rejection(f: Any) -> str:
+    if f.prior in ('retry-next', 'retry-missing'):
+        return 'retry_not_found'
+    return 'no_verified_supersession' if f.prior == 'retry-earlier' else 'retry_not_failed'
+
+
 def _retry_history(f: Any, peer: sqlite3.Connection, applied: int, feedback: int) -> None:
     from runtime.infrastructure.db.tasks import InvalidLineage
 
     earlier = f.prior == 'retry-earlier'
     local = f.prior in ('retry-self', 'retry-fanout')
     key = f.sibling if local else f.target
+    if f.prior in PRIOR_LOOKUPS:
+        assert f.spawn_id < applied < feedback
+        present = f.prior == 'retry-carrier'
+        assert f.retry_checks == [(key, 's3_alt', 'completed' if present else None, _retry_rejection(f))]
+        if present:
+            assert key == f.carrier and not f.db.get_task(key).current_session_id
+        if not f.children:
+            assert [k for k, in peer.execute('SELECT id FROM tasks ORDER BY rowid')] == f.before_ids
+        else:
+            assert f.db.verify_retry_link(f.sibling, 's3_alt', key) == InvalidLineage(
+                'retry_not_found' if f.prior == 'retry-missing' else 'retry_not_failed')
+        return
     if not local:
         target = f.db.get_task(key)
         assert target.status == 'failed' and target.completed_at and target.note == 'agent session failed (rc=7)'
         assert target.assigned_agent == 's3_alt' and target.orchestration_step_count == 1
         _feedback_released(f, target.current_session_id)
-        assert not peer.execute('SELECT 1 FROM task_results WHERE task_id=?', (key,)).fetchone()
+        stored = peer.execute('SELECT id,agent,session_id,status,decision_json FROM task_results WHERE task_id=?',
+                              (key,)).fetchall()
+        if f.prior == 'retry-saved':
+            (pid, agent, sid, raw_status, raw), = stored
+            assert (agent, sid, raw_status) == ('s3_alt', target.current_session_id, 'completed')
+            assert ('external', key, sid, pid) in f.entries and pid > f.feedback_writes[0]
+            assert json.loads(raw)['action'] == 'done' and f.decoded_x == (sid, 'done')
+            assert not any(c.args[1] == key for c in f.consume.call_args_list)
+            assert not f.db.get_children(key) and f.takes.count(key) == f.puts.count(key) == 1
+        else:
+            assert not stored
         assert not peer.execute('SELECT 1 FROM task_completion_recoveries WHERE task_id=?', (key,)).fetchone()
         audits = f.db.get_audit_logs(key)
         start, = [e for e in audits if e['action'] == 'session_start']
         end, = [e for e in audits if e['action'] == 'session_end']
         assert start['agent'] == end['agent'] == 's3_alt' and 'session_id' not in end['payload']
         assert start['payload']['session_id'] == target.current_session_id
-        assert not any(e['action'] == 'completion_report' for e in audits)
+        assert not any(e['action'] in ('completion_report', 'orchestration_step') for e in audits)
+        assert start['payload']['invocation_purpose'] == ('worker_execution' if earlier else 'manager_decision')
         if earlier:
             proof, = [e for e in audits if e['action'] == 'review_verdict']
             assert target.parent_task_id and target.parent_task_id != f.sibling and target.task_type == 'subtask'
@@ -10963,6 +11108,8 @@ async def _wait_post(f: Any, body: dict, step: int) -> None:
                 waiting_on_job_ids=[ids[2], ids[0], ids[1], ids[0]])
     if step == 1:
         job('JOB-901', f.parent, 'completed')
+        if f.prior == 'wait-delayed':
+            job('JOB-903', f.sibling, 'completed')
         for key, status, code in (('JOB-901', 400, 'job_not_owned_by_task'), ('JOB-902', 404, 'job_not_found')):
             response = await f.client.post(f'{API}/{f.sibling}/completion', headers=f.auth,
                                            json=dict(body, waiting_on_job_ids=[key]))
@@ -10974,7 +11121,7 @@ async def _wait_post(f: Any, body: dict, step: int) -> None:
     notify = f.variant == 'plain-prior-stop' or step == 2
     f.db.transition_job_to_terminal(ids[1], status=JobStatus.FAILED, exit_code=None, duration_ms=1,
         finished_at=datetime.now(timezone.utc).isoformat(), stdout_head=None, stderr_head=None, reason='timeout')
-    if not notify:
+    if not notify and f.prior != 'wait-delayed':
         _complete_job(f, ids[0])
     f.wait_posts.append(json.loads(json.dumps(body)))
 
@@ -10988,8 +11135,11 @@ def _complete_job(f: Any, job: str) -> None:
 def _resume_payload(f: Any, step: int) -> dict:
     a, b, c = ids = sorted(set(f.wait_posts[step - 1]['waiting_on_job_ids']))
     notify = f.variant == 'plain-prior-stop' or step == 2
+    if f.prior == 'wait-delayed':
+        notify = step == 2
+    cause = 'JOB-101' if f.prior == 'wait-delayed' else a
     return dict(blocking_job_ids=ids, job_outcomes={a: 'completed', b: 'failed', c: 'rejected'},
-                trigger='job_terminal' if notify else 'block_submit', triggering_job_id=a if notify else None)
+                trigger='job_terminal' if notify else 'block_submit', triggering_job_id=cause if notify else None)
 
 
 def _wait_input(f: Any, prompt: str, sid: str) -> None:
@@ -11023,6 +11173,44 @@ def _wait_input(f: Any, prompt: str, sid: str) -> None:
     print('HISTORY resumed input', step, sid, ids, flush=True)
 
 
+async def _take_notice(f: Any, job: str) -> None:
+    from runtime.daemon.jobs_runner import fire_resume_check_for_job
+
+    assert sum(not t.done() for t in f.queue._worker_tasks) >= 2
+    assert not f.queue._queue.qsize() and f.db.get_job_status(job) == 'running'
+    _complete_job(f, job)
+    fire_resume_check_for_job(f.org, job)
+    item, = list(f.queue._queue._queue)
+    assert item == ('scratch', f.sibling, dict(trigger='job_terminal', triggering_job_id=job))
+    f.permits.release()
+    await asyncio.wait_for(f.arrived[job].wait(), 10)
+    work = f.notices[job]
+    assert work.item is item and work in f.queue._native_work and work in f.org._native_task_users
+    assert not work.invocation and not f.queue._pending_counts
+    print('HISTORY terminal notice taken', job, 'before dispatch', flush=True)
+
+
+async def _inert_notice(f: Any, sid: str) -> None:
+    # Release B only inside the provider for the turn won by A, before POST.
+    winner, other = (f.notices[k] for k in ('JOB-101', 'JOB-201'))
+    assert winner.invocation.session_id == sid and not other.invocation
+    assert winner.item[2] == dict(trigger='job_terminal', triggering_job_id='JOB-101')
+    task = f.db.get_task(f.sibling)
+    assert task.current_session_id == sid and task.block_kind is None and task.orchestration_step_count == 3
+    before = _watermark(f), _attempts(f), list(f.entries)
+    f.resume_notice['JOB-201'].set()
+    await asyncio.wait_for(f.inert.wait(), 10)
+    assert other.task.done() and other.run.done() and not other.failures and not other.invocation
+    assert other not in f.queue._native_work and other not in f.org._native_task_users
+    assert before == (_watermark(f), _attempts(f), f.entries)
+    assert f.handles[sid].poll() is None and not f.queue._pending_counts
+    with closing(_reader(f)) as peer:
+        assert peer.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='task_resumed_from_jobs'",
+                            (f.sibling,)).fetchone() == (2,)
+        assert not peer.execute('SELECT 1 FROM task_results WHERE session_id=?', (sid,)).fetchone()
+    print('HISTORY B inert before POST', sid, flush=True)
+
+
 def _feedback_parked(f: Any, step: int, sid: str) -> None:
     from runtime.daemon.jobs_runner import fire_resume_check_for_job
     key = f.sibling
@@ -11036,6 +11224,10 @@ def _feedback_parked(f: Any, step: int, sid: str) -> None:
     with closing(_reader(f)) as peer:
         assert peer.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='task_blocked_on_jobs'",
                             (key,)).fetchone() == (step,)
+    if f.prior == 'wait-delayed' and step == 2:
+        assert f.db.get_job_status(ids[0]) == 'running' and not f.queue._queue.qsize()
+        assert f.takes.count(key) == f.puts.count(key) == 3
+        return
     if payload['trigger'] == 'job_terminal':
         assert f.db.get_job_status(ids[0]) == 'running' and not f.queue._queue.qsize()
         if f.phase == 'park-b' and step == 2:
@@ -11046,7 +11238,8 @@ def _feedback_parked(f: Any, step: int, sid: str) -> None:
     assert f.db.get_task(key) == parked
     assert list(f.queue._queue._queue) == [('scratch', key, dict(
         trigger=payload['trigger'], triggering_job_id=payload['triggering_job_id']))]
-    assert f.takes.count(key) == step and f.puts.count(key) == step + 1
+    taken = step + int(f.prior == 'wait-delayed')
+    assert f.takes.count(key) == taken and f.puts.count(key) == taken + 1
     print('HISTORY parked', step, payload, flush=True)
 
 
@@ -11090,6 +11283,11 @@ def _observe_wait_claim(stack: ExitStack, f: Any) -> None:
             assert ids == [] and f.db.ordinary_wait_outcomes(task) == payload['job_outcomes']
             lose = f.phase == 'job-loss' and step == 2
             if lose:
+                # A real queue tick may have committed since the invocation
+                # read. Bind both images before checking the losing write.
+                assert task in f.wait_snapshots
+                locked = f.wait_snapshots[-1]
+                assert f.db.get_task(key) == locked
                 with closing(f.conn.execute("UPDATE jobs SET status='running' WHERE id=? AND status='completed'",
                                             (payload['blocking_job_ids'][0],))) as changed:
                     assert changed.rowcount == 1
@@ -11099,7 +11297,7 @@ def _observe_wait_claim(stack: ExitStack, f: Any) -> None:
             won = claim(*args, **kwargs)
             if lose:
                 assert not won and not ids and not hasattr(f, 'job_loser')
-                assert f.db.get_task(key) == task and f.db.get_job_status('JOB-201') == 'running'
+                assert f.db.get_task(key) == locked and f.db.get_job_status('JOB-201') == 'running'
                 f.job_loser = owner
                 return False
             assert won
@@ -11153,14 +11351,34 @@ def _observe_feedback(stack: ExitStack, f: Any) -> None:
     f.old_wait = f.phase in ('old-join', 'park-b')
     if f.prior in PRIOR_WAITS and not f.old_wait:
         _observe_wait_claim(stack, f)
+    if f.prior == 'wait-delayed':
+        loop = asyncio.get_running_loop()
+        f.notices, f.inert = {}, asyncio.Event()
+        f.arrived = {job: asyncio.Event() for job in ('JOB-101', 'JOB-201')}
+        f.resume_notice = {job: threading.Event() for job in f.arrived}
+        for gate in f.resume_notice.values():
+            stack.callback(gate.set)
     check = run_step._check_retry_link_required
     park = f.db.try_park_on_jobs
+    if f.prior == 'retry-saved':
+        read = f.org.orchestrator._read_completion_from_db
+
+        def decoded(task_id: str, agent: str, session_id: str) -> Any:
+            result = read(task_id, agent, session_id)
+            if task_id == getattr(f, 'target', None):
+                assert not hasattr(f, 'decoded_x') and agent == 's3_alt'
+                assert any(e['action'] == 'session_end' for e in f.db.get_audit_logs(task_id))
+                f.decoded_x = session_id, result.decision.action
+            return result
+
+        stack.enter_context(patch.object(f.org.orchestrator, '_read_completion_from_db', decoded))
 
     def checking(orch: Any, key: str, *, target_agent: str, revisit_of_task_id: str | None) -> str | None:
         reason = check(orch, key, target_agent=target_agent, revisit_of_task_id=revisit_of_task_id)
         if f.prior.startswith('retry-') and key == getattr(f, 'sibling', None):
-            state = f.db.get_task(revisit_of_task_id).status
-            code = 'no_verified_supersession' if f.prior == 'retry-earlier' else 'retry_not_failed'
+            target = f.db.get_task(revisit_of_task_id)
+            state = target.status if target else None
+            code = _retry_rejection(f)
             assert reason == (f"FAILED child retry for {target_agent!r}: {code} "
                               "(revisit_of_task_id required and must identify a valid failed predecessor)")
             f.retry_checks.append((revisit_of_task_id, target_agent, state, code))
@@ -11217,6 +11435,9 @@ def _observe_feedback(stack: ExitStack, f: Any) -> None:
                 assert park(claim, **kwargs) and seen == [key, key]
         assert read() == parked
         f.parked_steps.append(claim.step)
+        if f.prior == 'wait-delayed' and claim.step == 1:
+            assert not f.db._lock._is_owned() and not f.queue._admission_lock._is_owned()
+            asyncio.run_coroutine_threadsafe(_take_notice(f, 'JOB-101'), loop).result(timeout=15)
         print('HISTORY park', key, claim.step, 'separate' if f.old_wait else 'stale, rollback, atomic', flush=True)
         return True
 
@@ -11281,6 +11502,19 @@ def _observe_feedback(stack: ExitStack, f: Any) -> None:
         if hasattr(f, 'bound_posts'):
             assert work in f.queue._native_work and work in f.org._native_task_users
             f.producers.append(work)
+            job = (item[2] or {}).get('triggering_job_id')
+            if f.prior == 'wait-delayed' and job:
+                assert job in f.arrived and job not in f.notices
+                f.notices[job] = work
+                dispatch = work.dispatch
+
+                def delayed() -> None:
+                    assert not f.db._lock._is_owned() and not f.queue._admission_lock._is_owned()
+                    loop.call_soon_threadsafe(f.arrived[job].set)
+                    assert f.resume_notice[job].wait(30)
+                    dispatch()
+
+                work.dispatch = delayed
         return work
 
     def claimed(owner: Any, entry: dict, manager: Any = None) -> Any:
@@ -11393,7 +11627,7 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
     from runtime.models import CompletionReport, NextStep
 
     key = f.sibling
-    count = {'marked-feedback': 3, 'two-clears': 2}.get(f.prior, 1)
+    count = {'marked-feedback': 3, 'two-clears': 2, 'middle-child': 3}.get(f.prior, 1)
     waits = PRIOR_WAITS.get(f.prior, 0)
     cancelled = f.prior in PRIOR_CANCEL
     accepted = [(row, sid) for _, task, sid, row in f.entries if task == key]
@@ -11403,7 +11637,8 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
                         'decision_json,verdict,learnings,duration_seconds,token_count,estimated_cost,output_dir,'
                         'waiting_on_job_ids,local_ci,created_at FROM task_results WHERE task_id=? ORDER BY id',
                         (key,)).fetchall()
-    assert len(rows) == count * 2 + waits
+    interposed = f.prior == 'middle-child'
+    assert len(rows) == count * 2 + waits - int(interposed)
     # The supported schema rejects NULL before selection. The actual
     # system writer uses the distinct, literal empty string.
     assert peer.execute("SELECT \"notnull\" FROM pragma_table_info('task_results') WHERE name='session_id'").fetchone() == (1,)
@@ -11419,12 +11654,12 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
         "SELECT id,agent,action,payload,timestamp FROM audit_log WHERE task_id=? AND action IN "
         "('session_start','session_end','completion_report','orchestration_step','task_cancelled',"
         "'task_blocked_on_jobs','task_resumed_from_jobs') ORDER BY id", (key,))]
-    assert len(events) == (count + waits) * 5 + (1 if cancelled else 2)
+    assert len(events) == (count + waits) * 5 + (1 if cancelled else 2) - int(interposed)
     assert f.spawn_id < events[0][0] <= events[waits * 5][0] < f.hole < events[waits * 5 + 3][0]
     assert not peer.execute('SELECT id FROM audit_log WHERE id=?', (f.hole,)).fetchone()
     turns = [sid for task, agent, sid in f.inputs if task == key and agent == MANAGER]
     assert len(set(turns)) == len(turns) == count + waits + int(not cancelled)
-    assert f.takes.count(key) == f.puts.count(key) == count + waits + 1
+    assert f.takes.count(key) == f.puts.count(key) == count + waits + 1 + int(f.prior == 'wait-delayed')
     if waits:
         _wait_rows(f, peer, accepted, rows, events, turns)
         rows, events, accepted = rows[waits:], events[waits * 5:], accepted[waits:]
@@ -11436,20 +11671,24 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
             assert sid in f.closed_sessions and sid not in f.handles
         else:
             _feedback_released(f, sid)
-    for child in (*f.pipeline_legs, *f.triggers):
+    children = [f.triggers[0], f.middle, f.triggers[1]] if interposed else f.triggers
+    for child in (*f.pipeline_legs, *children):
         child_sid, = [s for task, _, s in f.inputs if task == child]
         if f.phase == 'resume-b':
             assert child_sid in f.closed_sessions and child_sid not in f.handles
         else:
             _feedback_released(f, child_sid)
     assert len([e for e in f.db.get_audit_logs(f.carrier) if e['action'] == 'chain_auto_advance']) == 1
+    row_index = event_index = cleared = 0
     for n, body in enumerate(f.bound_posts):
         step = n + 1 + waits
-        posted, system = rows[2*n:2*n+2]
-        start, end, report, applied, feedback = events[5*n:5*n+5]
-        assert [e[1:3] for e in (start, end, report, applied, feedback)] == [
+        posted = rows[row_index]
+        row_index += 1
+        start, end, report, applied = events[event_index:event_index + 4]
+        event_index += 4
+        assert [e[1:3] for e in (start, end, report, applied)] == [
             (MANAGER, 'session_start'), (MANAGER, 'session_end'), (MANAGER, 'completion_report'),
-            ('orchestrator', 'orchestration_step'), ('orchestrator', 'orchestration_step')]
+            ('orchestrator', 'orchestration_step')]
         pid, sid = accepted[n]
         assert turns[n + waits] == start[3]['session_id'] == body['session_id'] == sid
         assert start[3]['invocation_purpose'] == 'manager_decision' and 'session_id' not in end[3]
@@ -11461,16 +11700,34 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
         expected = CompletionReport(task_id=key, **{k: v for k, v in body.items() if k != 'session_id'})
         assert report[3] == dict(expected.model_dump(), _result_row_id=pid, _result_session_id=sid)
         assert applied[3] == dict(step_number=step, decision=action.model_dump(exclude_none=True))
-        assert pid < system[0]
+        if interposed and step == 2:
+            assert action.agent == WORKER and not action.then and action.expect_verdict is None
+            assert action.prompt == 'Middle work' and f.clear_ids[0] < start[0]
+            (child_id, child_sid), = [(r, s) for a, k, s, r in f.entries if k == f.middle and a == 'middle']
+            assert pid < child_id < rows[row_index][0]
+            begin, finish, post = [e for e in f.db.get_audit_logs(f.middle)
+                                   if e['action'] in ('session_start', 'session_end', 'completion_report')]
+            assert applied[0] < begin['id'] < finish['id'] < post['id'] < events[event_index][0]
+            assert begin['payload']['session_id'] == child_sid and post['payload']['verdict'] is None
+            assert begin['agent'] == finish['agent'] == post['agent'] == WORKER
+            assert peer.execute('SELECT id,session_id,status,output_summary,verdict FROM task_results WHERE task_id=?',
+                                (f.middle,)).fetchall() == [(child_id, child_sid, 'completed', 'Private return', None)]
+            print('HISTORY middle completion', step, pid, f.middle, child_id, post['id'], flush=True)
+            continue
+        system, feedback = rows[row_index], events[event_index]
+        row_index += 1
+        event_index += 1
+        assert pid < system[0] and feedback[1:3] == ('orchestrator', 'orchestration_step')
         marker = {}
         if f.prior in PRIOR_CLEARS:
-            label = f'level{step}' if f.prior == 'two-clears' else 'label'
+            label = f'level{step}' if f.prior in PRIOR_DOUBLE else 'label'
             reason = ("Invalid task attributes: {'then[0].attributes." + label +
                       "': ['archived_key']}; no next leg created")
-            assert feedback[0] == f.clear_ids[n]
+            assert feedback[0] == f.clear_ids[cleared]
             if step == count:
                 assert feedback[0] == f.feedback and f.reason == reason
-            child = f.triggers[n]
+            child = f.triggers[cleared]
+            cleared += 1
             trigger, = [(r, s) for a, k, s, r in f.entries if k == child and a == 'inner']
             assert pid < trigger[0] < system[0]
             begin, finish, post = [e for e in f.db.get_audit_logs(child)
@@ -11478,7 +11735,7 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
             assert applied[0] < begin['id'] < finish['id'] < post['id'] < feedback[0]
             assert begin['payload']['session_id'] == trigger[1] and post['payload']['verdict'] == 'APPROVE'
             assert begin['agent'] == finish['agent'] == post['agent'] == action.agent
-            if f.prior == 'two-clears' and n == 0:
+            if f.prior in PRIOR_DOUBLE and n == 0:
                 assert begin['id'] < f.trigger_gap < post['id']
                 assert not peer.execute('SELECT 1 FROM audit_log WHERE id=?', (f.trigger_gap,)).fetchone()
         elif f.prior in PRIOR_ALIASES:
@@ -11507,7 +11764,7 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
                 error_code='task_attachment_not_found')
         else:
             prefix = 'fanout child 1: ' if f.prior == 'retry-fanout' else ''
-            code = 'no_verified_supersession' if f.prior == 'retry-earlier' else 'retry_not_failed'
+            code = _retry_rejection(f)
             if f.prior.startswith('retry-'):
                 _retry_history(f, peer, applied[0], feedback[0])
             reason = (f"Invalid revisit_of_task_id: {prefix}FAILED child retry for 's3_alt': {code} "
@@ -11540,8 +11797,10 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
     assert not peer.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='task_native_launch_boundary' "
                             "AND json_extract(payload,'$.kind')='refused'", (key,)).fetchone()
     assert sorted(peer.execute('SELECT id FROM tasks WHERE parent_task_id=?', (key,)).fetchall()) == sorted(
-        (trigger,) for trigger in f.triggers)
-    assert len(set(f.triggers)) == {'late-feedback': 1, 'two-clears': 2}.get(f.prior, 0)
+        (child,) for child in children)
+    assert row_index == len(rows) and event_index == len(events) - (1 if cancelled else 2)
+    assert len(set(children)) == len(children)
+    assert cleared == len(set(f.triggers)) == {'late-feedback': 1, 'two-clears': 2, 'middle-child': 2}.get(f.prior, 0)
     assert not peer.execute("SELECT 1 FROM audit_log WHERE task_id=? AND action='chain_auto_advance'", (key,)).fetchone()
     f.pair_events, f.pair_rows = events, rows
     f.terminal_id = events[-1][0]
@@ -11550,13 +11809,28 @@ def _prior_feedback_rows(f: Any, peer: sqlite3.Connection) -> None:
 
 async def _feedback_terminal(f: Any, first_done: bool, shell: dict | None) -> None:
     key = f.sibling
-    count = {'marked-feedback': 3, 'two-clears': 2}.get(f.prior, 1)
+    count = {'marked-feedback': 3, 'two-clears': 2, 'middle-child': 3}.get(f.prior, 1)
     waits = PRIOR_WAITS.get(f.prior, 0)
     for step in range(3 if f.phase == 'resume-b' else 1, waits + count + 1):
         expected = 'inner-wait' if step <= waits else 'inner-delegate'
-        if step != 1 or not first_done:
+        if f.prior == 'wait-delayed' and step in (2, 3):
+            # M1 retired before the immediate A take. M2 retires before
+            # B's own notice. A remains registered throughout both waits.
+            if step == 2:
+                f.permits.release()
+            else:
+                await _take_notice(f, 'JOB-201')
+                assert f.notices['JOB-101'] in f.queue._native_work
+                f.resume_notice['JOB-101'].set()
+            assert await asyncio.wait_for(f.retired.get(), 25) == key
+            if f.errors:
+                raise f.errors[0]
+            if step == 3:
+                assert f.inert.is_set() and f.notices['JOB-101'].task.done()
+                _idle(f)
+        elif step != 1 or not first_done:
             await _advance(f, expected)
-        action, task, sid, _ = f.entries[-1]
+        action, task, sid, _ = [entry for entry in f.entries if entry[1] == key][-1]
         assert (action, task) == (expected, key)
         _settled(f, sid)
         _fanout_parked(f)
@@ -11566,7 +11840,23 @@ async def _feedback_terminal(f: Any, first_done: bool, shell: dict | None) -> No
             if step == 2 and f.phase in ('park-b', 'job-loss'):
                 return
             continue
-        if f.prior in PRIOR_CLEARS:
+        if f.prior == 'middle-child' and step == 2:
+            parent = f.db.get_task(key)
+            assert parent.current_session_id == sid and parent.orchestration_step_count == step
+            assert parent.block_kind == 'delegated' and parent.active_chain is None
+            assert parent.note == f'Delegated to {WORKER} (child={f.middle})' and parent.revision_count == 0
+            with closing(_reader(f)) as peer:
+                assert peer.execute('SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?',
+                                    (f.middle,)).fetchall() == [(MANAGER, 'agent')]
+                assert not peer.execute('SELECT 1 FROM task_attribute_initial_values WHERE task_id=?', (f.middle,)).fetchone()
+            assert list(f.queue._queue._queue) == [('scratch', f.middle, None)]
+            before = len(f.puts)
+            await _advance(f, 'middle')
+            assert f.db.get_task(f.middle).status == 'completed' and f.puts[before:] == [key]
+            assert sum(c.args[1] == f.middle for c in f.child_wake.call_args_list) == 1
+            _feedback_released(f, f.entries[-1][2])
+            _fanout_parked(f)
+        elif f.prior in PRIOR_CLEARS:
             await _terminal_chain(f, key, f.inner)
             _settled(f, f.entries[-1][2])
             _fanout_parked(f)
@@ -11594,7 +11884,8 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
         children = peer.execute('SELECT id,created_at FROM tasks WHERE parent_task_id=? ORDER BY created_at',
                                 (f.parent,)).fetchall()
         assert len({stamp for _, stamp in children}) == len(children)
-        for key in (*getattr(f, 'pipeline_legs', ()), *getattr(f, 'triggers', ()), getattr(f, 'inner', None)):
+        for key in (*getattr(f, 'pipeline_legs', ()), *getattr(f, 'triggers', ()),
+                    getattr(f, 'middle', None), getattr(f, 'inner', None)):
             if key:
                 assert f'delegate [{key}]' not in prompt
         assert f.pages[sid] == dict(notifications=[], cursor=None) and not _unread(f)
@@ -11605,7 +11896,7 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
             if f.prior in PRIOR_CLEARS:
                 assert f.reason not in prompt
             if f.step == 4:
-                assert all(row[5] not in prompt for row in f.pair_rows[1::2])
+                assert all(row[5] not in prompt for row in f.pair_rows if row[2] == '')
         _prior_steps(f, prompt)
         if f.step == 4:
             assert saved == f.saved_join and 'FAN-OUT JOIN CONTEXT' not in prompt
@@ -11629,7 +11920,7 @@ def _prior_fanout_input(f: Any, prompt: str, sid: str) -> None:
             feedback = f.prior in PRIOR_FEEDBACK and key == f.sibling
             if feedback:
                 _prior_feedback_rows(f, peer)
-                assert all(row[5] not in prompt for row in f.pair_rows[1::2])
+                assert all(row[5] not in prompt for row in f.pair_rows if row[2] == '')
                 assert result == (f.pair_rows[-1][0], '', None, 0)
                 assert f.terminal_id < saved[0]
             else:
@@ -11748,8 +12039,18 @@ async def _prior_display(shell: dict, f: Any) -> None:
         else:
             f.pipeline_legs.append(json.loads(f.db.get_task(f.carrier).active_chain)['current_child_id'])
             await _advance(f, 'pipeline-last')
-            if f.prior in ('retry-earlier', 'retry-external'):
+            if f.prior in ('retry-earlier', *PRIOR_EXTERNAL):
                 await _retry_target(f)
+            elif f.prior in PRIOR_LOOKUPS:
+                f.target = {'retry-next': f.db.next_task_id(), 'retry-carrier': f.carrier,
+                            'retry-missing': 'TASK-999999'}[f.prior]
+                with closing(_reader(f)) as peer:
+                    f.before_ids = [k for k, in peer.execute('SELECT id FROM tasks ORDER BY rowid')]
+                    carrier, = peer.execute('SELECT carrier_task_id FROM workflow_seq_runs').fetchone()
+                    visits = [k for k, in peer.execute('SELECT task_id FROM workflow_seq_visits ORDER BY rowid')]
+                    assert len(visits) == 4
+                    assert f.before_ids == [f.parent, carrier, *visits, *f.members, *f.pipeline_legs]
+                    assert (f.target in f.before_ids) == (f.prior == 'retry-carrier')
         _fanout_parked(f)
         assert f.db.get_task(delayed).status == 'pending' and not f.queue._queue.qsize()
     finally:
@@ -11757,9 +12058,9 @@ async def _prior_display(shell: dict, f: Any) -> None:
     try:
         assert await asyncio.wait_for(f.retired.get(), 35) == delayed
     finally:
-        if f.prior == 'retry-external':
+        if f.prior in PRIOR_EXTERNAL:
             f.target_release.set()
-    if f.prior == 'retry-external':
+    if f.prior in PRIOR_EXTERNAL:
         assert await asyncio.wait_for(f.retired.get(), 35) == f.target
         _idle(f)
     if f.errors:
@@ -11826,6 +12127,19 @@ async def _prior_terminal(shell: dict, f: Any) -> None:
                 _feedback_released(f, f.entries[-1][2])
                 assert sum(c.kwargs.get('result_row_id') == results[-1][0] for c in f.consume.call_args_list) == 1
             assert results[-1][2] == f.entries[-1][2] != f.previous
+            if f.prior in PRIOR_LOOKUPS:
+                current, = f.children
+                assert [k for k, in peer.execute('SELECT id FROM tasks ORDER BY rowid')] == [*f.before_ids, current]
+                note, block, chain = peer.execute('SELECT note,block_kind,active_chain FROM tasks WHERE id=?',
+                                                  (f.parent,)).fetchone()
+                assert note == f'Delegated to {WORKER} (child={current})' and block == 'delegated'
+                if f.variant == 'sole-stop':
+                    assert json.loads(chain)['current_child_id'] == current
+                else:
+                    assert chain is None
+                now = f.db.verify_retry_link(f.sibling, 's3_alt', f.target).reason
+                assert now == ('retry_not_found' if f.prior == 'retry-missing' else 'retry_not_failed')
+                print('HISTORY lookup', f.prior, f.target, _retry_rejection(f), 'allocated', current, 'now', now, flush=True)
             if f.prior in PRIOR_WORKERS or f.variant == 'plain-prior-stop':
                 fields = ('task_type', 'team', 'assigned_agent', 'brief', 'session_timeout_seconds',
                           'model_override', 'reasoning_effort_override', 'override_source')
@@ -12037,6 +12351,8 @@ async def _prefix(shell: dict, f: Any) -> None:
     if f.prior in PRIOR_FEEDBACK and f.gate:
         assert f.step == 4
         key = f.triggers[0] if f.prior in PRIOR_CLEARS else f.sibling
+        if f.prior == 'middle-child' and f.gate == 'late-prepare':
+            key = f.middle
         f.retired_child = _feedback_worker(f, f.db.get_task(key).current_session_id)
     if f.scenario in ('spent', 'later'):
         assert f.spawn == (f.entries[-1][3], f.children[0])
@@ -12066,6 +12382,8 @@ async def _prefix(shell: dict, f: Any) -> None:
             _move_feedback(f)
         await _advance(f, 'child')
         assert f.db.get_task(current).status == 'completed' and not _unread(f)
+        if f.prior == 'retry-next':
+            assert f.db.verify_retry_link(f.sibling, 's3_alt', current).reason == 'retry_not_failed'
         if f.gate == 'tagged-pair-select':
             assert f.pair_losses == [f.expected_loss] and f.db.get_task(f.parent) == parent
             assert f.puts == f.takes and not f.deliveries and not f.queue._pending_counts
@@ -12096,6 +12414,8 @@ async def _prefix(shell: dict, f: Any) -> None:
     if f.variant in DIRECT_TERMINALS:
         assert f.entries[-1][:3] == ('delegate', f.parent, f.previous)
         await _terminal_chain(f, f.parent, f.children[0])
+        if f.prior == 'retry-next':
+            assert f.db.verify_retry_link(f.sibling, 's3_alt', f.target).reason == 'retry_not_failed'
         if f.loss == 'join-readback':
             work = f.retained_failure
             before = _watermark(f), _attempts(f)
@@ -15664,8 +15984,8 @@ async def _finish(f: Any) -> None:
         # Four visits, five manager POSTs, direct worker or pipeline
         # results, plus the distinct feedback row on a rolled-back advance.
         earlier = 1 if f.prior in PRIOR_WORKERS else 2 if f.prior == 'absent' else 4
-        earlier += {'marked-feedback': 4, 'late-feedback': 1, 'two-clears': 4}.get(f.prior, 0)
-        earlier += PRIOR_WAITS.get(f.prior, 0)
+        earlier += {'marked-feedback': 4, 'late-feedback': 1, 'two-clears': 4, 'middle-child': 6}.get(f.prior, 0)
+        earlier += PRIOR_WAITS.get(f.prior, 0) + int(f.prior == 'retry-saved')
         current = int(f.scenario == 'plain') + 2 * int(f.variant in DIRECT_ARCHIVE)
         assert f.step == 4 and counts == (1, 4, 9 + earlier + current, 1), counts
     elif f.variant == 'plain-prior-stop':
@@ -15772,7 +16092,8 @@ async def _finish(f: Any) -> None:
         if f.prior in PRIOR_DISPLAY:
             extra += 2 + int(f.prior in ('manager-first', 'subscribe-first', 'release-first', 'late-feedback',
                                           'aliases-current'))
-            extra += {'retry-external': 1, 'retry-earlier': 2, 'two-clears': 2}.get(f.prior, 0)
+            extra += int(f.prior in PRIOR_EXTERNAL) + {'retry-earlier': 2, 'two-clears': 2,
+                                                      'middle-child': 3}.get(f.prior, 0)
     elif f.variant in TERMINAL_CASES:
         extra += int(f.variant in CARRIER_FAILURES or f.variant in MANAGER_FAILURES and f.variant != 'manager-first-rc')
         extra += int(f.variant.endswith('-later')) + int(f.variant in (*HISTORY, 'carrier-validation'))
@@ -15851,6 +16172,7 @@ async def _close_wait(f: Any, checkpoint: Path) -> None:
     elif f.phase == 'job-loss':
         before = _watermark(f), _attempts(f)
         parked, events, evidence = _wait_storage(f)
+        f.wait_snapshots = [f.db.get_task(f.sibling)]
         write = f.db.update_task_uncommitted
         ticks = []
 
@@ -15862,6 +16184,9 @@ async def _close_wait(f: Any, checkpoint: Path) -> None:
                                                (key,)).fetchone()
                 assert tick == fields['last_heartbeat'] and tick != parked['last_heartbeat']
                 parked.update(last_heartbeat=tick, updated_at=updated)
+                f.wait_snapshots.append(f.wait_snapshots[-1].model_copy(update=dict(
+                    last_heartbeat=datetime.fromisoformat(tick), updated_at=datetime.fromisoformat(updated))))
+                assert f.db.get_task(key) == f.wait_snapshots[-1]
                 ticks.append(tick)
 
         # The real queue tick can commit on either side of the losing writer.
