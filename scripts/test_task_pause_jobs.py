@@ -625,7 +625,10 @@ with base.open('ab', buffering=0) as pulse:
                         (task, "orchestrator", dict(blocking_job_ids=waits, trigger=trigger,
                                                     triggering_job_id=closing, job_outcomes=outcomes))])
                     self.assertEqual(len(self.audits(org, "task_blocked_on_jobs")), int(not active))
-                    self.assertEqual(json.loads(current.blocked_on_job_ids or "[]"), [] if active else waits)
+                    self.assertIsNone(current.blocked_on_job_ids)
+                    self.assertEqual(db.execute(
+                        "SELECT block_kind IS NULL AND blocked_on_job_ids IS NULL FROM tasks WHERE id=?",
+                        (task,)).fetchone()[0], 1)
                     if parent:
                         p = db.get_task(parent)
                         self.assertEqual((p.status, p.block_kind, p.orchestration_step_count, p.cancelled_at),

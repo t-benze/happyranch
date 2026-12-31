@@ -12,6 +12,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 import uuid
@@ -207,6 +208,16 @@ def test_pi_terminal_usage_beyond_stdout_prefix() -> None:
             usage.cache_creation_tokens, usage.model) == (123, 45, 7, 2, "synthetic-pi")
 
 
+_PIPE_CHILD = [
+    sys.executable, "-I", "-S", "-c",
+    "import os, sys\n"
+    "assert b'SYNTH_NAME' in sys.stdin.buffer.read()\n"
+    "sys.stdout.buffer.write(bytes.fromhex(os.environ['OUTPUT']))\n"
+    "sys.stderr.buffer.write(b'Warning: deprecated configuration\\r\\n')\n"
+    "sys.exit(1)",
+]
+
+
 @pytest.fixture(autouse=True)
 def offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
     """Fence existing cases too, before the shared fixture constructs DaemonState."""
@@ -232,6 +243,8 @@ def offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fix
         return path
 
     def guardian_only(argv: Any, *args: Any, **kwargs: Any) -> subprocess.Popen:
+        if argv == _PIPE_CHILD and request.node.originalname == "test_codex_failure_pipe":
+            return guardian(argv, *args, **kwargs)
         if (list(argv[:2]) != ["/bin/sh", "-c"] or len(argv) != 3
                 or not argv[2].startswith("printf 'org-access-ready\\n'; ")
                 or not kwargs.get("start_new_session")):
@@ -353,11 +366,11 @@ async def invoke(
                                  pipes=(stdin, stdout, stderr), owner=owner)
         launches.append(launch)
 
-        def communicate(*, input: str | None = None, timeout: float | None) -> tuple[str, str]:
+        def communicate(*, input: str | bytes | None = None, timeout: float | None) -> tuple:
             if input is None:
                 launch.drain_timeout = timeout
                 return "", ""
-            launch.input = input
+            launch.input = input.decode() if isinstance(input, bytes) else input
             launch.home = os.environ["CODEX_HOME"]
             try:
                 assert timeout > 0 and owner.attempt_open and owner.state.attempts[-1].launched
@@ -367,6 +380,12 @@ async def invoke(
                 inv = db.get_invocation_any_status(token)
                 assert inv.id == owner.state.invocation_id and inv.session_id == owner.session_id
                 assert inv.executor == "codex" and inv.started_at and inv.status == "pending"
+                if isinstance(output, bytes):
+                    with subprocess.Popen(_PIPE_CHILD, cwd=cwd, env={"OUTPUT": output.hex()},
+                                          stdin=stdin, stdout=stdout, stderr=stderr, text=kwargs["text"]) as child:
+                        streams = child.communicate(input=input, timeout=10)
+                        assert child.returncode == rc
+                        return streams
                 if callback:
                     callback(owner)
                 if index == len(responses) - 1:
@@ -381,12 +400,15 @@ async def invoke(
                 raise
             if isinstance(output, Exception):
                 raise output
+            if not kwargs["text"]:
+                return output.encode(), error.encode()
             return output, error
 
         def kill() -> None:
             launch.killed = True
 
-        return SimpleNamespace(pid=40500 + index, returncode=rc, communicate=communicate, kill=kill)
+        return SimpleNamespace(pid=40500 + index, returncode=rc, communicate=communicate, kill=kill,
+                               text_mode=kwargs["text"])
 
     class Passthrough(PassthroughBackend):
         def launch(self, pending: Any, spec: Any) -> Any:
@@ -408,7 +430,7 @@ async def invoke(
                 supervisor.shutdown()
                 return handle
             proc = process(spec.argv, cwd=spec.cwd, env=spec.env, stdin=spec.stdin,
-                           stdout=spec.stdout, stderr=spec.stderr)
+                           stdout=spec.stdout, stderr=spec.stderr, text=spec.text)
             return replace(handle, root_pid=proc.pid, process=proc)
 
         def finish(self, *args: Any, **kwargs: Any) -> Any:
@@ -1612,6 +1634,175 @@ async def test_fresh_stream(conversation: Conversation, output: str, expected: V
     assert tuple(row[k] for k in FIELDS) == expected
     assert_terminal(db, token, "reply", 4, 3)
     check_readers(db, ["reply"], [expected])
+
+
+@pytest.mark.parametrize("case", [
+    "warning", "before-tail", "long", "invalid", "stderr", "empty",
+    "pretty", "array", "fatal", "braces",
+    "mixed-array", "warning-array", "quoted-path", "section",
+    "status-code", "nested-section", "path-errno", "numeric-explanation",
+    "prefixed-record", "fragment", "detached",
+    "labeled-field", "clipped-field", "direct-path", "direct-path-errno",
+    "escaped-key", "right-clipped", "detached-cut", "clipped-literal", "quoted-path-status",
+])
+async def test_codex_failure_reason(conversation: Conversation, case: str) -> None:
+    state, _ = conversation
+    db = state.db
+    pending(state)
+    token = db.mint_thread_invocation(thread_id=THREAD, agent_name=WORKER, triggering_seq=3,
+                                      purpose=ThreadInvocationPurpose.TASK_FOLLOWUP).invocation_token
+    warning = "Warning: deprecated configuration"
+    stderr = warning
+    cause = "Synthetic capacity error"
+    output = json.dumps({"type": "turn.failed", "error": {"message": cause}})
+    if case == "before-tail":
+        message = "Synthetic\r\ncapacity\tprivate-value\u2028\x00error"
+        cause = "Synthetic capacity [REDACTED] error"
+        output = "\n".join([
+            "not json", output,
+            json.dumps({"type": "turn.failed", "error": {"message": message, "extra": "hidden"},
+                        "item": "unrelated"}).replace("private-", r"private\u002d"),
+            json.dumps({"type": "item.completed", "text": "other" * 600}),
+        ])
+        stderr += "\n" + "noise" * 600 + "\nError: unrelated"
+    elif case == "long":
+        # The second synthetic secret straddles the unmasked display boundary.
+        prefix = "Synthetic capacity ".ljust(1978, "x")
+        message = prefix + "private-value private-value" + "y" * 900
+        output = json.dumps({"type": "turn.failed", "error": {"message": message}})
+        cause = prefix + "[REDACTED] [REDACTED]y"
+    elif case in ("invalid", "stderr"):
+        output = "\n".join([
+            output[:-1], "embedded " + output, "prefix\u2028" + output, output + " trailing",
+            json.dumps({"type": "item.completed", "item": json.loads(output)}),
+            json.dumps({"type": "turn.failed.extra", "error": {"message": "lookalike"}}),
+            '{"type":"other","type":"turn.failed","error":{"message":"ambiguous"}}',
+            '{"type":"turn.failed","error":{"message":"bad json"},"value":NaN}',
+            '{"type":"turn.failed","error":{"message":"  "}}',
+            r'{"type":"turn.failed","error":{"message":"\ud800"}}',
+            '{"type":"turn.failed","error":{"message":42}}',
+            '{"type":"turn.failed","error":"wrong shape"}', '[]',
+        ])
+        stderr = ('Error: {"type":"item.completed","text":"unrelated"}\n'
+                  'Error: unavailable private-value') if case == "stderr" else ""
+        cause = "Error: unavailable [REDACTED]" if stderr else ""
+    elif case == "empty":
+        output = ""
+        stderr += "\nError: missing model"
+        cause = "Error: missing model"
+    elif case in ("pretty", "array"):
+        output = "" if case == "pretty" else output[:-1]
+        item = {"type": "item.completed", "item": {"text": "unrelated"}}
+        stderr = json.dumps(item, indent=2) if case == "pretty" else (
+            '["item.completed", "unrelated"]\n[\n  true ,\n  null\n]'
+        )
+        cause = ""
+    elif case == "mixed-array":
+        output = ""
+        stderr = '[\n  true, "item.completed", "unrelated"\n]'
+        cause = ""
+    elif case == "warning-array":
+        output = ""
+        stderr += '\n[\n  null, "unrelated"\n]'
+        cause = warning
+    elif case in (
+        "prefixed-record", "fragment", "detached", "labeled-field", "clipped-field",
+        "escaped-key", "right-clipped", "detached-cut", "clipped-literal",
+    ):
+        output = ""
+        stderr += "\n" + {
+            "prefixed-record": 'Error: response [503 unavailable]: [\n  true, "unrelated"\n]',
+            "fragment": 'Error: response {"message": "unrelated"',
+            "detached": 'Error: "message": "unrelated",',
+            "labeled-field": 'Error: response "message": "unrelated",',
+            "clipped-field": 'Error: response …"message":"unrelated"}',
+            "escaped-key": r'Error: "label\":text": "unrelated",',
+            "right-clipped": 'Error: "message": "unrelated"…',
+            "detached-cut": 'Error: response …"message":"unrelated"…',
+            "clipped-literal": 'Error: "enabled": tru',
+        }[case]
+        cause = warning
+    elif case in (
+        "fatal", "braces", "quoted-path", "section",
+        "status-code", "nested-section", "path-errno", "numeric-explanation",
+        "direct-path", "direct-path-errno", "quoted-path-status",
+    ):
+        output = ""
+        cause = {
+            "fatal": "fatal: invalid model",
+            "braces": "Error: failed to parse config {line 4}",
+            "quoted-path": 'Error: failed to read "config.toml": permission denied',
+            "direct-path": 'Error: "config.toml": permission denied',
+            "direct-path-errno": 'Error: "config.toml": [Errno 13] Permission denied',
+            "quoted-path-status": 'Error: "config.toml": [503 Service Unavailable]',
+            "section": "Error: missing [profiles.lab] in config.toml",
+            "status-code": "Error: request failed [503 Service Unavailable]",
+            "nested-section": "Error: missing [[skills.config]] in config.toml",
+            "path-errno": 'Error: failed to read "config.toml": [Errno 13] Permission denied',
+            "numeric-explanation": 'Error: invalid value for "max_output_tokens": 0 is below the minimum',
+        }[case]
+        stderr += "\n" + cause
+
+    _, observations, _, _ = await invoke(state, token, "contained", [(output, stderr, 1, None)])
+    (result, _), = observations
+    assert (result.returncode, result.failure_category, result.rate_limited) == (1, "provider_nonzero", False)
+    inv = db.get_invocation_any_status(token)
+    assert inv.status == ThreadInvocationStatus.FAILED
+    audit, = [row["payload"] for row in db.get_audit_logs(THREAD) if row["action"] == "thread_invocation_failed"]
+    assert audit["stdout_tail"] == output.replace("private-value", "[REDACTED]")[-2000:]
+    assert audit["stderr_tail"] == stderr.replace("private-value", "[REDACTED]")[-2000:]
+    expected = "no_callback: rc=1" + (f" — {cause}" if cause else "")
+    assert audit["reason"] == inv.decline_reason == expected
+
+
+@pytest.mark.parametrize("mode,separator,accept", [
+    ("direct", "\r", False), ("contained", "\r", False), ("passthrough", "\r", False),
+    ("direct", "\n", True), ("contained", "\r\n", True), ("contained", "\u2028", False),
+])
+async def test_codex_failure_pipe(conversation: Conversation, mode: str, separator: str, accept: bool) -> None:
+    state, _ = conversation
+    db = state.db
+    token = pending(state)
+    output = 'progress' + separator + '{"type":"turn.failed","error":{"message":"Synthetic capacity error"}}'
+    launches, observations, _, _ = await invoke(state, token, mode, [(output.encode(), "", 1, None)])
+    (result, _), = observations
+    assert len(launches) == 1 and result.returncode == 1
+    inv = db.get_invocation_any_status(token)
+    audit, = [row["payload"] for row in db.get_audit_logs(THREAD) if row["action"] == "thread_invocation_failed"]
+    warning = "Warning: deprecated configuration"
+    assert audit["stderr_tail"] == warning + "\n" and result.human_error == warning
+    assert audit["stdout_tail"] == output.replace("\r\n", "\n").replace("\r", "\n")
+    assert inv.status == ThreadInvocationStatus.FAILED
+    cause = "Synthetic capacity error" if accept else warning
+    assert audit["reason"] == inv.decline_reason == f"no_callback: rc=1 — {cause}"
+
+
+@pytest.mark.parametrize("message,stderr,category", [
+    ("Synthetic capacity error", "Warning: deprecated configuration", "no_callback"),
+    ("Synthetic quota error", "Warning: deprecated configuration", "no_callback"),
+    ("Synthetic capacity error", "Error: quota", "infra_fail"),
+])
+async def test_codex_failure_signal(conversation: Conversation, message: str, stderr: str, category: str) -> None:
+    from runtime.daemon.routes.threads import _responder_entry
+
+    state, _ = conversation
+    db = state.db
+    token = pending(state)
+    output = json.dumps({"type": "turn.failed", "error": {"message": message}})
+    launches, observations, _, _ = await invoke(state, token, "direct", [(output, stderr, -9, None)])
+    (result, _), = observations
+    assert len(launches) == 1 and result.returncode == -9
+    inv = db.get_invocation_any_status(token)
+    assert inv.status == ThreadInvocationStatus.FAILED and "rc=-9" in inv.decline_reason
+    audit, = [row["payload"] for row in db.get_audit_logs(THREAD) if row["action"] == "thread_invocation_failed"]
+    assert audit["reason"] == f"no_callback: rc=-9 — {message}"
+    entry, = db.list_invocations_for_thread_grouped_by_seq(THREAD)[inv.triggering_seq]
+    responder = _responder_entry(entry)
+    delivery, = db.list_reply_delivery_projections(THREAD)
+    assert responder.status == "failed" and delivery.state == "retry_required"
+    assert responder.decline_reason == delivery.last_terminal_reason == inv.decline_reason
+    assert (responder.category, delivery.current_failure_category) == (category, category)
+    assert inv.decline_reason == f"{category}: rc=-9"
 
 
 @pytest.mark.parametrize("callback", [False, True])

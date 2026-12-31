@@ -333,6 +333,7 @@ test('409 on a GET with unchanged generation refetches exactly once', async () =
   const err = await request('/orgs').catch((e) => e);
   assert.ok(err instanceof NativeRecoveryError);
   assert.equal(calls.length, 2, 'one refetch only');
+  assert.deepEqual(recovery.getNativeRecoveryState(), { code: 'target_changed' });
 });
 
 test('409 on a GET after a switch: dropped as stale (the new generation owner refetches)', async () => {
@@ -1284,4 +1285,280 @@ test('S8-2b F1 control: a GET answered 403 remote_read_only after a switch is st
     assert.ok(err instanceof StaleTargetError, `${when}: ${String(err)}`);
     assert.equal(calls.length, 1);
   }
+});
+
+// E2 × J1/J3: count at fetch, including the 401 leg. The synthetic selection
+// exercises transport fencing only. The current @1 journal has no issuer tag.
+const { WorkflowDrafts } = await import('../src/lib/workflowDrafts.ts');
+const { canonical, journalKey, sha } = await import('./setup-journal-seed.mjs');
+const org = 'demo';
+const root = '/api/v1/orgs/demo/workflows/sequential/';
+const originalId = 'org/demo/' + '1'.repeat(32);
+const classic = { ...SEQ_COMMAND, definition: { ...SEQ_COMMAND.definition, identity: 'release/happyranch/coding' } };
+const generic = {
+  format: 'workflow-sequential-settings-put@2', operation_key: 'setup:v2', expected_generation: 1,
+  definition: { ...classic.definition, identity: originalId, compiler: 'workflow-sequential-compiler@2',
+    validator: 'workflow-sequential-validator@2', interpreter: 'workflow-sequential-interpreter@2',
+    capabilities: 'workflow-sequential-capabilities@2' },
+  limits: { max_visits: 10, max_events: 100, max_recoveries: 1 },
+};
+const admission = direction => ({
+  format: 'workflow-sequential-admission@1', operation_key: 'admission:' + direction,
+  expected_generation: 2, definition: generic.definition, admission: direction,
+});
+const checks = [
+  ['Save @1 create', 'authoring/v1/save'],
+  ['Save @1 edit via alias', 'authoring/v1/save', undefined, true],
+  ['Setup @1', 'settings', classic],
+  ['Setup @2', 'settings/v2', generic],
+  ['Allow', 'settings/admission', admission('Allowed')],
+  ['Disable', 'settings/admission', admission('Disabled')],
+];
+const operationCalls = () => calls.map(({ method, url, target }) => [method, url, target]);
+
+function saveReply(body) {
+  const digest = 'c'.repeat(64);
+  return {
+    format: 'org-workflow-receipt@1', org_slug: org, principal: 'founder', action: 'save',
+    operation_key: body.operation_key, submitted_revision: body.submitted_revision,
+    request_digest: sha(canonical(body)), source_digest: sha(canonical(body.document)),
+    target: body.identity, identity: originalId, base_version: body.base_version,
+    version: body.base_version + 1, generation: body.base_version + 1, definition_digest: digest,
+    definition_id: 'seq-definition-' + sha([digest]),
+    settings_id: 'seq-settings-' + sha([org, 'founder', 'author-save/' + sha([org, body.operation_key])]),
+  };
+}
+
+function setupReply(command) {
+  const v1 = command.format === 'workflow-sequential-settings-put@1';
+  const version = v1 ? 1 : 2;
+  const generation = command.expected_generation + 1;
+  const snapshot_digest = 'd'.repeat(64);
+  return {
+    format: command.admission ? 'workflow-sequential-admission-receipt@1' : 'workflow-sequential-settings-receipt@' + version,
+    org_slug: org, operation_key: command.operation_key, command,
+    receipt: { format: 'workflow-sequential-settings-receipt-storage@1', operation_id: 'op-original',
+      settings_id: 'settings-original', generation, snapshot_digest },
+    original: { format: 'workflow-sequential-settings-view@' + version, id: 'settings-original', generation, snapshot_digest,
+      snapshot: { format: 'workflow-sequential-settings-storage@' + version, definition: command.definition,
+        limits: command.limits ?? generic.limits, admission: command.admission ?? 'Disabled',
+        ...(v1 ? { bindings: command.bindings } : {}) } },
+  };
+}
+
+// Lose a real PUT response. Use the production journal on fresh storage and
+// Node's Web Locks. Count writes as well as re-reading the durable record.
+async function pendingCheck(t, route, command, edit) {
+  const bridge = desktop();
+  assert.equal(await target.captureTarget(), 'g1');
+  const storage = new MemoryStorage();
+  let writes = 0;
+  const store = storage.setItem.bind(storage);
+  storage.setItem = (k, v) => { writes++; store(k, v); };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  t.after(() => { delete globalThis.localStorage; });
+  const journal = new WorkflowDrafts(org);
+  let binding, key, draft, later;
+  const mark = '0000000000000001';
+  const doc = { format: 'org-workflow@1', name: 'Submitted', nodes: [{ key: mark, name: 'Review',
+    responsibilities: 'Check', paths: [{ label: 'Accept', to: { kind: 'auto' } }] }] };
+  if (!command) {
+    ({ key, draft } = await journal.open(doc, mark));
+    binding = journal.bind(key);
+    t.after(() => binding.detach());
+    if (edit) {
+      queue.push(init => json(200, saveReply(JSON.parse(init.body)))());
+      await sequential.saveAuthorWorkflow(org, key, draft.revision);
+      assert.deepEqual(operationCalls(), [['PUT', root + route, 'g1']]);
+      calls = [];
+      draft = await journal.edit(key, draft.revision, { ...doc, name: 'Edited' }, mark);
+    }
+  }
+  let body;
+  queue.push(init => { body = JSON.parse(init.body); throw new TypeError('lost response'); });
+  await assert.rejects(command
+    ? journal.setup(command, () => sequential.putSequentialSetup(org, command))
+    : sequential.saveAuthorWorkflow(org, key, draft.revision), ResultUnknownError);
+  assert.deepEqual(operationCalls(), [['PUT', root + route, 'g1']]);
+  calls = [];
+  if (command) assert.deepEqual(body, command);
+  else later = await journal.edit(key, draft.revision, { ...doc, name: 'Typed later' }, mark);
+  const before = await journal.read();
+  const slot = command ? command.definition.identity : edit ? originalId : key;
+  const claim = before.entries[slot].pending;
+  assert.equal(claim.key, body.operation_key);
+  assert.ok(claim.owner);
+  if (command) {
+    assert.deepEqual(claim.command, command); // includes the original Allow/Disable direction
+  } else {
+    assert.deepEqual(before.aliases, edit ? { [key]: originalId } : {});
+    assert.equal(claim.base, edit ? 1 : 0);
+    assert.equal(claim.target, edit ? originalId : null);
+    assert.deepEqual(before.entries[slot].draft, later);
+    assert.deepEqual(binding.claim, claim);
+  }
+  const raw = storage.getItem(journalKey(org));
+  const lookup = command
+    ? () => journal.setup(command, () => sequential.getSequentialSetupOperation(org, command), true, claim)
+    : () => sequential.recoverAuthorWorkflow(org, key);
+  const operation = ['GET', root + (command ? route : 'authoring/v1') + '/operations?operation_key='
+    + encodeURIComponent(body.operation_key), 'g1'];
+  writes = 0;
+  return { bridge, lookup, operation,
+    unchanged() {
+      assert.equal(writes, 0);
+      assert.equal(storage.getItem(journalKey(org)), raw);
+      if (binding) assert.deepEqual(binding.claim, claim);
+    },
+    async settle() {
+      calls = [];
+      const receipt = command ? setupReply(body) : saveReply(body);
+      queue.push(json(200, receipt));
+      const result = await lookup();
+      assert.deepEqual(operationCalls(), [operation]);
+      assert.equal(writes, 1);
+      const fresh = await new WorkflowDrafts(org).read();
+      if (command) {
+        assert.deepEqual(result, receipt);
+        assert.equal(fresh.entries[slot], undefined);
+        assert.deepEqual(fresh.settledSetup, { owner: claim.owner, key: claim.key, digest: claim.digest });
+      } else {
+        assert.deepEqual(result, { receipt, dirty: true });
+        assert.equal(binding.claim, undefined);
+        assert.deepEqual(fresh.aliases, { [key]: originalId });
+        assert.deepEqual(fresh.entries, { [originalId]: { draft: { ...later, base: edit ? 2 : 1 } } });
+      }
+    },
+  };
+}
+
+const bootstrapGet = ['GET', '/api/v1/auth/bootstrap', null];
+for (const [name, ...args] of checks) {
+  for (const [status, code] of [[503, 'busy'], [429, 'too_many_requests'], [409, 'target_changed']]) {
+    for (const expired of [false, true]) {
+      const label = `Original Check ${name}: ${expired ? '401 then ' : ''}${status} ${code}`;
+      for (const dismissed of [false, true]) {
+        test(label + (dismissed ? ' (dismissed)' : ''), async t => {
+          const check = await pendingCheck(t, ...args);
+          // The lost PUT's outcome masks transient notices until the user dismisses it.
+          assert.equal(notices.getNativeNotice(), 'result_unknown');
+          if (dismissed) notices.dismissNativeNotice();
+          const outcome = dismissed ? null : 'result_unknown';
+          assert.equal(notices.getNativeNotice(), outcome);
+          assert.equal(recovery.getNativeRecoveryState(), null);
+          const noticeChanges = [], recoveries = [], statuses = [];
+          t.after(notices.subscribeNativeNotice(() => noticeChanges.push(notices.getNativeNotice())));
+          t.after(recovery.subscribeNativeRecovery(() => recoveries.push(recovery.getNativeRecoveryState())));
+          t.after(target.subscribeAppStatus(() => statuses.push(target.getAppStatus().state)));
+
+          const expected = [check.operation];
+          if (expired) {
+            queue.push(json(401, { detail: 'expired' }), json(200, { token: 'tok-2' }));
+            expected.push(bootstrapGet, check.operation);
+          }
+          queue.push(json(status, { detail: { code } }), json(404, { detail: 'unexpected retry' }));
+          const error = await check.lookup().catch(e => e);
+          assert.deepEqual(operationCalls(), expected);
+          assert.equal(check.bridge.statusCalls, status === 409 ? 2 : 1);
+          assert.deepEqual(statuses, status === 409 ? ['ready'] : []);
+          assert.equal(target.currentGeneration(), 'g1');
+          assert.equal(target.currentTargetIdentity(), 'local:local');
+          assert.equal(error.constructor, status === 429 ? ThrottledError : NativeRecoveryError);
+          assert.equal(error.status, status);
+          assert.equal(error.code, code);
+          check.unchanged();
+
+          // Observe even a brief publication, before a later success can clear it.
+          assert.deepEqual(recoveries, [], 'ready Check must not hide the page');
+          assert.equal(recovery.getNativeRecoveryState(), null);
+          assert.deepEqual(noticeChanges, [], 'Check must not promise a retry or change the PUT outcome');
+          assert.equal(notices.getNativeNotice(), outcome);
+          queue.shift(); // discard the unused retry trap before a deliberate second Check
+          await check.settle();
+        });
+      }
+    }
+  }
+
+  for (const phase of ['bootstrap', '401', 'status']) {
+    test(`Original Check ${name}: switch during ${phase}`, async t => {
+      const check = await pendingCheck(t, ...args);
+      const expected = [];
+      if (phase === 'status') {
+        check.bridge.status = REMOTE_STATE();
+        queue.push(json(409, { detail: { code: 'target_changed' } }));
+        expected.push(check.operation);
+      } else {
+        if (phase === 'bootstrap') sessionStorage.removeItem('happyranch.token');
+        else {
+          queue.push(json(401, { detail: 'expired' }));
+          expected.push(check.operation);
+        }
+        queue.push(bootstrapThen(() => check.bridge.emit(REMOTE_STATE())));
+        expected.push(bootstrapGet);
+      }
+      const error = await check.lookup().catch(e => e);
+      assert.deepEqual(operationCalls(), expected);
+      assert.equal(check.bridge.statusCalls, phase === 'status' ? 2 : 1);
+      assert.equal(target.currentGeneration(), 'g2');
+      assert.ok(error instanceof StaleTargetError);
+      check.unchanged();
+    });
+  }
+}
+
+test('Original Check Save: switch while reading the journal', async t => {
+  const check = await pendingCheck(t, 'authoring/v1/save');
+  const pending = check.lookup();
+  check.bridge.emit(REMOTE_STATE());
+  const error = await pending.catch(e => e);
+  assert.deepEqual(operationCalls(), []);
+  assert.ok(error instanceof StaleTargetError);
+  check.unchanged();
+});
+
+for (const [name, ...args] of [checks[0], checks[4]]) {
+  test(`Original Check ${name}: no generation at entry`, async t => {
+    const check = await pendingCheck(t, ...args);
+    desktop(REMOTE_STATE()); // a new bridge has not established a generation
+    assert.equal(target.currentGeneration(), null);
+    const error = await check.lookup().catch(e => e);
+    assert.deepEqual(operationCalls(), []);
+    assert.ok(error instanceof StaleTargetError);
+    check.unchanged();
+  });
+}
+
+for (const [name, route, read] of [
+  ['retirement', 'authoring/v1', () => sequential.getAuthorOperation(org, 'prior')],
+  ['legacy settings', 'settings', () => sequential.getSequentialSettingsOperation(org, 'prior')],
+]) {
+  test(`Check control ${name}: same URL keeps ordinary retries`, async t => {
+    const bridge = desktop();
+    const published = [];
+    t.after(notices.subscribeNativeNotice(() => published.push(notices.getNativeNotice())));
+    const get = ['GET', root + route + '/operations?operation_key=prior', 'g1'];
+    queue.push(json(503, { detail: { code: 'busy' } }), json(409, { detail: { code: 'target_changed' } }),
+      json(401, { detail: 'expired' }), json(200, { token: 'tok-2' }), json(404, { detail: 'absent' }));
+    const error = await read().catch(e => e);
+    assert.deepEqual(operationCalls(), [get, get, get, bootstrapGet, get]);
+    assert.deepEqual(published, ['busy', null]);
+    assert.equal(bridge.statusCalls, 2);
+    assert.equal(error.status, 404);
+  });
+}
+
+test('Check control pinned task: retries transient reads but never changes generation', async t => {
+  const bridge = desktop();
+  const published = [];
+  t.after(notices.subscribeNativeNotice(() => published.push(notices.getNativeNotice())));
+  await target.captureTarget();
+  const get = ['GET', '/api/v1/orgs/demo/tasks/TASK-7', 'g1'];
+  queue.push(json(429, { detail: { code: 'too_many_requests' } }), json(409, { detail: { code: 'target_changed' } }),
+    json(401, { detail: 'expired' }), bootstrapThen(() => bridge.emit(REMOTE_STATE())));
+  const error = await tasks.getTask(org, 'TASK-7', { pinnedRead: 'g1' }).catch(e => e);
+  assert.deepEqual(operationCalls(), [get, get, get, bootstrapGet]);
+  assert.deepEqual(published, ['throttled', null]);
+  assert.equal(bridge.statusCalls, 2);
+  assert.ok(error instanceof StaleTargetError);
 });

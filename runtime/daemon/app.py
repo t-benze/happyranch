@@ -134,6 +134,7 @@ async def _wire_then_start_workers(state: DaemonState, loop) -> None:
 async def _recover_startup_sources(state: DaemonState) -> None:
     """Finish stale source recovery before starting source workers or serving."""
     from runtime.daemon.dream_scheduler import recover_running_dreams
+    from runtime.daemon.scheduled_transcripts import recover_transcripts
     from runtime.infrastructure.async_work import joined_thread
 
     orgs = tuple(state.orgs_snapshot().values())
@@ -147,6 +148,7 @@ async def _recover_startup_sources(state: DaemonState) -> None:
             for schedule_id, agent_name in org.db.schedules.recover_firing():
                 org.db.insert_audit_log(task_id=schedule_id, agent=agent_name,
                     action="schedule_failed", payload={"reason": "daemon_restart"})
+            recover_transcripts(org.root, org.db)
 
     # Cancellation joins this same worker before startup can retire its DBs.
     await joined_thread(recover)

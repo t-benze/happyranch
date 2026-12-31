@@ -66,7 +66,90 @@ deadline returns no IDs. Comparison shares the caller's remaining time and
 discards partial results on expiry. The caller owns eligibility, revision and
 access rechecks, keyword fallback, deduplication, packing and impression order.
 
+## Founder Continue (THR-461)
+
+For ordinary `POST /tasks/{task_id}/resolve-escalation` with decision
+`continue`, the first read pairs the full task record with the latest
+`audit_log.id` for that exact task and action `escalation`. No receipt
+is a valid legacy value. A later receipt identifies a different episode
+even if the row, reason and time all match. Other audit traffic is irrelevant.
+
+Content admission finishes before the writer. Under the org lock, origin
+gate, move gate and DB lock, one `BEGIN IMMEDIATE` transaction checks the
+inherited hold, unchanged record and episode, escalated status, absence of a
+cancellation stamp, direct children and turn ownership. A landed result
+does not close an open child. The owner-checked update keeps the ID, step
+and session, sets pending, refreshes the update time and clears the block kind
+and zombie flag. The note uses the trimmed rationale. The existing
+`escalation_resolved` receipt keeps the original rationale. Both writes
+commit together. A refusal or rollback publishes nothing.
+
+After release the winner calls the attached publisher once. If interrupted
+after commit and before publication, startup can rediscover the pending
+task. The ordinary claim still arbitrates duplicate deliveries.
+
+## Ordinary interruptions (THR-461)
+
+The consumer checks a current result against the task, owner, step and session.
+For a stored job wait or root escalation, SQL NULL in `output_summary`
+matches the reconstructed empty string. Other text must match exactly.
+Consumption leaves the original result unchanged.
+Job parking and its `task_blocked_on_jobs` receipt commit together. A winning
+all-terminal resume clears both wait fields to SQL NULL in the claim writer.
+Its `task_resumed_from_jobs` receipt keeps the ordered IDs, terminal outcomes
+and queue trigger. Pause admission includes the new binding and journal.
+Direct admission drops the previous SID before its later bind so restart
+cannot consume the old blocking result as a new decision. See the
+[wait and history contract](../../specs/2026-05-28-task-blocked-by-job-design.md).
+
+For a root report with an omitted decision, the parser's current diagnostic
+becomes both the note and the sole `reason` in the escalation receipt in one
+transaction. The ordinary decision audit can already exist on retry.
+Structured escalations keep their result and session fields. For an accepted
+ordinary recovery park or root escalation, the disposition writer commits
+any new completion receipt and ledger consumption together. Inline return
+leaves that receipt to the writer. An abort leaves the callback accepted for
+retry. Startup and periodic recovery use the same writer for a structured
+escalation, an omitted-decision diagnostic or a genuine job wait. On a
+flagged task the periodic sweep requires the current task, agent, session
+and result ID to match the accepted ledger entry. A broken binding or a
+different result cannot trigger ordinary effects or clear the flag. A
+replacement session keeps its own marker. The Continue fence stays in force
+until recovery consumes the callback.
+
+If the dispatch read fails for an accepted job wait, that attempt stops
+before recording a report, parking, notifying observers or checking readiness. The
+callback and any periodic flag remain available for normal recovery. A
+classified result still follows its existing dispatch and refusal rules.
+
+A v2 manager's accepted job wait can have an admitted attempt without a
+finalized continuation. Its one full completion carries the authenticated
+`_result_row_id` and `_result_session_id`. An older writer could commit it
+before the park. Under the same ownership checks the park transaction
+reuses a single exact [prior report](../../specs/2026-05-28-task-blocked-by-job-design.md)
+and preserves it across rollback. Unbound reports keep their existing
+shape and give no evidence for reuse. A typed policy refusal remains a
+separate disposition.
+
+Only the winner can notify after commit. A linked thread uses the winning
+audit ID and the corresponding root result, even if a later result arrives
+before delivery.
+The local thread writer checks the episode, agent, session, original dispatch
+and open dispatcher membership before appending. It commits the SYSTEM message,
+any cap extension, invocation and receipts together. A prior resolution or
+replacement makes the stale post inert. Queue publication follows release.
+Recovery promises no replay of external notices.
+
 ## Founder cancellation and delegated parent wake
+
+Ordinary cancellation rechecks ownership and selects the batch inside
+`BEGIN IMMEDIATE`. A cascade stops at a terminal node, even if it has open
+descendants. Point cancellation selects only the target. The writer commits
+each selected row's cancellation and completion stamps, cleared block kind,
+note and `task_cancelled` receipt together across the entire batch. A stop
+does not consume a job wait. Process controls, parent wake, thread delivery,
+events, job stops and worktree cleanup follow release. Rollback discards
+captured cleanup work. Mixed and selected owners keep their separate routes.
 
 After the founder task-cancel route commits, it calls the existing parent-wake
 helper once for the topmost newly cancelled node, outside DB locks. Workflow

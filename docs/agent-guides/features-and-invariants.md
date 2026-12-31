@@ -3051,8 +3051,22 @@ existing successor ID/status with a plain reason. Pending, running, delegated,
 job-blocked and escalated successors all count as live. Terminal intermediates
 do not hide later live successors. Once all successors are terminal, another
 revisit works normally; an eligible blocked/escalated successor can itself be revisited.
-`TasksMixin.insert_revisit_task` checks and inserts under one `BEGIN IMMEDIATE`
-transaction, inside the route's DB lock and origin Pause guard. Refusal inserts
+Content admission finishes before taking the locks. The final synchronous
+section takes the canonical roster before the origin Pause, move and database
+guards. The writer reloads selection and rechecks the flagged path, admitted
+brief, hold and child eligibility. The predecessor must have proven ordinary
+ownership even when terminal and exempt from closure. The same status rules
+apply to a native initiator with a validated version 3 `seq_source_wait_set`
+dependency mark, no live children and no running or held runs. The mark and memberships
+stay on the predecessor. The successor starts with ordinary ownership.
+Missing, conflicting or specialist ownership refuses the request before
+insertion. `insert_revisit_task_uncommitted`
+checks the live successor chain. One `BEGIN IMMEDIATE` transaction includes
+the new root, ownership, applicable creation receipt, both revisit links,
+eligible family closures and their citations. A cancellation that won first
+is classified as `failed-cancelled` and the terminal history stays frozen.
+Only a committed successor is published. Startup can recover a missed enqueue.
+Refusal inserts
 no task/audit row, changes no family state and consumes no Pause state. The CLI
 prints the structured refusal and exits 1. Thread dispatch with `resolves` creates
 an unlinked root under its separate blocked-predecessor/replay checks; delegated
@@ -3286,11 +3300,29 @@ completeness proof stay uncapped; “full prompt” below means the full-context
 build path, subject to this presentation bound.
 
 Failed thread turns persist additive, capped ``stdout_tail`` and ``stderr_tail``
-audit diagnostics. The displayed reason may prefer a structured Claude terminal
+audit diagnostics. When built-in Codex exits nonzero without a callback, the
+failure timeline keeps the exit code and shows the last usable `turn.failed`
+message ahead of stderr warnings. Only a complete stdout JSONL object with
+that exact type and a nonblank string at `error.message` qualifies. LF and
+CRLF separate records. A bare carriage return or Unicode line separator
+cannot start a record. The executor reads the full stream, masks the decoded
+value and folds whitespace and controls. The runner limits that line to 2,000
+characters. Without a usable message, a human stderr error or fatal line
+takes precedence over warnings. JSON objects, arrays and their fields stay
+out of the reason. If no safe line remains, only the exit context appears.
+
+Positive nonzero exits already determine the responder and delivery category.
+For a signal, those readers also inspect the reason text. The runner derives
+the category from the original executor diagnostics and records the category
+and signed exit on the invocation. The timeline audit carries the selected
+cause. This preserves existing classifications, callback handling and retry
+decisions without rewriting earlier rows.
+
+For Claude, the displayed reason may prefer a structured terminal
 failure only when stderr consists solely of known workspace-trust warning lines;
 task failure notes also name the proven Claude API-error/session-limit result
 shape while retaining its bounded reset notice on existing task/thread/dream
-surfaces. This is not a comprehensive redaction guarantee. Meaningful stderr, including trust-warning
+surfaces. This is not a comprehensive redaction guarantee. Meaningful Claude stderr, including trust-warning
 lookalikes, remains the human cause; the structured reason/reset notice is
 supplementary when stderr is absent or exclusively exact known-benign lines.
 The raw tails still drive exact
@@ -3839,6 +3871,12 @@ Traps:
 
 ## Task Blocked By Job
 
+Ordinary park and resume each commit with their audit. The winning resume
+clears both current wait fields. Its receipt supplies the next prompt. Older
+residue can be cleared only in an independently winning ordinary claim with
+[matching evidence](../specs/2026-05-28-task-blocked-by-job-design.md).
+V1 still vetoes previous waits and active jobs even with NULL IDs.
+
 Authority-v2 eligibility treats retained wait IDs as history, not an active-wait
 veto. It strictly authenticates all owned terminal jobs, full all-attempt
 producer history, exact original submission/SID joins and Pause/native custody.
@@ -3918,6 +3956,10 @@ audits commit together. Replay republishes the same pending token on an open
 thread with a current dispatcher, without another row or duplicate queued
 delivery, and never remints a consumed token.
 Self-only and same-team authority remain. See [threads contracts](contracts/threads-and-naming.md).
+
+The [ordinary Founder Continue transaction](contracts/task-orchestration.md#founder-continue-thr-461)
+binds a pending transition to one escalation episode. Only its committed
+winner can publish that wake. This adds no thread resolution authority.
 
 Both served resolution contracts — `POST /tasks/{task_id}/resolve-escalation`
 and `POST /threads/{thread_id}/resolve-escalation` — return the stable `410`

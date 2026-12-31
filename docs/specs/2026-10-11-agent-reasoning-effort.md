@@ -27,7 +27,7 @@ does not undo the published edit. See the [save ordering contract](../agent-guid
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
-With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.
+With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex passes `--effort` once followed by the literal value on both `exec` and `exec resume`.
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
@@ -52,11 +52,16 @@ audit is added. Missing-agent handling and existing failure transitions remain.
 | CLI / verified source | Historical CLI examples (not built-in limits) | Literal argv with explicit effort |
 | --- | --- | --- |
 | Claude 2.1.280 installed help | low, medium, high, xhigh, max | `--effort <level>` beside unchanged `--model <id>` when pinned |
-| Codex 0.160.0 help + [versioned enum](https://github.com/openai/codex/blob/rust-v0.160.0/codex-rs/protocol/src/openai_models.rs) / [official config reference](https://learn.chatgpt.com/docs/config-file/config-reference) | none, minimal, low, medium, high, xhigh, max, ultra, persistent | `-c model_reasoning_effort="<level>"` beside unchanged `-m <id>` when pinned |
+| Codex 0.180.0 `exec` and `exec resume` help, historical [0.160.0 enum](https://github.com/openai/codex/blob/rust-v0.160.0/codex-rs/protocol/src/openai_models.rs) / [official config reference](https://learn.chatgpt.com/docs/config-file/config-reference) | none, minimal, low, medium, high, xhigh, max, ultra, persistent | `--effort <level>` beside unchanged `-m <id>` when pinned |
 | Pi 0.85.1 installed help | off, minimal, low, medium, high, xhigh, max | `--thinking <level>` beside unchanged `--model <pattern>` when pinned |
 | OpenCode 2.0.12 help + [official variants](https://opencode.ai/docs/models/) | none, minimal, low, medium, high, xhigh, max | `-m provider/model#<level>` |
 
 All four built-ins accept the shared grammar above, including `future_Tier-2` and explicit `none`. The historical CLI examples are retained metadata; custom declarations remain finite and authoritative.
+
+For explicit effort, the installed Codex CLI must support `--effort <LEVEL>`
+on both `codex exec` and `codex exec resume` (THR-468). Help confirms the
+option syntax only. The selected model and account determine which levels
+work. Provider and sandbox configuration keep their existing `-c` arguments.
 
 Fresh and supported resume arguments use the same selection, in adapters and
 existing inline fallback builders. Default model works for Claude/Codex/Pi.

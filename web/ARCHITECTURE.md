@@ -177,8 +177,8 @@ Work Hours), and hidden code may still be present in the bundle and source maps.
 | File | Role |
 | --- | --- |
 | `config/features.registry.json` | Every flag with `purpose`, `owner`, `removal_condition` |
-| `config/features.development.json` | Complete development profile (`work_hours_ui: true`, `kb_compose_ui: false`, `task_attributes_ui: true`) |
-| `config/features.production.json` | Complete production profile (`work_hours_ui: false`, `kb_compose_ui: false`, `task_attributes_ui: true`) |
+| `config/features.development.json` | Complete development profile (`work_hours_ui: true`, `kb_compose_ui: false`, `task_attributes_ui: true`, `thread_guest_invite_ui: true`) |
+| `config/features.production.json` | Complete production profile (`work_hours_ui: false`, `kb_compose_ui: false`, `task_attributes_ui: true`, `thread_guest_invite_ui: false`) |
 | `config/features.local.example.json` | Example for the optional, gitignored `config/features.local.json` |
 | `src/config/features.ts` | The ONLY consumer module: `import { features } from '@/config/features'` |
 
@@ -224,7 +224,7 @@ compatibility values from the process env or a `.env*` file; its selector is
 preserved for compatibility, rather than assumed unreachable.
 
 Each evaluation prints one line, for example
-`[features] profile=local sources=development,features.local.json work_hours_ui=false(features.local.json) kb_compose_ui=false(development) task_attributes_ui=true(development)`.
+`[features] profile=local sources=development,features.local.json work_hours_ui=false(features.local.json) kb_compose_ui=false(development) task_attributes_ui=true(development) thread_guest_invite_ui=true(development)`.
 These failures stop the build or startup with a `[features] …` message naming
 the file and key or value class:
 
@@ -258,6 +258,12 @@ acceptance) gates Settings › Task attributes: the shared Organization group
 lists it after Secrets and before Storage in browser and desktop. Turning
 it off hides the entry and redirects `/orgs/:slug/settings/task-attributes`
 to Capacity. Org-less Settings never lists it. The daemon task-attribute routes exist either way.
+
+`thread_guest_invite_ui` gates **Invite external agent**, the guest invitation
+dialog, **New code** on invited seats and the Desktop app guests setup section
+in Organization Settings. When off, neither the dialog nor setup section mounts.
+**Invite participant**, guest seats, transcript attribution and events, **Copy
+nudge** and local **Revoke** remain available under their existing rules.
 
 To add a flag, add a registry entry with all three metadata fields, add the key
 to BOTH profiles (production `false` until release), and read it only through

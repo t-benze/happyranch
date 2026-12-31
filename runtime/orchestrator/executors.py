@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import logging
 import os
 import platform
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -109,9 +110,12 @@ class ExecutorResult:
     # Task accounting only. Set by the owner of the launch, never by the CLI.
     task_executor: str | None = field(default=None, init=False, repr=False, compare=False)
     _codex_origin: _CodexOrigin | None = field(default=None, init=False, repr=False, compare=False)
+    # Thread display only. Empty means inspected, with no safe detail to show.
+    codex_thread_error: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error', 'terminal_error_notice'):
+        for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error',
+                     'terminal_error_notice', 'codex_thread_error'):
             value = getattr(self, name)
             if isinstance(value, str):
                 setattr(self, name, mask_text(value))
@@ -616,6 +620,95 @@ def _parse_codex_session_id(stdout: str) -> str | None:
         tid = obj.get("thread_id")
         return tid if isinstance(tid, str) and tid else None
     return None
+
+
+def _codex_thread_error(stdout: str, stderr: str) -> str:
+    """Prefer the last complete turn.failed message. Never display arbitrary stdout."""
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return fields
+
+    def invalid_constant(_: str) -> None:
+        raise ValueError("invalid JSON constant")
+
+    def single_line(text: str) -> str:
+        return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", text).strip()
+
+    # Only LF delimits JSONL. A final CR belongs to CRLF, never a new record.
+    for line in reversed(stdout.split("\n")):
+        if not line.lstrip(" \t").startswith("{") or "\r" in line.removesuffix("\r"):
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.failed":
+            continue
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str) or re.search(r"[\ud800-\udfff]", message):
+            continue
+        # Mask the decoded value before folding controls or limiting display.
+        detail = single_line(mask_text(message))
+        if detail:
+            return detail
+
+    def stderr_prose(text: str) -> Iterator[str]:
+        literals = ("true", "false", "null", "NaN", "Infinity")
+        literal = rf"(?:{'|'.join(literals)})"
+        element = re.compile(literal + r'\s*(?:[,}\]]|$)')
+        number = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+        prose = re.compile(rf"(?:(?:{number}|{literal})\s+)?([^\W\d_]+)")
+        marker = re.compile(r'["\[]|\{(?=\s*(?:["}]|$))')
+        quoted = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"(?P<colon>\s*:\s*)?')
+        annotation = re.compile(r'(\[+)([^\[\]{}",]+)(\]+)')
+
+        def explanation(line: str, start: int) -> bool:
+            # A number can introduce an explanation. A scalar or a clipped
+            # literal alone is not evidence of prose.
+            word = prose.match(line, start)
+            return word is not None and not any(value.startswith(word[1]) for value in literals)
+
+        def has_payload(line: str) -> bool:
+            # Consume each quoted span or annotation once. A safe target
+            # doesn't rule out a separate field later on the same line.
+            pos = 0
+            while token := marker.search(line, pos):
+                pos = token.start()
+                if token[0] == '"':
+                    target = quoted.match(line, pos)
+                    if not target:
+                        return True
+                    pos = target.end()
+                    if not target["colon"] or explanation(line, pos):
+                        continue
+                # Only a closed, word-bearing note can explain a bracket,
+                # including immediately after a quoted target and colon.
+                note = annotation.match(line, pos)
+                if not note or len(note[1]) != len(note[3]) or not explanation(note[2].strip(), 0):
+                    return True
+                pos = note.end()
+            return False
+
+        for physical in re.finditer(r"[^\n]+", text):
+            line = single_line(physical.group())
+            # JSON continuation lines can start with a word only for literals.
+            if not line or not line[0].isalpha() or element.match(line):
+                continue
+            if _meaningful_stderr(line) and '"turn.failed"' not in line and not has_payload(line):
+                yield line
+
+    fallback = warning = ""
+    for line in stderr_prose(mask_text(stderr)):
+        if re.match(r"(error|fatal)\s*:", line, re.IGNORECASE):
+            return line
+        if re.match(r"warn(ing)?\b", line, re.IGNORECASE):
+            warning = warning or line
+        else:
+            fallback = fallback or line
+    return fallback or warning
 
 
 def _parse_claude_session_limit_notice(stdout: str, stderr: str) -> str | None:
@@ -1331,7 +1424,9 @@ def _run_command(
                         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
-                        text=True,
+                        # Task dispatch requires text pipes. Thread and
+                        # standalone Codex reads need physical JSONL framing.
+                        text=provider != "codex" or task_dispatch is not None,
                     )
                 finally:
                     if marker is not None:
@@ -1373,7 +1468,15 @@ def _run_command(
                 )
         _record_communicate_deadline(on_deadline, sid, proc.pid, communicate_timeout)
         try:
-            stdout, stderr = proc.communicate(input=input_text, timeout=communicate_timeout)
+            binary = provider == "codex" and not getattr(proc, "text_mode", True)
+            if binary:
+                encoding = locale.getpreferredencoding(False)
+                stdin = input_text.encode(encoding) if input_text is not None else None
+                stdout, stderr = proc.communicate(input=stdin, timeout=communicate_timeout)
+                stdout = stdout.decode(encoding)
+                stderr = stderr.decode(encoding)
+            else:
+                stdout, stderr = proc.communicate(input=input_text, timeout=communicate_timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             # Drain pipes so we don't leak FDs on the retry-free path.
@@ -1414,6 +1517,14 @@ def _run_command(
                 thread_owner.direct_terminal()
         full_stdout = stdout or ""
         full_stderr = stderr or ""
+        if binary:
+            # Match Popen's universal newlines for every existing stream consumer.
+            full_stdout = full_stdout.replace("\r\n", "\n").replace("\r", "\n")
+            full_stderr = full_stderr.replace("\r\n", "\n").replace("\r", "\n")
+        codex_thread_error = (
+            _codex_thread_error(stdout or "", full_stderr)
+            if provider == "codex" and proc.returncode != 0 else None
+        )
         stdout_tail = mask_text(full_stdout)[-_TAIL_BYTES:]
         stderr_tail = mask_text(full_stderr)[-_TAIL_BYTES:]
         # Normalize the rate-limit signal centrally so every provider sets the
@@ -1460,6 +1571,7 @@ def _run_command(
                 human_error=_selected_human_error(full_stderr) or None,
                 human_error_inspected=True,
                 terminal_error_notice=terminal_error_notice,
+                codex_thread_error=codex_thread_error,
                 failure_category="provider_nonzero",
                 provider_launched=True,
             )
@@ -1557,6 +1669,7 @@ def build_command_launch_spec(
     org_slug: str | None = None,
     session_id: str | None = None,
     claude_platform: str | None = None,
+    text: bool = True,
 ) -> "LaunchSpec":
     """Assemble the supervisor ``LaunchSpec`` for a ``_run_command``-style
     executor (THR-207 task-producer wiring).
@@ -1586,7 +1699,7 @@ def build_command_launch_spec(
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=text,
     )
 
 
@@ -1941,11 +2054,13 @@ class CodexExecutor:
         ``timeout_seconds`` is accepted for seam uniformity (the session
         timeout is applied at communicate-time in contained mode).
         """
+        from runtime.orchestrator.thread_move import current_thread_preparation
+
         prompt = _session_preamble(org_slug, workspace) + prompt
         cmd = self._build_argv(model=model, reasoning_effort=reasoning_effort, model_provider=model_provider, resume_session_id=resume_session_id)
         return build_command_launch_spec(
             cmd=cmd, workspace=workspace, input_text=prompt, org_slug=org_slug,
-            session_id=session_id,
+            session_id=session_id, text=current_thread_preparation() is None,
         )
 
 

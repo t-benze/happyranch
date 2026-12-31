@@ -10,6 +10,46 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Ordinary interruptions (THR-461)
+
+Run [the pinned TLC command](#run-tlc) with `-config ordinary-interruptions.cfg OrdinaryInterruptions`
+and a new scratch metadir. Two contenders can lose ownership or see a later
+wait, competing stop, child, hold, generation or live transitive successor.
+The writer stages row and receipt components separately. Abort can discard
+any prefix including all proposed writes. The invariants check visibility,
+rollback, claim identity, wait clearing, terminal cuts, family links,
+successor uniqueness and postcommit publication. A missed revisit publication
+can be rediscovered. A cancelled predecessor stays terminal.
+
+Park and diagnostic batches include the accepted recovery completion and
+consumption marker. A failed park selection spends only that reader's
+attempt. A second reader can still win. The `parkWithReport` initial state
+assumes one verified pre-upgrade report. Abort preserves that prefix and
+the winning transaction stages only the remaining effects.
+A separate `post` starts with the linked escalation
+already committed. Continue, a new episode, changed owner or dispatch,
+or archival can win before this local writer. A winning post stages the
+cap extension, message, invocation and receipt before queue publication.
+Revisit also covers lost ownership of a terminal predecessor.
+
+TLC 2.19, Java 21.0.13.1, one worker, seed 1 and fingerprint 0 completed
+with exit 0. All ten invariants held over 46,679 generated states, 9,174
+distinct states, depth 19. The model abstracts one interference, one
+three-node cancellation walk and one eligible relative. It treats owner
+proofs and custody as inputs. `RecoveryReceipt` assumes that inline return,
+startup and the periodic reaper have selected the same accepted callback.
+`Links` treats a validated, drained native initiator like any other eligible
+owner and excludes an unclassified terminal. The model abstracts both
+selectors. `RecoveryReceipt` rejects staging a completion already in the
+prefix. Sets still collapse repeated writes within a batch and cannot count
+SQL rows or authenticate their contents. The dispatcher fixture compares
+bound and unbound receipts on inline return, periodic retry and startup,
+including raw audit identity, multiplicity and ambiguous history.
+The revisit fixture pairs legacy and drained ownership across eligible
+statuses. The fixtures also check SQL NULL reconstruction and roster
+ordering. The model does not verify Python, SQLite, scheduling
+fairness, real process containment or guaranteed external delivery.
+
 ## Fresh ordinary completions
 
 Manual review aid (THR-463). Rerun both checks after changing the three guards,
@@ -433,7 +473,7 @@ are crash-atomic.
 | `Crash`, `Boot` | Environmental host/daemon loss; `runtime/daemon/__main__.py:_sweep_on_startup`; `runtime/orchestrator/task_pause.py:restore_pause_preparations` |
 | `Recover` | Startup Branch 1; `runtime/daemon/zombie_reaper.py:_sweep_org_zombies`; `runtime/orchestrator/task_pause.py:ordinary_unknown_owner`, `_ordinary_unknown_entries`, `OrdinaryUnknownOwner.process_dead`, `writer`, `settle`, `pause_deferred_owner` |
 | `LegacyRevisit` | Historical `_maybe_spawn_auto_revisit` in `runtime/orchestrator/run_step.py`, called after startup child failure; absent from current source (removed in PR #515) |
-| `Revisit` | `runtime/daemon/routes/tasks.py:revisit_from_notification`, `_classify_predecessor_status`, `_supersede_predecessor_locked`, `_collect_eligible_revisit_family`; `runtime/infrastructure/db/tasks.py:insert_revisit_task` checks transitive live successors and inserts in one SQLite write transaction |
+| `Revisit` | `runtime/daemon/routes/tasks.py:revisit_from_notification`, `_classify_predecessor_status`, `_supersede_predecessor_locked`, `_collect_eligible_revisit_family`; `runtime/infrastructure/db/tasks.py:insert_revisit_task_uncommitted` checks transitive live successors and inserts in one SQLite write transaction |
 | `Rerun` | `runtime/daemon/routes/tasks.py:resolve_escalation_in_process` (`continue`); uses the same nonterminal ID |
 | `ManagerSupersede` | `runtime/orchestrator/run_step.py:_consume_completion_report_body`; `runtime/infrastructure/db/tasks.py:try_manager_supersede`, `_has_live_manager_supersession_family_work_uncommitted` |
 | `Cancel` | `runtime/daemon/routes/tasks.py:cancel_task`; leaf-first abstraction of the terminal cancellation path |
@@ -562,6 +602,28 @@ states, 1,161 distinct at depth 10, exit 0. Treating acceptance alone as
 typed evidence violated `Evidence`. Reading full history unconditionally
 after Continue violated `Resolution` in the pending state.
 
+## Founder Continue (THR-461)
+
+`FounderContinue.tla` and `founder-continue.cfg` cover the
+[ordinary resolver](../../../agent-guides/contracts/task-orchestration.md#founder-continue-thr-461).
+Request A observes an escalation with ID 1 or no receipt (0). While it
+waits, a fresh Continue, Cancel or Supersede can win. Episode 2 follows
+a claim or an audit-only replacement with an identical task. A row edit
+and unrelated progress are separate inputs. The model isolates one
+blocker at a time, including hold, cancellation stamp, live child,
+generation, damaged evidence, v1, recovery and specialized ownership.
+
+`Write` is the guarded transaction. An INSERT or COMMIT failure leaves
+the previous durable state available for retry. Release precedes normal
+publication. Recovery can rediscover committed work after a cut.
+Five invariants check the winning snapshot and guards, coupled state and
+receipt, winner identity, rollback, and publication/claim ordering.
+With the pinned command below and `-config founder-continue.cfg FounderContinue`,
+TLC 2.19 on Java 21.0.13.1 generated 4,198 states, 2,000 distinct at
+depth 12, no errors, exit 0. This finite safety check abstracts SQLite,
+lock scheduling, ownership validation and queue mechanics. It proves
+neither eventual delivery nor external exactly-once execution.
+
 ## Run TLC
 
 `ProducerRecovery.tla` / `producer-recovery.cfg` model the #2087 startup recovery
@@ -580,16 +642,20 @@ config `producer-recovery.cfg` and a fresh task-scratch metadir.
 Author check (TLC2.19 / Java21.0.13.1) passed all seven invariants with exit 0,
 12,288 generated states, 5,888 distinct states and depth 10.
 
-`CodingStartup.tla` / `coding-startup.cfg` model the #2079 startup consequence:
-the original five-second attempt either validates, refuses, or degrades only on
-its attributed deadline interrupt. The degraded org keeps ordinary services;
-coding/sequential readiness requires a complete successful background validation
-and the original deferred startup writers. Invalid data holds the org; exhausted
+`CodingStartup.tla` and `coding-startup.cfg` model startup after #2079.
+The first five-second read can validate, refuse or reach a fresh check after
+rollback. An attributed deadline in the ownership predicate, candidate scan
+or inventory must reach that check. Only successful structural comparison and
+attachment resolution allow pending status. The degraded org keeps ordinary services.
+Coding/sequential readiness requires a complete successful background validation
+and the original deferred startup writers. Invalid data holds the org. Exhausted
 background work stays degraded with an event and cannot retry itself. `elapsed`
 abstracts the separate 60-second budget. The model checks no uncertified ready
-state, invalid-data holding, visible exhaustion and bounded single-attempt work.
-It abstracts SQLite/GIL/I/O, exact audit persistence, cancellation and native
-writer implementation; the focused tests and private copy measure those parts.
+state, deadline handling, invalid-data holding, visible exhaustion and bounded
+single-attempt work. TLC 2.19 on Java 21.0.13.1 checked 745 distinct states
+at depth 64 without errors on 2026-12-30.
+The model abstracts SQLite/GIL/I/O, exact audit persistence, cancellation and native
+writer implementation. The focused tests and private copy measure those parts.
 Use the pinned command below with module `CodingStartup`, config
 `coding-startup.cfg` and a fresh task-scratch metadir. Model checking is review
 evidence, never a CI gate.

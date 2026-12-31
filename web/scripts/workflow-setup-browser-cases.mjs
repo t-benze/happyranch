@@ -1,4 +1,5 @@
 import { createTaskRunGroupingFixture, runTaskRunGroupingCases } from './task-run-grouping-browser-cases.mjs';
+import { runWorkflowListCases } from './workflow-list-browser-cases.mjs';
 import { runWorkflowViewCases } from './workflow-views-browser-cases.mjs';
 import { createSubtasksFixture, runSubtasksCases } from './task-run-subtasks-browser-cases.mjs';
 import { createRunHistoryFixture, runRunHistoryCases } from './task-run-history-browser-cases.mjs';
@@ -139,6 +140,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const match = path.match(/^\/api\/v1\/orgs\/([^/]+)\/(.*)$/);
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
+      if (fixture.listResponse?.(req, res, leaf, row, slug, json, fail)) return true;
       if (subtasks.active && subtasks.handle(req, res, leaf)) return true;
       if (history.active && history.handle(req, res, leaf)) return true;
       if (grouping.active && grouping.handle(req, res, leaf)) return true;
@@ -289,6 +291,7 @@ const section = id => `document.querySelector('[aria-labelledby="seqwf-setup-${i
 
 export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'all' }) {
   const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, endCase, cdp, ledger, base, tr, seedLocale, crossTabSwitch } = h;
+  if (selected.startsWith('List-')) return runWorkflowListCases(h, { org, f, selected });
   // THR-436 PR 3: Draft → Review left Setup. A00.2/W01–W05 run for Coding only; the
   // retired DR-A00.2/DR-W01–W05 IDs have no alias (D01–D08 and W13 are their successors).
   if (selected.split(',').some(id => id.trim().startsWith('DR-'))) {

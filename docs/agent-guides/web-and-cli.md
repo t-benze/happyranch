@@ -242,9 +242,15 @@ files, Claude Desktop and scheduled pickup remain deferred; the Web UI
 
 ### Thread guest Web UI (slice 4)
 
-The thread detail rail adds **Invite external agent** beside Invite participant,
-and a **Guests** group under the agents. Each seat shows the daemon's label, its
-state (invited / joined / listening / ended), its expiry, "read to #n · m new"
+The build-time flag `thread_guest_invite_ui` defaults to on in development and
+off in production. When enabled, the thread detail rail offers **Invite external
+agent** beside **Invite participant** on open local threads. When disabled, the
+guest invitation dialog and Organization setup section never mount, and invited
+seats have no **New code** action. **Invite participant** works in both modes.
+
+The **Guests** group stays under the agents in both modes. Each seat shows
+the daemon's label, state (invited / joined / listening / ended), expiry,
+"read to #n · m new"
 (m counts loaded messages above the larger of `last_read_seq` and the seat's
 read floor `read_from_seq - 1`, so a from-now seat never counts history from
 before its invite) and when it was last active. "listening" shows while the
@@ -253,8 +259,8 @@ reads and waits publish no thread event, so while the open thread has a seat
 that has not ended, the thread detail refetches every 10 seconds (paused while
 the page is hidden) to refresh cursor, count, last active and listening. **Copy
 nudge** (joined seats) copies the fixed English prompt `Check HappyRanch thread
-THR-n for new messages and respond.`. **New code** (invited seats) and
-**Revoke** (any seat that has not ended) call the existing seat routes. The
+THR-n for new messages and respond.`. **New code** (invited seats with invitations
+enabled) and **Revoke** (any seat that has not ended) call the existing seat routes. The
 invite dialog, a pending seat action and its error belong to the org/thread
 they started on: navigating to another thread closes the dialog, clears the
 error and drops a late New code result. Errors are held as catalog keys and
@@ -270,7 +276,8 @@ state.
 
 When the app's active target is a remote Host (`useRemoteHost`), Invite external
 agent, New code and Revoke are not rendered. The seat list, Copy nudge and a
-short "only on this computer" note stay.
+short "only on this computer" note stay. With invitations disabled, the note
+only explains where to revoke guest access.
 
 Messages with a `guest:G-n` speaker show the seat label, a `guest` badge and
 the Avatar `guest` tone (attention-soft). Inbox rows show `Guest G-n` for a
@@ -286,8 +293,9 @@ since_seq cursor alone. Other null-seq events, such as `decline_status`, are
 still ignored. Join and expiry publish a seq-bearing system event, which the
 existing invalidate path already refetches.
 
-Settings ▸ Organization ▸ Desktop app guests shows read-only text for Codex
-desktop: the `guests setup` command, `<runtime>/orgs/SLUG/guests/codex_desktop/`
+With invitations enabled, Settings ▸ Organization ▸ Desktop app guests shows
+the Codex desktop setup instructions. These include the `guests setup` command,
+`<runtime>/orgs/SLUG/guests/codex_desktop/`
 and the config stanza. The stanza uses the page's own loopback port when the
 daemon serves the page, else 8765. It calls no route. All strings ship in `en`
 and `zh-CN`.
@@ -3460,6 +3468,12 @@ in progress. This catches a later commit even if the completion beat came
 early. Refresh stops on another escalation, terminal status or unmount.
 A delayed recall cannot restore a resolved request or hide a new one.
 
+A 409 `task_not_escalated` can also mean the record or escalation changed
+during Continue, or that the task carries a cancellation stamp. Refresh the
+task before deciding again. An inherited hold returns `root_paused`.
+An open direct child returns `cannot_continue_live_children` even after its
+report lands. These refusals leave the winning state and receipts intact.
+
 A 409 `cannot_continue_generation_fenced` leaves the escalation open.
 An active v1 envelope, reserved generation or accepted recovery can still
 own the prior turn. The task dialog and Waiting on you keep the rationale,
@@ -4544,7 +4558,7 @@ zh-CN. See the
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
-With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.
+With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex passes `--effort` once followed by the literal value on both `exec` and `exec resume`.
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
@@ -4858,7 +4872,10 @@ committed writer sends existing root notifications/thread surfacing with the
 original reason/summary; replay/pending never repeats them. Nonroot escalation
 continues to fail to its parent without a founder notification.
 
-A resumed task can retain `blocked_on_job_ids` as history. Terminal status alone
+After an ordinary job-resume claim, recall `blocked_on_job_ids` and detail
+`blocked_on_jobs` are both null. The receipt retains IDs and outcomes. Recall
+can still expose old stored IDs until an eligible claim proves the wait was
+spent. Reads and startup leave those bytes alone. Terminal status alone
 permits the existing resume bridge, but authority eligibility separately requires
 complete original producer/submission/Pause/native custody; a preflight terminal
 before original native finish remains fenced. No callback field, UI/API shape,
@@ -6134,18 +6151,35 @@ Public-unexposed mentions_json, authentic debt/outage and genuine task/dream/cal
 proof require actual evidence and cannot be inferred from static/mock checks.
 
 Thread detail stacks its conversation/composer and properties below the medium
-breakpoint. The transcript has bounded scrolling; all properties and participant
-controls remain reachable in the detail scroll area. At desktop widths the
-properties retain their fixed rail. Resizing, changing locale and toggling the
-sidebar preserve the mounted composer, draft, attachments and selection without
-submitting a message. As the conversation width changes, the inner transcript
-keeps the first visible turn at its offset, even if only a few pixels remain.
-If the turn shrinks out of view, its last line stays visible and the original
-offset returns when space allows. A transcript that fits or is scrolled to
-the end follows the bottom. A reader at the top of a scrollable transcript
-stays at the top. The transcript and composer share continuous side padding
-between 14px and 28px. Leaving detail still follows the existing inbox scroll
-and per-thread draft rules.
+breakpoint. Properties and participant controls remain reachable in the detail
+scroll area. At desktop widths the properties retain their fixed rail. Resizing,
+changing locale and toggling the sidebar preserve the mounted composer, draft,
+attachments and selection without submitting a message. The transcript and
+composer share continuous side padding between 14px and 28px. Leaving detail
+still follows the existing inbox scroll and per-thread draft rules.
+
+Only the inner transcript follows messages and reply activity. It opens at
+the latest message even as a restored draft grows. Scrolling up pauses
+following. Reaching the end of the actual conversation or successfully
+sending in this conversation resumes it. A taller pane or a disappearing
+typing indicator can also bring the end into view.
+
+As the width changes, a fitting conversation or a reader following the end
+stays at the end. A reader at the top of a scrollable transcript stays there.
+Otherwise the first visible turn keeps its offset, even if only a few pixels
+remain. If the turn shrinks out of view, its last line stays visible and the
+original offset returns when space allows. Temporary space below the last
+row lets the reader keep that position. Reaching the edge of this space
+does not resume following.
+
+An open attachment preview suspends automatic positioning and preserves
+the reader's intent. Closing the preview restores focus to its opener, but
+the pane may still have a temporary viewer range. Once the preview is closed
+and the pane's `data-viewer-range` marker is gone, `useTranscriptPosition`
+remeasures the conversation, excluding temporary space. A reader following
+the end catches up with new messages. A paused reader keeps their place
+unless they reach the real end. Scrolling during release takes precedence.
+
 The composer (THR-376) sits in the same 768px centred column as the transcript
 under a top border; it keeps the auto-growing textarea, attach, @mention, Stop
 (abort every in-flight reply, shown with visible "Stop" text) and send controls,
@@ -7825,6 +7859,23 @@ section.
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
+The list shows actionable rows as soon as a page arrives. It follows
+`next_after` in order, including across empty pages, until null. The loading
+message stays below the rows while more pages are coming. Only successful
+exhaustion can show an empty list or establish that a pending Delete has no
+row. A failed read hides the rows and keeps original-key recovery available
+for pending Deletes. Refresh and Retry start at page one. A repeated cursor
+fails the read. Replacing a read immediately hides its rows and actions,
+even if the browser is offline and the new first page cannot start yet.
+The list stays in its loading state until the read resumes. Only pages
+from the current read can show rows or restore actions. Late pages from a
+replaced read or a different organization cannot bring back a confirmed removal.
+The list tracks a pending Delete as soon as this tab stores the claim,
+even if the sending row disappears before the reply. After Refresh, a
+returned row keeps Edit hidden and offers the original status check.
+Only a failed read or exhausted list without that row moves the check
+to the journal panel. Absence alone never settles the claim.
+
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
@@ -7960,7 +8011,13 @@ settings (same rule as above), which releases the lock only after the provider
 reconciles the journal; nothing is sent. While a request is being sent it says
 so. The Workflows list shows that panel for an uncertain or conflicted
 org-workflow run setting, also after its workflow was deleted, so another
-workflow is never locked until a full reload. There is no Disable here, and
+workflow is never locked until a full reload. On the list the Founder first
+chooses Refresh **in the conflict panel** to read the affected settings.
+Each settings read requires a panel Refresh. Opening the list, refreshing
+its rows, returning to the tab or reconnecting never fetches settings,
+even after a previous panel read.
+The same generation floor, explicit Continue and journal reconciliation
+apply. There is no Disable here, and
 Coding stays read-only.
 
 First creation (EM ruling, THR-424 round 3, binding): the authoring list route
@@ -7971,7 +8028,9 @@ veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`
 A fresh successful read that lists only a withdrawn preset still grants create
 (the list shows its empty state). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
-wait for this mount's own read to finish, and `/workflows/new` re-checks the
+wait for this mount's own read to finish through the final page, even
+when earlier rows are already usable. Removing a cached row cannot grant
+creation. The `/workflows/new` route re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
 read allocates nothing and hides New. While the read is pending both create
 routes show a "Checking whether you can create a workflow…" panel with a way
@@ -8049,9 +8108,10 @@ localStorage journal above). The editor's data access lives in
   over one.
 - A clean confirmation lands by identity. If a newer version already replaced
   the confirmed one (its `definition_id` reads 404), the editor opens the
-  identity's current version from the list with "Your save was confirmed. A
-  newer version was saved after it". If neither read resolves, it returns to
-  the list with that status. Once an earlier save confirmed, a save became
+  identity's current version only after a fresh, complete list read, with
+  "Your save was confirmed. A newer version was saved after it". A missing
+  identity or failure on any page, even after a match, returns to the list
+  with the saved-but-unlisted message. Once an earlier save confirmed, a save became
   unresolved (its reply may have committed) or a `base_version_stale` refusal
   arrived (another writer advanced the head), the edit URL's definition ID may
   be superseded, and it stays so for the rest of that editor's lifetime,
@@ -8170,7 +8230,9 @@ no API change.
   history available (Coding: the shipped preset stays available to other
   organizations). If the journal holds unsaved edits for it, the dialog says they
   will be discarded. Focus starts inside the dialog, Tab and Shift+Tab stay in
-  it, and Escape or Cancel returns focus to the opener.
+  it, and Escape or Cancel returns focus to the opener. If a refresh
+  replaced the list row, focus returns to the current Delete control for
+  that same definition and action on the originating list.
 - Same safety model as Save. `WorkflowDrafts.retire` stores a `retire` claim
   (operation key, CAS base, request digest, definition ID) in the journal
   before the one send. Unverifiable storage, or any pending claim for that
@@ -8224,12 +8286,21 @@ no API change.
   detail views in the same tab reread the journal even if the user has
   already left the dialog. A verified refusal in that document also ends
   a Check status binding to that exact request, even after the dialog
-  closes. An open Check shows the refusal. A late lookup cannot reopen
+  closes. If a later page fails while Delete is still sending, the list
+  removes the row and its dialog and offers one Check from the journal.
+  Opening Check there or on a row after Retry sends no lookup. If another
+  page fails, the open Check survives the loss of its row. A refusal shown
+  by the sender or by Check keeps its actions until dismissal, even after
+  the journal releases the claim and the row disappears. A late lookup cannot reopen
   the check or turn it into a confirmation. If no other claim blocks the
   workflow, Edit returns without a reload and a fresh Delete action is
   required to open a new confirmation. `base_version_stale` offers
   Back to Workflows. `retired` says the workflow was already removed and
   refreshes the view on close without claiming this request succeeded.
+  Closing either that notice or the failed detail check on the list
+  cancels any unfinished list read before invalidation. The new chain
+  starts at page one. An obsolete continuation cannot restore old
+  actions or make New workflow available.
   Any other outcome is uncertain: the dialog offers only Check status, which
   GETs the ORIGINAL operation (the claim this dialog sent, or the journal's
   claim adopted after a reload) and settles only on a receipt verified against
@@ -8266,10 +8337,24 @@ no API change.
   and aliases only when the entry's draft is the revision the confirmation
   discarded (or there is none); a different revision is kept. It also records the
   definition ID in the journal's `confirmedRetirements` (newest first, at most
-  32). The verified identity is dropped from the cached list at once and this
-  page never renders that definition's row again, so a list read already in
-  flight can't bring it back. It lands on the list with "Deleted “name” from
-  this organization…" (Coding: "Removed …"). Later visits to its detail or edit
+  32). This page immediately excludes the confirmed definition from rendered
+  rows, cancels outstanding list reads and invalidates the organization's
+  authoring queries. A late page can't bring the row back. When Check
+  status and the original PUT both verify the same operation, only the
+  first receipt restarts the list. During that refresh, including any
+  offline wait before the first request, another workflow's
+  Delete keeps its pending detail check, confirmation or sending dialog,
+  identity and create-alias locks, and any original claim. A failed check
+  releases its locks and keeps the notice available for dismissal. Only
+  current rows appear. Confirmation is disabled until the same eligible
+  target returns. A changed target or lost retire action cannot inherit
+  the confirmation. Leaving the view still releases its locks. A duplicate
+  receipt leaves the newer dialog and claim alone. The originating list shows
+  “Deleted ‘name’ from this organization…” once per operation
+  (“Removed …” for Coding), even if a page error already removed the row.
+  A late reply after leaving that list neither redirects the user nor shows
+  the notice elsewhere. Confirmation from an open detail view still lands
+  on the list with the notice. Later visits to its detail or edit
   URL in this page (for example browser Back) land on the list; in a fresh
   document a detail 404 lands on the list only when `confirmedRetirements`
   holds that definition ID. Any other 404 shows the existing "This workflow no

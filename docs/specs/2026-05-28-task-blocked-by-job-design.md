@@ -4,12 +4,53 @@
 
 ## Current retained-history authority eligibility (THR-328)
 
-Ordinary claim clears block_kind but deliberately retains blocked_on_job_ids for
-resume/audit history. The historical iff/NULL description below is not the
-current authority eligibility rule. NULL, legacy empty string and [] are empty
+**THR-461 ordinary writer update.** This supersedes the historical storage,
+status and post-claim audit examples below. The consumer parks an exact
+accepted report as `in_progress` with `block_kind=blocked_on_job`, canonical
+IDs, the full note and the park receipt in one transaction. The resume
+writer compares the original task, owner, status, kind, count, session,
+cancellation, exact IDs and generation fence. All waited jobs must still be
+owned and terminal. A winner clears both fields to SQL NULL and increments
+the step with one ordered IDs/outcomes/trigger receipt. Installed Pause
+commits the new SID and journal together. The separate direct path clears
+the previous SID before binding. Duplicate hints grant no second claim.
+
+For an accepted ordinary recovery wait, an unreadable dispatch classification
+ends that attempt without recording a report or entering another consumer. The ledger
+stays accepted. Inline exit leaves the full report to the park writer even
+for a policy-bound manager. Fresh writes commit the report, park and ledger
+consumption together. Rollback leaves neither new receipt.
+
+Before upgrade the inline logger could already have committed the full
+attributed report. After checking the current owner and accepted result
+under the writer lock, match the task, agent, `completion_report` action
+and the former logger's exact JSON bytes, including both authenticated
+result and session IDs. A single match keeps its ID and bytes through
+another abort or a successful park. Multiple exact matches leave the
+callback pending. Other sessions, partial matches and typed refusals
+cannot substitute. Unbound reports lack that proof and follow the fresh
+write path. No historical row is edited.
+
+A flagged dead session with a matching recovery result
+uses this same writer on the periodic sweep. Startup then sees the consumed
+receipt and checks job readiness without parking the task a second time.
+Startup matches a historical SQL NULL summary to the
+reconstructed empty string without modifying the result or relaxing identity.
+
+An older binary could retain IDs after resume. Only an otherwise winning
+ordinary root claim can clear spent bytes. Require the canonical distinct
+list, ordered park and resume receipts, matching owner and excerpt, blocked
+and resumed results and session starts, the current decision step and exact
+terminal job outcomes. The complete original job custody check must pass.
+Uncertain evidence stays fenced. There is no second resume event, startup
+repair, change to earlier results or audits, or implicit authority grant.
+Point and cascade cancellation preserve existing ID bytes.
+
+V1 checks both prior waits and active work at evaluation and consumption.
+For v2 policy reads, NULL, legacy empty string and [] are empty
 metadata; other values require a strict distinct nonempty-string list without
 rewriting stored bytes. Terminal owned jobs are separate from native settlement.
-Every authority stage/final recheck reads all owned jobs, complete original
+Every v2 stage and final recheck reads all owned jobs, complete original
 producer history with every attempt, strict Pause/control and exact immutable
 submission/job/source/occurrence/agent/task/original-SID evidence. Missing or
 foreign/malformed history/control, omitted active/unsettled jobs, deferred/

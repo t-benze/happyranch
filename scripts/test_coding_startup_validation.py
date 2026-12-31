@@ -1,19 +1,23 @@
 """Real SQLite deadline attribution and incomplete-startup behavior, no providers."""
 from __future__ import annotations
 
+import ast
 import asyncio
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import time
-from types import SimpleNamespace
+from types import FrameType, SimpleNamespace
+from typing import Any
 
 import pytest
 
 from runtime.daemon.coding_startup_validation import (
-    CodingStartupValidation, EXHAUSTED, PENDING, deadline_interrupt, reason,
+    CodingStartupValidation, EXHAUSTED, PENDING, deadline_interrupt, reason, require_ready,
 )
+from runtime.infrastructure.database import Database
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.workflows._read_exhaustion import ReadExhaustion
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
@@ -39,6 +43,134 @@ def test_only_deadline_interrupt_is_degradable(dimension: str) -> None:
     if dimension == 'unattributed':
         error.__cause__ = None
     assert deadline_interrupt(error) is (dimension == 'deadline')
+
+
+def _ordinary_tasks(db: Database) -> None:
+    from runtime.infrastructure.workflow_schema import _execute_ddl, initialize_complete_org_schema
+    from runtime.infrastructure.workflow_sequential_schema import AUTHOR_DDL, sequential_ddl
+    from runtime.infrastructure.workflow_task_ownership import initialize_fresh_sequential_ownership
+    from runtime.models import TaskRecord
+
+    initialize_complete_org_schema(db, expected_org_slug='synthetic', layout='J')
+    with db.workflow_schema_transaction() as conn:
+        _execute_ddl(conn, sequential_ddl(2))
+        conn.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)').close()
+        initialize_fresh_sequential_ownership(conn)
+        _execute_ddl(conn, AUTHOR_DDL)
+    db._task_ownership_org = 'synthetic'
+    with db._lock, db._conn:
+        db._conn.execute('BEGIN IMMEDIATE').close()
+        for index in range(384):
+            db._insert_task_uncommitted(TaskRecord(
+                id=f'invented-{index}', assigned_agent='fiction', brief='synthetic'))
+
+
+@pytest.mark.parametrize('stage', ['predicate', 'candidate'], ids=['D1', 'D2'])
+def test_ownership_deadline_reaches_startup_pending(tmp_path: Path, stage: str) -> None:
+    from runtime.daemon import org_state
+    from runtime.infrastructure.workflow_schema_load import (
+        _default_policy, org_load_validation, read_workflow_schema_for_org_load,
+    )
+    from runtime.workflows import sequential_history as seq
+    from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError, _bounded_rows
+    from runtime.workflows.sequential_engine import SequentialRefusal
+
+    # Run the loader's locked first decision without entering any installer.
+    # Keep the load owner live until its certificate and saved data are checked.
+    source = ast.parse(Path(org_state.__file__).read_text())
+    decision, = (node for node in ast.walk(source) if isinstance(node, ast.With)
+                 and ast.unparse(node.items[0].context_expr) == "_startup_span('org_workflow_schema')")
+    code = compile(ast.Module(body=[decision], type_ignores=[]), org_state.__file__, 'exec')
+    site = seq.validate_sequential_ownership_guards if stage == 'predicate' else _bounded_rows
+    scans, transactions, faults, comparisons = [], [], [], []
+
+    def observe(statement: str) -> None:
+        if statement in ('BEGIN', 'ROLLBACK'):
+            transactions.append((statement, conn.in_transaction, sys.exception()))
+        if statement.startswith('SELECT 1 FROM tasks WHERE NOT (') and 'current_session_id' in statement:
+            name = 'predicate'
+        elif (statement.startswith('WITH candidate AS (') and 'FROM "tasks"' in statement
+              and 'current_session_id' in statement and 'GLOB' in statement):
+            name = 'candidate'
+        else:
+            return
+        connection, meter = seq._sql_budgets.get()[-1]
+        assert connection is conn and conn.in_transaction and type(meter) is _ReadBudget
+        scans.append((name, meter))
+        if name == stage:
+            remaining = meter.deadline - time.monotonic()
+            assert 0 < remaining <= 5
+            time.sleep(remaining + .005)  # The next real progress tick interrupts.
+
+    def trace(frame: FrameType, event: str, arg: Any) -> Any:
+        if frame.f_code not in (site.__code__, seq.read_sequential_layout.__code__):
+            return None
+        frame.f_trace_lines = False
+        if event == 'exception' and frame.f_code is site.__code__ and isinstance(arg[1], sqlite3.OperationalError):
+            connection, meter = seq._sql_budgets.get()[-1]
+            assert connection is conn and frame.f_locals['table'] == 'tasks'
+            faults.append((arg[1], meter, meter._sql_exhaustion, frame.f_locals['budget'],
+                           frame.f_locals.get('cursor')))
+        if event == 'return' and frame.f_code is seq.read_sequential_layout.__code__:
+            comparisons.append((arg, len(transactions), conn.in_transaction))
+        return trace
+
+    def snapshot() -> tuple:
+        with closing(conn.cursor()) as cursor:
+            return (conn.total_changes, *(cursor.execute(f'SELECT * FROM {table}').fetchall()
+                    for table in ('tasks', 'workflow_task_ownership', 'workflow_seq_runs')))
+
+    with closing(Database(tmp_path / 'org.db')) as db, db._lock:
+        _ordinary_tasks(db)
+        conn = db._conn
+        before = snapshot()
+        assert list(map(len, before[1:])) == [384, 384, 0]
+        assert _default_policy() and reason(db) is None and not conn.in_transaction
+        stack, previous = seq._sql_budgets.get(), sys.gettrace()
+        env = dict(db=db, slug='synthetic', attachment_owner={'startup_acquisition': True},
+                   _startup_span=nullcontext, sqlite3=sqlite3, deadline_interrupt=deadline_interrupt,
+                   CodingStartupValidation=CodingStartupValidation,
+                   read_workflow_schema_for_org_load=read_workflow_schema_for_org_load)
+        refusal = None
+        with db.observe_trace(observe) as watcher, org_load_validation(db, org_slug='synthetic') as validation:
+            try:
+                sys.settrace(trace)
+                exec(code, env)
+            except CodingAuthorityHistoryError as exc:
+                refusal = exc
+            finally:
+                sys.settrace(previous)
+            assert not (watcher.failed or validation.trace.failed or validation.observer_failed)
+            assert (validation.full_runs, validation.hits, validation.light_reads) == (1, 0, 0)
+            assert validation.sequential_saved is validation.saved is None
+            assert validation.certificate == 0 and not validation.ledgers
+        (error, legacy, cause, data, cursor), = faults
+        assert [name for name, _ in scans] == (['predicate'] if stage == 'predicate' else ['predicate', 'candidate'])
+        assert all(meter is legacy for _, meter in scans)
+        assert legacy.sql_steps < legacy.sql_limit == 32_000_000
+        assert data is not legacy and data.deadline == legacy.deadline
+        assert data.sql_limit == 2_000_000 and data._sql_exhaustion is None
+        assert error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+        assert cause is legacy._sql_exhaustion and cause.allowance is legacy
+        assert (cause.code, cause.dimension) == ('interrupted', 'deadline')
+        if stage == 'candidate':
+            with pytest.raises(sqlite3.ProgrammingError, match='closed cursor'):
+                cursor.fetchone()
+        assert refusal is None, f'{stage} translated the legacy deadline interrupt'
+        assert error.__cause__ is cause and deadline_interrupt(error)
+        assert [(sql, active) for sql, active, _ in transactions] == [('BEGIN', False), ('ROLLBACK', True)] * 2
+        assert transactions[2][2] is error  # At the fresh BEGIN inside the original handler.
+        (layout, count, active), = comparisons
+        assert layout.sequential and layout.ownership == 2 and count == 4 and not active
+        assert seq._sql_budgets.get() == stack and not conn.in_transaction
+        steps = legacy.sql_steps
+        assert snapshot() == before and legacy.sql_steps == steps  # Spans another progress tick.
+        owner = env['deferred_coding']
+        info = Path(db.db_path).stat()
+        assert owner is db._coding_startup_validation and owner.identity == (info.st_dev, info.st_ino)
+        assert reason(db) == PENDING
+        with pytest.raises(SequentialRefusal, match=PENDING):
+            require_ready(db)
 
 
 def test_pending_surface_refuses_start_and_queue_without_reading() -> None:

@@ -2,8 +2,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { WorkflowDrafts } from '../src/lib/workflowDrafts.ts';
+import { registerHooks } from 'node:module';
+import { existsSync } from 'node:fs';
 import { journalKey, oldClaimJournal, setupClaim, journalRecord } from './setup-journal-seed.mjs';
+
+// The journal imports the real transport's ThrottledError. Resolve its
+// extensionless TS dependencies before loading the journal under Node.
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('.') && context.parentURL?.endsWith('.ts')) {
+    const file = new URL(specifier + '.ts', context.parentURL);
+    if (existsSync(file)) return next(file.href, context);
+  }
+  return next(specifier, context);
+} });
+const { WorkflowDrafts } = await import('../src/lib/workflowDrafts.ts');
 
 const org = 'scratch', identity = 'org/scratch/' + '1'.repeat(32);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -34,19 +46,20 @@ function receipt(body) {
 }
 const setup = { operation_key: 'allow', definition: { identity }, expected_generation: 1 };
 for (const create of [true, false]) for (const newer of [true, false]) for (const getFirst of [true, false]) {
-  test('S4a ' + JSON.stringify({ create, newer, getFirst }), async () => {
+  test('S4a ' + JSON.stringify({ create, newer, getFirst }), async t => {
     const j = fixture(), tab = new WorkflowDrafts(org);
     let { key, draft } = await j.open(doc('R'), mark, ...(create ? [] : [identity, 3]));
     if (!create) draft = await j.edit(key, draft.revision, doc('R'), mark);
     const sent = Promise.withResolvers(), put = Promise.withResolvers(), get = Promise.withResolvers();
-    let sends = 0;
+    let sends = 0, lookups = 0;
     const send = body => { sends++; sent.resolve(body); return put.promise; };
     const saving = j.save(key, draft.revision, send);
     const body = await sent.promise;
+    const original = (await j.read()).entries[key].pending;
     await assert.rejects(tab.save(key, draft.revision, send), /locked/);
     await assert.rejects(tab.setup(setup, () => { sends++; }), /locked/);
     assert.equal(sends, 1);
-    const checking = tab.recover(key, op => { assert.equal(op, body.operation_key); return get.promise; });
+    const checking = tab.recover(key, op => { lookups++; assert.equal(op, body.operation_key); return get.promise; });
     if (newer) {
       const next = await tab.edit(key, draft.revision, doc('R+1'), mark);
       assert.notEqual(next.revision, draft.revision);
@@ -57,16 +70,36 @@ for (const create of [true, false]) for (const newer of [true, false]) for (cons
     assert.deepEqual(await (getFirst ? checking : saving), { receipt: r, dirty: newer });
     const stored = await new WorkflowDrafts(org).read();
     if (create) assert.equal(stored.aliases[key], identity);
+    assert.equal(stored.entries[identity].pending, undefined);
     const saved = stored.entries[identity].draft;
     assert.equal(saved.base, create ? 1 : 4);
     assert.deepEqual(saved.document, newer ? doc('R+1') : undefined);
+    const binding = j.bind(identity);
+    t.after(() => binding.detach());
     const next = await j.edit(identity, saved.revision, doc('another'), mark);
+    assert.notEqual(next.revision, saved.revision);
     await assert.rejects(j.save(identity, next.revision, async () => { throw new Error('lost'); }), /lost/);
-    const owner = (await j.read()).entries[identity].pending;
-    assert.notEqual(owner.key, r.operation_key);
+    const successor = (await j.read()).entries[identity].pending;
+    assert.notEqual(successor.key, r.operation_key);
+    assert.notEqual(successor.owner, original.owner);
+    assert.equal(successor.revision, next.revision);
+    assert.deepEqual(binding.claim, successor);
+    const before = localStorage.getItem(journalKey(org));
+    assert.ok(before);
+
+    // The late channel proves the original save, without settling the newer one.
     (getFirst ? put : get).resolve(r);
-    assert.equal(await (getFirst ? saving : checking), null);
-    assert.deepEqual((await tab.read()).entries[identity].pending, owner);
+    assert.deepEqual(await (getFirst ? saving : checking), { receipt: r, dirty: true });
+    assert.deepEqual(binding.claim, successor); // before any custody call could re-adopt it
+    assert.equal(localStorage.getItem(journalKey(org)), before);
+    const current = (await tab.read()).entries[identity];
+    assert.deepEqual(current.pending, successor);
+    assert.equal(current.draft.base, r.version);
+    assert.equal(current.draft.revision, next.revision);
+    assert.deepEqual(current.draft.document, doc('another'));
+    await assert.rejects(tab.save(identity, next.revision, assert.fail), /workflow_draft_locked/);
+    assert.equal(sends, 1);
+    assert.equal(lookups, 1);
   });
 }
 

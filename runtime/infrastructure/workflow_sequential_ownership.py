@@ -6,6 +6,7 @@ this module provides no schema1 reference or upgrade.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import sqlite3
 
 from runtime.infrastructure.workflow_task_ownership import (
@@ -153,7 +154,10 @@ def _candidates(columns: tuple[str, ...]) -> str:
     return ' OR '.join(terms)
 
 
-def validate_sequential_ownership_guards(conn: sqlite3.Connection, *, budget: _Budget) -> None:
+def validate_sequential_ownership_guards(
+    conn: sqlite3.Connection, *, budget: _Budget,
+    startup_deadline: Callable[[BaseException], bool] | None = None,
+) -> None:
     """Preserve non-run type/size/NUL/decode guards under the org-wide SQL meter.
 
     Binding text is decoded only by the unchanged retained legacy inventory.
@@ -189,10 +193,12 @@ def validate_sequential_ownership_guards(conn: sqlite3.Connection, *, budget: _B
             # The complete preceding gate proved every projected text column
             # TEXT or NULL in THIS snapshot. Never use this scan before it.
             for _ in _bounded_rows(conn, table, columns, allowed, budget,
-                                   where=_candidates(text_columns)):
+                                   where=_candidates(text_columns), startup_deadline=startup_deadline):
                 # _bounded_rows charges candidate rows, native bytes and decode work.
                 pass
-        except (sqlite3.Error, UnicodeError, OverflowError):
+        except (sqlite3.Error, UnicodeError, OverflowError) as exc:
+            if startup_deadline is not None and startup_deadline(exc):
+                raise
             _check(False)
 
 

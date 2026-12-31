@@ -37,7 +37,7 @@ interface Props {
   manageable: boolean;
   /** The seat whose New code / Revoke call is in flight. */
   pendingGuestId: string | null;
-  onNewCode: (guest: ThreadGuest) => void;
+  onNewCode?: (guest: ThreadGuest) => void;
   onRevoke: (guest: ThreadGuest) => void;
 }
 
@@ -103,7 +103,7 @@ export function GuestSeats({
                     {copiedId === g.id ? t('threads.page.guest.nudgeCopied') : t('threads.page.guest.copyNudge')}
                   </button>
                 )}
-                {manageable && g.state === 'invited' && (
+                {manageable && onNewCode && g.state === 'invited' && (
                   <button
                     type="button"
                     className={SEAT_ACTION}

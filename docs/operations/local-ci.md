@@ -164,8 +164,9 @@ shape, exact configured aliases, unset/custom compatibility, whole-decision
 refusal before child allocation, pinned-model saves and stale saved overrides
 before executor construction. For explicit Pi providers it checks authored
 save/refetch, invalid selections and compatibility with OpenCode model prefixes.
-A deterministic executable Pi stub captures argv and stdin from new and resumed
-launches on the adapter and inline compatibility paths. It is outside required
+Deterministic Pi and Codex executables capture argv and stdin from new and resumed
+launches on the adapter and inline compatibility paths. Codex checks cover
+literal effort, omitted effort and refusal before launch. This is outside required
 lint/static checks, retired units, general integration and Product E2E.
 
 ## Focused harness switch routes (THR-422 PR A)
@@ -600,8 +601,12 @@ The startup-validation cases use synthetic SQLite databases and the real org
 loader without listeners/providers. They distinguish deadline progress interrupts
 from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
 starts and queue admission while pending, and observe full validation, invalid-data
-holds and exhausted-budget audit rows. The separate 60-second background read
-uses its own read-only connection; ordinary reader budgets remain unchanged.
+holds and exhausted-budget audit rows. D1 and D2 isolate the loader's first
+locked decision. Each lets the five-second deadline expire during a real tasks
+scan (type and size predicate or candidate cursor) and checks interrupt identity,
+rollback, fresh structural comparison and pending status without a certificate.
+The separate 60-second background read uses its own read-only connection.
+Ordinary reader budgets remain unchanged.
 
 ## Focused attachment readers (THR-413 P1)
 
@@ -826,6 +831,13 @@ supersession/replay, Founder inheritance/unresolved behavior, transaction
 rollback and historical-task silence during queue attachment/new events. It is
 outside retired Python units and skipped general integration, and adds no CI
 trigger or required check.
+
+The same dispatcher file covers ordinary Founder Continue (THR-461 C01–C08),
+including competing writers, equal-row episodes, hold and turn fences,
+rollback, publication and startup rediscovery. For a short selection use
+explicit nodes, for example
+`uv run --frozen pytest scripts/test_thread_supersede_dispatcher.py::test_continue_c08_rollback -v --tb=short`.
+Use a durable job for the full file when it may exceed a minute.
 
 ## Installed Draft history (THR-436)
 
@@ -2030,13 +2042,20 @@ uv run --frozen pytest scripts/test_thread_no_callback.py -v --tb=short
 ```
 
 These standalone checks reuse the prompt-size script's synthetic-org fixture
-and real SQLite, with provider execution stubbed and Popen forbidden. They
+and real SQLite, with provider execution stubbed. Process launches are
+restricted to the fixture guardian and a fixed offline Python pipe writer. They
 observe unchanged session and watermark state after a pending rc=0 first pass,
 a fresh full-context nudge through the existing prompt bound, oversize nudge
 settlement, session clearing after `no_callback_after_reprompt`, unchanged
 breaker counting, and session/watermark advancement after genuine reply/decline
 callbacks on either pass. Pi cases check terminal usage beyond the first 2000
 stdout characters and tail preservation when terminal usage cannot be parsed.
+Codex cases check the invocation and timeline audit for failed follow-ups,
+including warning precedence, stderr records, masking, truncation, malformed
+events and the separate audit tails. The pipe writer exercises physical
+LF/CRLF boundaries and embedded lookalikes through direct, passthrough and
+contained launch seams. Signed exits exercise both responder status and
+the current retry-required category against stored reply failures.
 This adds no required CI check, E2E trigger or provider-compliance claim.
 
 ## Focused manager prompt parse failure coverage (#602)
@@ -7906,6 +7925,60 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=a
 node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
 ```
 
+### Saved workflow list
+
+The focused `--s7a=author_routes` case above uses released, no-start
+fixtures. It pairs SQLite READ observations with the locked statement
+trace, checks paginated results across storage layouts and verifies that
+the complete reader still rejects unrelated history damage. It also moves
+one retirement at a time to a different identity while keeping the definition
+ID intact. The original and wrongly named pages must both refuse the read.
+The same case moves a current settings generation off its identity on the
+first and later pages, keeping the definition ID and receipt. It separately
+checks a superseded caps save. Rollback restores the exact visible rows
+and cursors. Run the full case as a durable job. The separate settings GET
+is a positive control.
+
+Use the existing workflow-setup browser runner with the ordinary local
+build and private `first_save` settings export. The list cases supply their
+own authoring responses. No run-history export is needed.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 WORKFLOW_SETUP_BROWSER_FIXTURE="$TMPDIR/setup.json" bash scripts/test-workflow-schema-load.sh --setup-admission=first_save
+node web/scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture "$TMPDIR/setup.json" --workflow-case List-held --dist ABS_LOCAL_DIST --out ABS_CASE_OUTPUT --head SOURCE_SHA
+```
+
+Run each selector separately with a new output directory. On long Linux
+paths use `--chrome-temp` with a short, exclusive private socket directory.
+Use `List-time` for the fixed two-second comparison, `List-held` for the
+independently held continuation, `List-refresh` for failures and restarts,
+`List-layout` for bilingual states and `List-actions` for row controls.
+Controlled write cases are `List-create`, `List-save`, `List-delete`,
+`List-recovery`, `List-conflict`, `List-original` and `List-floor`.
+`List-delete` checks a stale refusal on the sender and on Check status
+opened from the journal or a row after Retry. It exercises both orders
+of a second page failure and the refusal, then clicks Back to Workflows.
+It also closes a failed detail check or a `retired` refusal on both a
+preview and a complete list. It checks the new page-one request, current
+actions and creation grant after delivering the obsolete continuation.
+`List-recovery` covers same-tab Refresh, replacement during a Delete,
+reopening after a lost reply and duplicate receipts. It also holds the
+first receipt's refresh during another Delete, checks the same dialog
+and both Web Locks, then exercises Cancel or a stale refusal and Back.
+It delivers the other detail during the gap and after the row returns,
+checks failed reads through Close, and follows Cancel and Escape through
+focus restoration and the next Tab. Changed targets, lost actions, denial,
+departure and local draft or alias changes must allow no stale send.
+`List-refresh`, `List-delete` and `List-recovery` also take the test tab
+offline in Chrome before Refresh, before Close or while the first receipt
+waits for the journal lock. Check the paused list before reconnecting.
+Neither the previous success nor a held continuation may expose rows
+or actions. A second confirmation keeps its draft and both locks but
+stays disabled until the same eligible target returns.
+`List-conflict` checks the request log
+on tab return, including with a held continuation, and on reconnect.
+The existing D04 read-only checks remain separate.
+
 ### Custom start and retirement
 
 Use each focused selector independently with a disposable org. The closure
@@ -8039,25 +8112,42 @@ in two groups because the handoff cases hold a daemon lock until process
 exit. Start with the logical-turn cases.
 
 ```sh
-env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop' -q --tb=short -p no:cacheprovider
+env -i HOME="$TMPDIR" TMPDIR="$TMPDIR" PATH="$PWD/.venv/bin:/usr/bin:/bin" .venv/bin/python -B -m pytest scripts/test_subthread_turns.py -k 'not test_received_final and not test_selected_stop and not test_inspection' -q --tb=short -p no:cacheprovider
 ```
 
-Then run each parameter of `test_received_final` and the separate
-`test_selected_stop` control. Use Linux anonymous pipes,
+The second group includes each parameter of `test_received_final`,
+the separate `test_selected_stop` control and the `test_inspection` cases.
+Use Linux anonymous pipes,
 frozen offline dependencies, fresh task-private temporary and HOME paths,
 and no provider, route, shared connection tracing or global fault patch.
 
-Select one full pytest node ID per invocation. Repeat the whole block
-with a new directory for every case, including `test_selected_stop`.
+Select one authorized full pytest node ID per invocation. Run the whole
+block in a fresh shell for every case. Set the mask before creating
+anything. Environment clearing preserves the inherited mask.
 
 ```sh
-node='scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]'
+umask 0077
+[ "$(umask)" = 0077 ] || exit 1
+node='scripts/test_subthread_turns.py::test_inspection[siblings]'
 run=$(mktemp -d "$TMPDIR/turn.XXXXXXXX") || exit 1
 mkdir -m 700 "$run/home" "$run/daemon" "$run/cache" "$run/tmp" || exit 1
+for dir in "$run" "$run/home" "$run/daemon" "$run/cache" "$run/tmp"; do
+    [ "$(realpath -e "$dir")" = "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = "$(id -u):700" ] || exit 1
+done
 env -i HOME="$run/home" HAPPYRANCH_DAEMON_HOME="$run/daemon" XDG_CACHE_HOME="$run/cache" TMPDIR="$run/tmp" PATH="$PWD/.venv/bin:/usr/bin:/bin" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -B -m pytest -p pytest_asyncio.plugin -p no:cacheprovider --assert=plain -s -q --tb=short "$node"
 ```
 
-The fixture checks both exclusion positions and the ordered incoming
+For inspection use `uv sync --frozen --offline` and the node above with
+one of `siblings`, `outcomes`, `controls`, `damage` or `expiry`. These cases
+check the two caller orders, frozen sibling contents and citations, counts
+and failures, opaque refusals, regrant and distinct work and control ends.
+Each creates and checks private parents explicitly and compares complete
+typed images under exclusion. Stopped inspection is covered only by source
+and the [finite schedules](../specs/formal/subthread-intent/README.md#private-inspection).
+
+For example, the received-final node
+`scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]`
+uses the same isolation. The received-final fixture checks both exclusion positions and the ordered incoming
 pages, byte-exact stored finals, cited writer ID, independent logical
 retirement, two keyed reads and typed store complements. A held sibling
 receipt and a held result delivered after selected Stop have independent

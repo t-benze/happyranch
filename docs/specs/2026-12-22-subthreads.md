@@ -515,7 +515,7 @@ readback for the durable answer and summary.
 
 ### Selected read and exact-version Stop
 
-A disconnected private owner may admit a read or one deliberate Stop by
+A disconnected private owner may admit a read, inspection or deliberate Stop by
 child identity. Independently bind the current store, org, permanent Founder,
 parent, child, operation, original assignment reference and Start seal. A
 child ID only addresses the index. Bind Stop to its own authorization and
@@ -526,7 +526,11 @@ including through callbacks. The owner retains the current cell independently
 of the request. Match its identity, physical org, database lifetime, gate,
 assignment, scope, cutoff, original seal, generation, deadlines and complete
 replayed reservation before pending Stop. An equal copy cannot revoke work.
-A read or nonpending Stop requires no sender.
+A read or nonpending Stop requires no sender. Inspection requires a distinct
+operation binding with no version or pending owner. The requester supplies
+only scope, operation and child. The owner supplies the assignment and seal
+independently of the request and index. Inspection uses the same existing
+Founder rights. It cannot act as a keyed lookup or reconciliation.
 
 Under the existing owner gate, recheck authorization before both SQL windows,
 after acquisition and connection/BEGIN waits before protected layout, and
@@ -536,14 +540,32 @@ verified views, including the two detached neighbors, validated edges,
 structural anchors, and sealed original and current family. Replay and
 perform real bounded content checks outside SQL. The second window can
 append only the selected Stop and update its progress seal by the current
-version and old seal. A read makes no durable change. The private response
-contains only confirmed loaded child identity, phase and version.
+version and old seal. Read and Stop return only the confirmed loaded child,
+phase and version. Read and inspection make no durable change.
+
+After both disposals, construct the immutable inspection inside the gate.
+Take child, exact question, permanent lead and ordered invitees from the
+confirmed family. Take phase, integer version and committed replies in order
+from the matching replay. Each reply carries its writer ID, permanent author
+and exact text. Count these replies, including directed answers, even if
+only some are cited. Exclude reservations, declines and the summary itself.
+Only a committed summary supplies disposition, takeaway, ordered supporting
+IDs and ordered unresolved issues. Disagreement is finished. A failed
+summary gives the recorded reason and no summary. A stopped prefix keeps
+its replies without adding a takeaway or clearing debt. Work expiry alone
+changes none of these facts.
+
+Never return the Start key, assignment, seal, proof, parent rows, prompts,
+nominations, session or claim data, binding, sender, custody or raw finals.
+There is no work, acknowledgment, settlement or delivery effect. Reopening
+requires fresh authorization at the original generation and work deadline.
 
 Keep authority current through effect, commit, disposal and release.
 Check the first original SQL end after disposal and validation, before
 replay. Check the second end, content and control expiry after the last
-authorization, operation and version validation under the gate. A late
-read refuses and a possibly committed Stop reports uncertainty. An
+authorization, operation and version validation under the gate, including
+after inspection construction. Late reads and inspections withhold the
+result. A possibly committed Stop reports uncertainty. An
 invalidated grant permits no application SQL, sync, reversal, disposition or
 handover. Safe handle retirement still applies. An uncertain write, disposal
 or release leaves outside pending state for fresh authorized inspection.

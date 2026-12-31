@@ -725,7 +725,7 @@ async def ordinary(daemon: DaemonState, client: httpx.AsyncClient, fd: int, dige
             if seq != 1:
                 assert db.get_thread_session(parent, LEAD)[0] == event["sid"]
             sandbox = ["--sandbox", "workspace-write"] if seq == 1 else ["-c", 'sandbox_mode="workspace-write"']
-            assert event["tail"] == ["-m", "gpt-5", "-c", 'model_reasoning_effort="medium"', *sandbox,
+            assert event["tail"] == ["-m", "gpt-5", "--effort", "medium", *sandbox,
                                      "-c", "sandbox_workspace_write.network_access=true",
                                      "--skip-git-repo-check", "--json", "-"]
             if seq == 1:
@@ -997,7 +997,7 @@ async def reentry(daemon: DaemonState, client: httpx.AsyncClient, fd: int, diges
                     assert sid and sid not in identities
                     identities.add(sid)
                 sandbox = ["-c", 'sandbox_mode="workspace-write"'] if resume else ["--sandbox", "workspace-write"]
-                assert event["tail"] == ["-m", "gpt-5", "-c", 'model_reasoning_effort="medium"', *sandbox,
+                assert event["tail"] == ["-m", "gpt-5", "--effort", "medium", *sandbox,
                                          "-c", "sandbox_workspace_write.network_access=true",
                                          "--skip-git-repo-check", "--json", "-"]
                 assert 0 < event["size"] <= 524288 and event["delta"] == resume and event["full"] != resume

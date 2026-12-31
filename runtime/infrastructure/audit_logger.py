@@ -247,8 +247,10 @@ class AuditLogger:
 
     def log_task_cancelled(
         self, task_id: str, rationale: str, cascade: bool, actor: str = "founder",
+        *, uncommitted: bool = False,
     ) -> None:
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=task_id,
             agent=actor,
             action="task_cancelled",
@@ -359,12 +361,14 @@ class AuditLogger:
         agent: str,
         blocking_job_ids: list[str],
         output_summary_excerpt: str,
+        *, uncommitted: bool = False,
     ) -> None:
         """Written when run_step_impl transitions a task to in_progress+blocked_on_job
         in response to report.status=blocked + report.waiting_on_job_ids non-empty.
         Spec §7.
         """
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=task_id,
             agent=agent,
             action="task_blocked_on_jobs",
@@ -421,11 +425,11 @@ class AuditLogger:
         trigger: str,
         triggering_job_id: str | None,
         job_outcomes: dict[str, str],
-    ) -> None:
-        """Written immediately after try_claim_for_step wins on an in_progress+blocked_on_job
-        row. Read by the resume header injector. Spec §5.2, §7.
-        """
-        self._db.insert_audit_log(
+        *, uncommitted: bool = False,
+    ) -> int:
+        """Return the resume receipt ID for the launch journal and prompt reader."""
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        return insert(
             task_id=task_id,
             agent="orchestrator",
             action="task_resumed_from_jobs",
@@ -466,6 +470,7 @@ class AuditLogger:
         founder_note: str | None,
         actor: str = "cli",
         overrides: dict | None = None,
+        *, uncommitted: bool = False,
     ) -> None:
         """Record on the NEW root that it is a revisit of `predecessor_root`.
 
@@ -482,7 +487,8 @@ class AuditLogger:
                     if key in {"model_override", "reasoning_effort_override"} and value is not None}
         if selected and (overrides or {}).get("override_source") is not None:
             selected["override_source"] = overrides["override_source"]
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=task_id,
             agent="founder",
             action="revisit_of",
@@ -499,9 +505,11 @@ class AuditLogger:
 
     def log_revisit_spawned(
         self, predecessor_task_id: str, new_root: str,
+        *, uncommitted: bool = False,
     ) -> None:
         """Record on the predecessor that it spawned a revisit (observational)."""
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=predecessor_task_id,
             agent="founder",
             action="revisit_spawned",

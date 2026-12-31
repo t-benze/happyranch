@@ -2378,7 +2378,7 @@ Fields: `name`, `team`, `role`, `executor`, `description`, `allow_rules`, `repos
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
-With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex keeps one literal quoted config argv element.
+With explicit effort, OpenCode requires nonempty provider/model slash components (additional model path segments allowed), no whitespace/control/NUL, at most one # and a nonempty embedded variant byte-equal to effort; it composes one literal `-m provider/model#effort`. Unset preserves the original model transport. Pi recognizes only its existing finite thinking suffix set; arbitrary safe colon suffixes do not become native thinking syntax. Codex passes `--effort` once followed by the literal value on both `exec` and `exec resume`.
 
 Bounded evidence does not verify dynamic manage_agent update/enrollment at runtime (source only), native models/accounts, full task/thread/dream/wake/schedule lifecycles, host/callback or custom contained-wrapper prelaunch. General integration including callback is SKIPPED THR243seq42; former Python units are RETIRED. No ad hoc Product E2E or protected mutation/repetition proof is authorized.
 
@@ -3180,8 +3180,12 @@ continuation evidence. No replay repairs missing proof or repeats notification.
 Root audit keys/task note remain closed; nonroot escalation retains FAILED to
 parent through its existing pre-hook route, without invented child K/V.
 
-Retained wait bytes (NULL, legacy empty string or strict distinct string list)
-are never rewritten. Every existing live stage and final boundary reads exact
+Policy readers leave retained wait bytes unchanged. Ordinary resume clears
+the current fields and records the IDs in the resume receipt. A later
+ordinary claim can clear [proven old residue](../specs/2026-05-28-task-blocked-by-job-design.md)
+without changing prior results or receipts. V1 checks wait history and
+outstanding jobs at evaluation and in the final writer. With either retained
+or NULL IDs every live v2 stage and final boundary reads exact
 terminal owned jobs AND all task-owned jobs, exhaustive validated
 `ProducerAdmissionStore.history_uncommitted()` including every older attempt,
 strict bound Pause root/control/journal and actual native-owner contradictions.
@@ -3410,6 +3414,10 @@ truncated list invalidates the entire scratch selection and leaves the
 private snapshot without usable result evidence, even on repeated reads.
 An existing v2 attempt keeps its policy disposition. No decoding failure
 creates another result or supplies proof of success.
+
+[Founder Continue](contracts/task-orchestration.md#founder-continue-thr-461)
+checks the exact episode and eligibility under the same writer that commits
+the pending task and its resolution receipt. Publication follows lock release.
 
 Founder Continue permits ordinary readmission after settlement when no
 active v1 continuation envelope, reserved v2 generation or accepted recovery
