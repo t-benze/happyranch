@@ -4813,6 +4813,24 @@ transaction as the child, attachment links/audits, chain and parent transition.
 Fanout adds no revision. Actual write errors roll back and propagate; existing
 callback results and decision history survive all refusals and rollbacks.
 
+A live ordinary return retains the claim seen at Guard B and the exact callback
+row. For `done`, the early terminal read only rejects obvious losers.
+`complete_claimed_task` rechecks ownership, session, step and result under
+the DB lock and an immediate writer. Its conditional update must win and
+commit before the root capture can reach cleanup, including outer cleanup.
+Only the winner runs verdict, history, job termination, parent and success
+effects. Recovery and passive carriers retain their separate owners.
+
+For a single delegate, ordinary queue admission checks the linked child
+again after generation routing. A cancelled child receives no new put.
+An already admitted notification may drain after cancellation. It cannot
+claim a terminal task. The route owns a parked root's cancellation followup.
+For cancellation of a live root, Guard B posts if it sees the cancellation.
+After Guard B, a losing return posts only for its own unparked claim with a
+matching cancelled row, result and cancellation receipt. A changed session,
+unrelated claim loss or replay supplies no such authority. See the
+[ordinary return races](../specs/2026-05-26-cancel-race-design.md#ordinary-return-after-guard-b).
+
 Retry refusal uses two separate transactions. A atomically records the existing
 feedback result and orchestration audit and returns the parent to PENDING while
 preserving its original session and counters. B takes a fresh writer reservation,

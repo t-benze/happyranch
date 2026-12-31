@@ -1135,7 +1135,7 @@ def is_root(task: "TaskRecord") -> bool:
 
 def _enqueue_task_generation_aware(
     orch: "Orchestrator", task_id: str, *, metadata: dict | None = None,
-    legacy: str = "put_nowait", queue=None,
+    legacy: str = "put_nowait", queue=None, pending_child_of: str | None = None,
 ) -> None:
     """Route a producer's enqueue through the common DB-aware boundary.
 
@@ -1161,6 +1161,15 @@ def _enqueue_task_generation_aware(
             raw = lambda: queue.enqueue(orch._slug, task_id)
         else:
             raw = lambda: queue.enqueue(orch._slug, task_id, metadata=metadata)
+    elif pending_child_of is not None:
+        def raw() -> None:
+            # Admission is after generation routing. A previously admitted
+            # notification can drain late, but cannot claim a terminal child.
+            child = orch._db.get_task(task_id)
+            if (child is not None and child.parent_task_id == pending_child_of
+                    and child.status == TaskStatus.PENDING and child.block_kind is None
+                    and child.cancelled_at is None):
+                queue.put_nowait(orch._slug, task_id)
     else:
         raw = lambda: queue.put_nowait(orch._slug, task_id)
     enqueue_task_generation_aware(
@@ -2199,8 +2208,16 @@ def _finish_step_return(orch: "Orchestrator", task: TaskRecord, agent: str, resu
             orch, task_id, report, agent=agent,
             session_id=recovery_session_id or "", result_row_id=result_row_id,
         )
-    else:
-        return _consume_completion_report(orch, task_id, report, result_row_id=result_row_id)
+    # Only the live caller can attest that Cancel would have skipped
+    # notification for this unparked step. Replays have no such evidence.
+    live_claim = None
+    if result.success and type(result_row_id) is int and report.status == "completed":
+        # Retain even a stale snapshot. The writer checks the exact result
+        # against it, so a changed owner cannot fall back to an unclaimed write.
+        live_claim = RetryClaim.from_task(refetch, result_row_id=result_row_id)
+    return _consume_completion_report(
+        orch, task_id, report, result_row_id=result_row_id, live_claim=live_claim,
+    )
 
 
 @dataclass
@@ -3053,6 +3070,7 @@ def _v2_decision_dispatch_gate(
 def _consume_completion_report(
     orch: "Orchestrator", task_id: str, report,
     *, result_row_id: int | None = None, recovery_reentry: bool = False,
+    live_claim: RetryClaim | None = None,
     recovery_owner: tuple[str, str] | None = None,
     recovery_result_id: int | None = None,
     reclaim_terminal_worktree: bool = True,
@@ -3136,8 +3154,14 @@ def _consume_completion_report(
                     return "lost_owner"
                 return _submit_human_failed_recovery(orch, task_id, agent, task.current_session_id or "", resolved_row_id,
                     bookkeeping=after_human_recovery)
+        if ownership.kind != "legacy":
+            live_claim = None
+        if (live_claim is not None and (decision is None or decision.action in ("done", "delegate"))
+                and (report.task_id != task_id or live_claim.task_id != task_id
+                     or live_claim.assigned_agent != report.agent or live_claim.result_row_id != resolved_row_id)):
+            return
         return _consume_completion_report_body(
-            orch, task_id, report, result_row_id=resolved_row_id,
+            orch, task_id, report, result_row_id=resolved_row_id, live_claim=live_claim,
             recovery_reentry=recovery_reentry, recovery_owner=recovery_owner,
             recovery_result_id=recovery_result_id,
             **reclaim_kwargs,
@@ -3200,6 +3224,7 @@ def _consume_completion_report(
 def _consume_completion_report_body(
     orch: "Orchestrator", task_id: str, report,
     *, result_row_id: int | None = None, recovery_reentry: bool = False,
+    live_claim: RetryClaim | None = None,
     recovery_owner: tuple[str, str] | None = None,
     recovery_result_id: int | None = None,
     reclaim_terminal_worktree: bool = True,
@@ -3373,7 +3398,7 @@ def _consume_completion_report_body(
             completed = _complete(
                 orch, task_id,
                 note=decision.summary or report.output_summary,
-                output_dir=report.output_dir,
+                output_dir=report.output_dir, expected_claim=live_claim,
                 **reclaim_kwargs,
             )
         else:
@@ -3389,6 +3414,7 @@ def _consume_completion_report_body(
                                   ),
                                   **reclaim_kwargs)
         if not completed:
+            _post_cancelled_return(orch, live_claim)
             return
         if recovery_owner is None:
             _enqueue_parent_if_waiting(orch, task_id)
@@ -3925,7 +3951,7 @@ def _consume_completion_report_body(
                 attachments=delegate_attachment_params,
                 active_chain_json=chain_json,
                 uploaded_by=agent,
-                expected_claim=expected_claim,
+                expected_claim=live_claim or expected_claim,
                 revision_delta=revision_delta, revision_cap=cap,
                 attribute_targets=attribute_targets,
             )
@@ -3938,15 +3964,15 @@ def _consume_completion_report_body(
             return
         if isinstance(outcome, LostClaim):
             logger.debug(
-                "run_step %s: cancelled between re-check and delegate, dropping",
-                task_id,
+                "run_step %s: lost claim before delegate, dropping", task_id,
             )
+            _post_cancelled_return(orch, live_claim)
             return
         if not isinstance(outcome, Committed):
             raise TypeError(f"Unexpected spawn outcome: {type(outcome).__name__}")
         child_id = outcome.child_ids[0]
         logger.debug("run_step %s: try_delegate SUCCEEDED, child=%s", task_id, child_id)
-        _enqueue_task_generation_aware(orch, child_id)
+        _enqueue_task_generation_aware(orch, child_id, pending_child_of=task_id)
         return
 
     # ---- 8. Unknown action ----
@@ -4817,7 +4843,15 @@ def _is_already_terminal(orch: "Orchestrator", task_id: str) -> bool:
     )
 
 
+def _post_cancelled_return(orch: "Orchestrator", claim: RetryClaim | None) -> None:
+    if claim is not None and orch._db.cancelled_return_matches(claim):
+        _maybe_post_thread_followup(
+            orch, claim.task_id, status=TaskStatus.CANCELLED, auto_revisit_spawned=False,
+        )
+
+
 def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str | None = None,
+              expected_claim: RetryClaim | None = None,
               recovery_owner: tuple[str, str, int] | None = None,
               after_recovery_cleanup: Callable[[], None] | None = None,
               after_recovery_parent_effect: Callable[[], None] | None = None,
@@ -4827,10 +4861,8 @@ def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str 
     tail_failed = False
     try:
         from datetime import datetime, timezone
-        # Idempotence guard: /cancel may have already taken this task to FAILED
-        # between Popen return and here. Don't resurrect a cancelled task back to
-        # COMPLETED just because the subprocess happened to finish cleanly before
-        # SIGTERM arrived.
+        # Fast rejection only. A live ordinary return must still win its
+        # conditional write after this read and before any terminal effects.
         if _is_already_terminal(orch, task_id):
             return False
         if recovery_owner is not None:
@@ -4842,6 +4874,16 @@ def _complete(orch: "Orchestrator", task_id: str, *, note: str, output_dir: str 
                 )
             if not committed:
                 return False
+        elif expected_claim is not None:
+            # Capture can observe a terminal row even if COMMIT subsequently
+            # fails. Only hand the batch to finally after a confirmed win.
+            captured = _RootWorktreeTransitions()
+            if task_id != expected_claim.task_id or not orch._db.complete_claimed_task(
+                expected_claim, note=note, output_dir=output_dir,
+                capture=_capture_root_worktree_transition(orch, task_id, '_complete', captured),
+            ):
+                return False
+            root_transitions = captured
         else:
             with _capture_root_worktree_transition(orch, task_id, '_complete', root_transitions):
                 orch._db.update_task(task_id, status=TaskStatus.COMPLETED, block_kind=None,

@@ -5,7 +5,7 @@ from runtime.infrastructure.thread_archive import after_thread_invocations_commi
 import hashlib
 import json
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
@@ -2669,6 +2669,60 @@ class TasksMixin:
             if row is None or tuple(row) != (claim.task_id, claim.assigned_agent, claim.current_session_id):
                 return False
         return True
+
+    @_synchronized
+    def complete_claimed_task(
+        self, claim: RetryClaim, *, note: str, output_dir: str | None,
+        capture: AbstractContextManager[None],
+    ) -> bool:
+        """Revalidate the ordinary result and capture only its own terminal write."""
+        if self._conn.in_transaction:
+            raise RuntimeError("ordinary completion requires its own writer")
+        with self._task_owner_mutation(claim.task_id):
+            if not self._retry_claim_matches(claim):
+                return False
+            with capture:
+                now = datetime.now(timezone.utc).isoformat()
+                with closing(self._conn.execute(
+                    """UPDATE tasks SET status='completed', block_kind=NULL, note=?,
+                              final_output_dir=?, completed_at=?, updated_at=?
+                         WHERE id=? AND status='in_progress' AND block_kind IS NULL
+                           AND cancelled_at IS NULL AND completed_at IS NULL
+                           AND assigned_agent=? AND current_session_id=?
+                           AND orchestration_step_count=?""",
+                    (note, output_dir, now, datetime.now(timezone.utc).isoformat(),
+                     claim.task_id, claim.assigned_agent, claim.current_session_id, claim.step),
+                )) as update:
+                    if update.rowcount != 1:
+                        return False
+            self._conn.commit()
+            return True
+
+    @_synchronized
+    def cancelled_return_matches(self, claim: RetryClaim) -> bool:
+        """Require the cancellation receipt for the live root that crossed Guard B."""
+        if (claim.status != TaskStatus.IN_PROGRESS or claim.block_kind is not None
+                or claim.cancelled_at is not None or not claim.current_session_id
+                or not claim.assigned_agent or type(claim.result_row_id) is not int):
+            return False
+        with closing(self._conn.execute(
+            """SELECT 1 FROM tasks t JOIN task_results r ON r.task_id=t.id
+                 WHERE t.id=? AND t.parent_task_id IS NULL AND t.status='cancelled'
+                   AND t.cancelled_at IS NOT NULL AND t.completed_at=t.cancelled_at
+                   AND t.block_kind IS NULL AND t.final_output_dir IS NULL
+                   AND t.assigned_agent=? AND t.current_session_id=? AND t.orchestration_step_count=?
+                   AND t.team=? AND t.revision_count=? AND t.active_chain IS ? AND t.active_fanout IS ?
+                   AND r.id=? AND r.agent=t.assigned_agent AND r.session_id=t.current_session_id
+                   AND r.status='completed'
+                   AND NOT EXISTS (SELECT 1 FROM task_results newer WHERE newer.task_id=t.id
+                                   AND newer.agent=r.agent AND newer.session_id=r.session_id AND newer.id>r.id)
+                   AND EXISTS (SELECT 1 FROM audit_log WHERE task_id=t.id AND action='task_cancelled')
+                   AND NOT EXISTS (SELECT 1 FROM audit_log WHERE task_id=t.id
+                                   AND action='thread_task_followup_enqueued')""",
+            (claim.task_id, claim.assigned_agent, claim.current_session_id, claim.step,
+             claim.team, claim.revision, claim.active_chain, claim.active_fanout, claim.result_row_id),
+        )) as rows:
+            return rows.fetchone() is not None
 
     def _retry_spawn_check(self, parent_id: str, children: list, claim: RetryClaim,
                            revision_delta: int = 0, revision_cap: int = 0,

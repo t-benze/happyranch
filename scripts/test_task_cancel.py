@@ -52,6 +52,25 @@ async def org_client(tmp_path: Path) -> AsyncIterator[OrgClient]:
             yield value
 
 
+@pytest.mark.parametrize("case,leaf", [
+    ("GuardB", False), ("D01", False), ("D02-put", False), ("D02-before", False),
+    ("D01-walk", False), ("F01-walk", False), ("F01-walk", True),
+    ("D02-drain", False), ("F01", False), ("F01", True), ("F02", False), ("F02", True),
+])
+@pytest.mark.parametrize("outer", [False, True])
+async def test_ordinary_return_cancel(
+    org_client: OrgClient, case: str, leaf: bool, outer: bool,
+) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, case, leaf, outer)
+
+
+@pytest.mark.parametrize("case", ["D01-foreign", "F01-foreign", "F01-replaced", "F01-rollback"])
+async def test_ordinary_return_refusal(org_client: OrgClient, case: str) -> None:
+    from scripts.task_cancel_returns import race
+    await race(*org_client, case, leaf=False, outer=True)
+
+
 def seed(org: OrgState, *, child_status: TaskStatus = TaskStatus.PENDING,
          child_block: BlockKind | None = None) -> None:
     org.db.insert_task(TaskRecord(id="TASK-parent", brief="Synthetic waiting manager",
