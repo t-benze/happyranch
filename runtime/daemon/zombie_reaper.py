@@ -262,9 +262,7 @@ def _sweep_org_zombies(
                                 expected_zombie_flagged_at=t.zombie_flagged_at,
                             )
                         elif policy_family == "legacy_or_none":
-                            # Unchanged v1/no-policy behavior.
-                            db.update_task(task_id, zombie_flagged_at=None)
-                            audit.log_zombie_cleared(task_id, agent)
+                            _clear_matching_zombie_flag(db, t)
                         # Malformed/mixed binding: the real consumer already
                         # failed closed; never clear through a legacy fallback.
                     # No orchestrator (unit-test context): leave flagged, retry
@@ -358,49 +356,70 @@ def _sweep_org_zombies(
 # Fingerprint consumption
 # ---------------------------------------------------------------------------
 
+def _clear_matching_zombie_flag(db: Database, task: TaskRecord) -> None:
+    """Consumption may have lost its owner or published after commit."""
+    with db._lock:
+        current = db.get_task(task.id)
+        if (current is not None and current.cancelled_at is None
+                and current.assigned_agent == task.assigned_agent
+                and current.current_session_id == task.current_session_id
+                and current.zombie_flagged_at == task.zombie_flagged_at
+                and current.zombie_flagged_at is not None):
+            db.update_task(task.id, zombie_flagged_at=None)
+            AuditLogger(db).log_zombie_cleared(task.id, task.assigned_agent or "unknown")
+
+
 def _consume_zombie_fingerprint(
     db: Database,
     task_id: str,
     fingerprint: dict,
-    task,
+    task: TaskRecord,
     orchestrator: Orchestrator,
 ) -> object:
     """Consume an orphaned task_result discovered by the ongoing zombie reaper.
 
-    Mirrors the Track A _sweep_on_startup orphaned-result consumption path:
-    build a CompletionReport from the task_result row and feed it to
-    _consume_completion_report (the same tail that run_step_impl uses for
-    normal completions).
+    As at startup, select the accepted recovery before ordinary effects.
+    Leave human-leaf bookkeeping with the common consumer below.
     """
-    from runtime.orchestrator.run_step import _consume_completion_report, _read_accepted_result
-    orphaned_report = _read_accepted_result(orchestrator, task_id, fingerprint)
+    from runtime.orchestrator.run_step import (
+        _consume_accepted_completion_recovery, _consume_completion_report,
+        _read_accepted_result, _recovery_diagnostic,
+    )
+    with db.coherent_read_view():
+        if (db.get_task(task_id) != task or task.cancelled_at is not None
+                or (fingerprint["task_id"], fingerprint["agent"], fingerprint["session_id"])
+                != (task_id, task.assigned_agent, task.current_session_id)):
+            return "lost_owner"
+        # An accepted session with a broken result join cannot become ordinary.
+        accepted = None
+        if db.fetch_one_readonly(
+            "SELECT 1 FROM task_completion_recoveries WHERE recovery_session_id=? AND state='callback_accepted'",
+            (task.current_session_id,),
+        ):
+            accepted = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=task.assigned_agent)
+            if accepted is None or accepted["id"] != fingerprint["id"]:
+                return "lost_owner"
+
+    orphaned_report = _read_accepted_result(orchestrator, task_id, accepted or fingerprint)
     if orphaned_report is None:
         return "lost_owner"
-    if orphaned_report.decision and orphaned_report.decision.escalation:
-        accepted = db.get_accepted_task_completion_recovery_result(task_id=task_id, agent=task.assigned_agent)
-        if accepted is not None:
-            if accepted["id"] != fingerprint["id"]:
-                return "lost_owner"
-            from runtime.orchestrator.run_step import _consume_accepted_completion_recovery
-            return _consume_accepted_completion_recovery(
-                orchestrator, task_id, orphaned_report, agent=task.assigned_agent,
-                session_id=task.current_session_id, result_row_id=accepted["id"])
+    structured = orphaned_report.decision and orphaned_report.decision.escalation
+    if accepted is not None and (
+        structured or (orphaned_report.status == "blocked" and orphaned_report.waiting_on_job_ids)
+        or _recovery_diagnostic(orchestrator, task, orphaned_report)
+    ):
+        return _consume_accepted_completion_recovery(
+            orchestrator, task_id, orphaned_report, agent=task.assigned_agent,
+            session_id=task.current_session_id, result_row_id=accepted["id"])
+    if structured:
         db.log_escalation_completion_once(orphaned_report, fingerprint["id"])
 
-    def bookkeeping() -> None:
-        current = db.get_task(task_id)
-        if (current is not None and current.assigned_agent == task.assigned_agent
-                and current.current_session_id == task.current_session_id
-                and current.zombie_flagged_at == task.zombie_flagged_at
-                and current.zombie_flagged_at is not None):
-            db.update_task(task_id, zombie_flagged_at=None)
-            AuditLogger(db).log_zombie_cleared(task_id, task.assigned_agent or "unknown")
     return _consume_completion_report(
         orchestrator, task_id, orphaned_report,
         result_row_id=fingerprint.get("id"),
         recovery_reentry=True,
         reclaim_terminal_worktree=False,
-        after_human_recovery=bookkeeping,
+        after_human_recovery=lambda: _clear_matching_zombie_flag(db, task),
     )
 
 

@@ -3180,8 +3180,12 @@ continuation evidence. No replay repairs missing proof or repeats notification.
 Root audit keys/task note remain closed; nonroot escalation retains FAILED to
 parent through its existing pre-hook route, without invented child K/V.
 
-Retained wait bytes (NULL, legacy empty string or strict distinct string list)
-are never rewritten. Every existing live stage and final boundary reads exact
+Policy readers leave retained wait bytes unchanged. Ordinary resume clears
+the current fields and records the IDs in the resume receipt. A later
+ordinary claim can clear [proven old residue](../specs/2026-05-28-task-blocked-by-job-design.md)
+without changing prior results or receipts. V1 checks wait history and
+outstanding jobs at evaluation and in the final writer. With either retained
+or NULL IDs every live v2 stage and final boundary reads exact
 terminal owned jobs AND all task-owned jobs, exhaustive validated
 `ProducerAdmissionStore.history_uncommitted()` including every older attempt,
 strict bound Pause root/control/journal and actual native-owner contradictions.

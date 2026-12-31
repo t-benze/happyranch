@@ -3051,8 +3051,22 @@ existing successor ID/status with a plain reason. Pending, running, delegated,
 job-blocked and escalated successors all count as live. Terminal intermediates
 do not hide later live successors. Once all successors are terminal, another
 revisit works normally; an eligible blocked/escalated successor can itself be revisited.
-`TasksMixin.insert_revisit_task` checks and inserts under one `BEGIN IMMEDIATE`
-transaction, inside the route's DB lock and origin Pause guard. Refusal inserts
+Content admission finishes before taking the locks. The final synchronous
+section takes the canonical roster before the origin Pause, move and database
+guards. The writer reloads selection and rechecks the flagged path, admitted
+brief, hold and child eligibility. The predecessor must have proven ordinary
+ownership even when terminal and exempt from closure. The same status rules
+apply to a native initiator with a validated version 3 `seq_source_wait_set`
+dependency mark, no live children and no running or held runs. The mark and memberships
+stay on the predecessor. The successor starts with ordinary ownership.
+Missing, conflicting or specialist ownership refuses the request before
+insertion. `insert_revisit_task_uncommitted`
+checks the live successor chain. One `BEGIN IMMEDIATE` transaction includes
+the new root, ownership, applicable creation receipt, both revisit links,
+eligible family closures and their citations. A cancellation that won first
+is classified as `failed-cancelled` and the terminal history stays frozen.
+Only a committed successor is published. Startup can recover a missed enqueue.
+Refusal inserts
 no task/audit row, changes no family state and consumes no Pause state. The CLI
 prints the structured refusal and exits 1. Thread dispatch with `resolves` creates
 an unlinked root under its separate blocked-predecessor/replay checks; delegated
@@ -3853,6 +3867,12 @@ Traps:
   ownership, and a natural pre-signal exit keeps its actual result. Non-JSON `jobs show` prints a non-null reason.
 
 ## Task Blocked By Job
+
+Ordinary park and resume each commit with their audit. The winning resume
+clears both current wait fields. Its receipt supplies the next prompt. Older
+residue can be cleared only in an independently winning ordinary claim with
+[matching evidence](../specs/2026-05-28-task-blocked-by-job-design.md).
+V1 still vetoes previous waits and active jobs even with NULL IDs.
 
 Authority-v2 eligibility treats retained wait IDs as history, not an active-wait
 veto. It strictly authenticates all owned terminal jobs, full all-attempt

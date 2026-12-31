@@ -1,5 +1,10 @@
 # Cancel-Race — Design Spec
 
+> **THR-461.** The [current ordinary writer contract](../agent-guides/contracts/task-orchestration.md#ordinary-interruptions-thr-461)
+> supersedes the split escalation example and cancellation status and wake
+> descriptions below. A cancellation commits the writer-selected open set
+> and its receipts together. The parent above the batch may wake after commit.
+
 > Pause boundary superseded by [2026-10-10-root-task-pause-resume.md](2026-10-10-root-task-pause-resume.md). Existing lifecycle, waiting and lineage meanings remain. A separate actual-root hold gates future commitment; committed sessions/results drain, deferred retries retain their owner, and unknown execution is not proof of quiescence. Cancel/stop/reject remain available. This annotation preserves the historical design below.
 
 **Date:** 2026-05-26
