@@ -10,7 +10,7 @@ forwarded unchanged to ``run_step`` and defaults to ``None`` when omitted.
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 if TYPE_CHECKING:
     from runtime.daemon.metrics import MetricsRegistry
+    from runtime.orchestrator.host_supervisor import AdmissionController
     from runtime.daemon.org_state import OrgState
 
 logger = logging.getLogger("happyranch.daemon.queue")
@@ -178,6 +179,8 @@ class TaskQueue:
             self._admission_lock, self._record_dequeue,
         )
         self._worker_tasks: list[asyncio.Task] = []
+        self._ready = asyncio.Event()
+        self._workers: AdmissionController | None = None
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
         self._native_work: set[_NativeWork] = set()
@@ -219,6 +222,7 @@ class TaskQueue:
                 return
             self._queue.put_nowait((slug, task_id, metadata))
             self._pending_counts[(slug, task_id)] += 1
+            self._ready.set()
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
 
@@ -421,10 +425,17 @@ class TaskQueue:
             # owner, without launching another native run during shutdown.
             if not self._stopping and not work.abandoned:
                 hb = asyncio.create_task(self._heartbeat(work))
-                work.run = loop.run_in_executor(
-                    None, work.call("run_step", slug, task_id, metadata),
-                )
-                await self._join_native(work, work.run)
+                # Long task runs (including host waits) must not exhaust
+                # the loop pool used by replies, retirement and heartbeat.
+                # Allocate only on actual demand and retire with the owner.
+                runner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="task-run")
+                try:
+                    work.run = loop.run_in_executor(
+                        runner, work.call("run_step", slug, task_id, metadata),
+                    )
+                    await self._join_native(work, work.run)
+                finally:
+                    runner.shutdown(wait=False)
         except BaseException as exc:
             work.failures.append(exc)
             logger.exception("native task %s/%s failed; retaining close barrier", slug, task_id)
@@ -468,16 +479,38 @@ class TaskQueue:
             work.abandoned = True
             raise
 
-    async def _worker_loop(self, dispatcher: _Dispatcher) -> None:
-        while not self._stopping:
-            item = await self._queue.get()
-            await self._consume(dispatcher, item)
+    async def _worker_loop(self, dispatcher: _Dispatcher, admission: AdmissionController) -> None:
+        def retired(_task: asyncio.Task | None = None) -> None:
+            admission.retire_task()
+            self._ready.set()
 
-    def start_workers(self, dispatcher: _Dispatcher, n: int = 6) -> None:
-        for _ in range(n):
-            self._worker_tasks.append(
-                asyncio.create_task(self._worker_loop(dispatcher))
-            )
+        while not self._stopping:
+            self._ready.clear()
+            with self._admission_lock:
+                item = (None if self._stopping or self._queue.empty()
+                        else admission.take_task(self._queue.get_nowait))
+            if item is None:
+                await self._ready.wait()
+                continue
+            # No await between removal and native registration. The existing
+            # queue-owned task survives cancellation of this dispatch loop.
+            work = self._submit(dispatcher, item)
+            if work is None:
+                self._queue.task_done()
+                retired()
+            else:
+                work.task.add_done_callback(retired)
+            await asyncio.sleep(0)
+
+    def start_workers(self, dispatcher: _Dispatcher, n: int = 6, *,
+                      admission: AdmissionController | None = None) -> None:
+        if admission is None:
+            from runtime.orchestrator.host_supervisor import AdmissionController
+            admission = AdmissionController(cap=n)
+        loop = asyncio.get_running_loop()
+        admission.bind_workers(n, lambda: loop.call_soon_threadsafe(self._ready.set))
+        self._workers = admission
+        self._worker_tasks.append(asyncio.create_task(self._worker_loop(dispatcher, admission)))
 
     def is_running(self) -> bool:
         with self._admission_lock:
@@ -500,6 +533,8 @@ class TaskQueue:
     def close_admission(self) -> None:
         with self._admission_lock:
             self._stopping = True
+            if self._workers is not None:
+                self._workers.close_workers()
 
     def assert_native_idle(self) -> None:
         with self._admission_lock:

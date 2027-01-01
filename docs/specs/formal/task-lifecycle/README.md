@@ -10,6 +10,22 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Live capacity (THR-465)
+
+Run the pinned [TLC recipe](#run-tlc) with module `LiveCapacity` and a fresh
+metadir per configuration. The fixed five tasks and five other leases let
+two more tasks race dequeue, grant, release, cancellation and one failed-429
+retry against either direction of the 6/13 and 8/11 change. `Publish` is the
+admission condition update after saving. `Dequeue` and `Grant` read that pair.
+`Failed429` releases the lease while retaining worker ownership.
+
+TLC 2.19 checked `capacity-current.cfg` with exit 0, 1164 generated states,
+438 distinct and depth 12. Both `capacity-split.cfg` (184 distinct) and
+`capacity-skip.cfg` (183 distinct) exited 12 at depth 6 with a seventh grant
+when publication splits or the task check at grant is omitted. The model
+abstracts FIFO, backend cleanup, disk, audit, timing and liveness. See also
+[eligible FIFO](../scoped-admission/README.md) and [retry classification](../executor-throttle-retry/README.md).
+
 ## Ordinary interruptions (THR-461)
 
 Run [the pinned TLC command](#run-tlc) with `-config ordinary-interruptions.cfg OrdinaryInterruptions`

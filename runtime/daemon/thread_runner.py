@@ -1928,7 +1928,7 @@ async def _run_invocation_owned(
             )
 
         # Layer-1 throttle audit surfacing (issue #85): the per-provider throttle
-        # in executors._run_command calls this on a slot wait or a 429 backoff.
+        # in executors._run_command calls this on a throttle-owned 429 backoff.
         # Additive action+payload via the existing insert_audit_log — no new
         # columns, no row-shape change. task_id carries the THR- scope id, exactly
         # as the other thread-scoped audit rows do.

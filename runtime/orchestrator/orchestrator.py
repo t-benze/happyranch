@@ -1577,7 +1577,7 @@ class Orchestrator:
             self._observe_memory_collection("launched", invocation=launch_observation)
 
         # Layer-1 throttle audit surfacing (issue #85): the per-provider throttle
-        # calls this on a slot wait or a throttle-owned 429 backoff.
+        # calls this on a throttle-owned 429 backoff.
         # Additive action+payload via the existing insert_audit_log — no new
         # columns, no row-shape change. Scoped to the task_id + agent in hand.
         def _on_throttle_event(action: str, payload: dict) -> None:

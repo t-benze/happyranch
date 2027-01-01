@@ -1754,52 +1754,42 @@ Resolution order:
 There is no `.env` support. `settings_customise_sources` drops dotenv and adds `YamlConfigSettingsSource`. The daemon home resolver is inlined in `config.py` as `_daemon_home` to keep `config` free of a daemon dependency. Do not confuse daemon-level `config.yaml` with each org's `<runtime>/orgs/<slug>/org/config.yaml`.
 
 The authenticated `GET|PUT /api/v1/orgs/{slug}/settings/daemon-capacity`
-resource is daemon-wide despite its Settings navigation context. It exposes and
-atomically stages exactly the paired `queue_workers` and
-`host_global_session_cap` values using an opaque revision under a process lock.
-PUT requires exactly one quoted strong `If-Match` revision header, both exact
-integers, a rationale, and environment-shadow
-confirmation when applicable. It preserves unrelated YAML, writes through a
-same-directory fsynced temporary file and atomic replace, and records the fixed
-honest actor `daemon-bearer-holder` in the existing `config:daemon_capacity`
-audit scope. One correlation identity links the durable pre-replace
-`daemon_capacity_config_write_authorized` row to exactly one honest terminal
-row: `daemon_capacity_config_succeeded`, `daemon_capacity_config_rejected`,
-`daemon_capacity_config_failed`, or
-`daemon_capacity_config_publication_uncertain`. Each row contains only the
-server-observed allow-listed prior/requested pair, known revisions, rationale,
-and safe provenance. Audit failure before replace leaves the original YAML
-untouched, and replace failure cannot produce an unaudited authoritative file.
-Once atomic replace succeeds, any directory-durability, read-back validation,
-response-snapshot, or temporary-cleanup failure returns the distinct
-`config_publication_uncertain` outcome: the new bytes are authoritative, so
-operators must reload and inspect them before retrying. The response reports
-temporary-artifact state as `absent`, `present`, or `unknown`; cleanup failure
-never fabricates absence or overrides publication. The writer never performs a
-second unaudited replacement as compensation.
+resource applies to every organization. The immutable startup pair is separate
+from `active`, raw `persisted_yaml` (null for absent keys) and the resolved
+`next_start` pair. Pending means that next start differs from active.
+`usage` counts busy task workers from dequeue through retirement, task-held
+leases and all leases. Workers waiting for a lease or backing off may have no
+lease. Subtract task leases from total leases to count other sessions.
+Unknown usage is null. `safety_cap` is null without an extra ceiling and four
+when enforcement is unavailable. `effective_admission_cap` includes that
+bound. The active producer envelope includes seven non-task workers.
 
-**Observed divergence from the "exactly one honest terminal row" description
-above — described, not resolved here.** When the terminal audit insert itself
-fails after a successful atomic replace, the shipped behaviour records the
-durable `daemon_capacity_config_write_authorized` row and *no* terminal row at
-all, returning `config_publication_uncertain`
-(`tests/daemon/test_routes_settings.py::test_daemon_capacity_terminal_success_audit_failure_is_publication_uncertain`
-asserts the audit rows are exactly `["daemon_capacity_config_write_authorized"]`).
-Terminal audit completion is therefore **not guaranteed**, and nothing may
-assert that a rationale "is recorded in the audit entry". This note records the
-divergence between the description and the tested behaviour; it does not change
-backend auditing and does not assert that the two agree. The browser capacity
-panel's copy is qualified accordingly: it states that the reason is *included
-in the save request* and that auditing is addressed org-locally and
-bearer-attributed with terminal completion not guaranteed.
-The shared daemon bearer is required; it proves possession only and cannot be
-attributed to a verified person. Save is next-restart-only and cannot resize
-the startup worker or HostSessionSupervisor snapshots.
-The read model reports the startup supervisor's runtime-derived producer
-envelope/components and capability-derived effective admission cap/reason.
-A host cap below the envelope remains valid and warns about intentional
-backpressure; a cap above it warns that unused admission capacity creates no
-additional producers.
+PUT requires one quoted strong `If-Match`, both positive integers and a
+screened rationale. Legacy writes only stage YAML and still require
+`confirm_environment_shadow` when overridden. Live writes require
+`live_apply_supported`, no environment shadow, `apply_live: true`,
+`expected_active` and `expected_saved` (the reviewed next start). When
+pending, require `confirm_pending: true` and `pending_action` of `activate`
+for the exact saved pair or `replace` for a different pair. Otherwise omit
+both fields. A stale revision or pair returns 409, including after activation
+without a revision change. Live refusals never fall back to staging.
+
+The process lock serializes reads and writes. The addressed org records
+`daemon_capacity_config_write_authorized` under `config:daemon_capacity`
+as `daemon-bearer-holder` before atomic replacement. This identifies bearer
+possession only. The correlation ID ties prior and requested values and
+revisions to the terminal outcome when recorded. The writer preserves
+unrelated YAML, fsyncs the temporary file, replaces, fsyncs the directory
+and verifies bytes and values. Live publication then changes both admission
+limits together. File and audit I/O stay outside the admission lock.
+
+Before replacement a failure leaves both states unchanged. After replacement
+a verification failure can leave saved data ahead of live limits. Later
+readback or terminal audit failures can leave both changed and only the
+authorization audit. Treat `config_publication_uncertain` and lost replies
+as unresolved. Inspect temporary artifact state when returned, reload both
+pairs and review before any deliberate retry. There is no compensating write
+or automatic replay. A matching read establishes current state only.
 
 **Frontend numeric limitation (NOT a contract change).** The browser editor
 refuses operator input outside `Number.MAX_SAFE_INTEGER` and withholds any
@@ -1822,43 +1812,38 @@ representation, and is a separate decision.
 | `HAPPYRANCH_PERMISSION_MODE` | `auto` | Claude Code permission mode |
 | `HAPPYRANCH_PROTOCOL_DIR` | `protocol` | Retired compatibility value; non-default overrides refuse startup |
 | `HAPPYRANCH_MAX_ORCHESTRATION_STEPS` | `50` | Legacy accepted setting; inert (not an execution limit) |
-| `HAPPYRANCH_QUEUE_WORKERS` | `6` | Daemon-wide `run_step` worker slots; must be greater than 0; restart required |
-| `HAPPYRANCH_HOST_GLOBAL_SESSION_CAP` | `13` | Healthy enforcement-capable daemon-wide host-session admission cap; capability fallbacks remain conservative; restart required |
+| `HAPPYRANCH_QUEUE_WORKERS` | `6` | Startup task limit. An environment override prevents live Apply. |
+| `HAPPYRANCH_HOST_GLOBAL_SESSION_CAP` | `13` | Startup session limit. An environment override prevents live Apply. |
 | `HAPPYRANCH_SESSION_TIMEOUT_SECONDS` | `1800` | Global agent-session timeout default |
-| `HAPPYRANCH_EXECUTOR_CEILING_DEFAULT` | `8` | Per-provider concurrent-launch ceiling (issue #85); must be greater than 0 |
+| `HAPPYRANCH_EXECUTOR_CEILING_DEFAULT` | `8` | Ignored legacy positive integer |
 | `HAPPYRANCH_EXECUTOR_LAUNCH_SPACING_SECONDS` | `1.5` | Minimum interval between same-provider launches; `0` disables spacing |
 | `HAPPYRANCH_ORG_SLUG` | unset | Default org slug for per-org CLI commands |
 
-`executor_ceiling_overrides` (a `dict[str,int]`, e.g. `{"codex": 12}`) and `executor_rate_limit_backoff_seconds` (a `list[int]`, default `[5, 15, 45]`) are list/dict-shaped, so they are set via `config.yaml` rather than a scalar env var. See [Executor Throttle](#executor-throttle).
+Legacy overrides and retry schedules accept YAML or JSON environment values.
 
 Slug resolution for per-org commands: explicit `--org <slug>` > `HAPPYRANCH_ORG_SLUG` > auto-infer only when exactly one org exists > error. Container-level commands such as `happyranch init`, `happyranch use`, and `happyranch orgs ...` take no `--org`.
 
 ## Executor Throttle
 
-A process-wide, **per-provider** throttle (`runtime/orchestrator/throttle.py`, issue #85) limits concurrency and spaces launches across task, thread, wake, schedule and dream workers. The supervisor and executors share the throttle. Claude delegates to `executors._run_command`. Custom adapters own separate self-launch, communication, parsing and throttle code in `CustomAdapterExecutor.run`, so common-helper evidence does not cover the custom body. See [ADR 0001](../adr/0001-per-provider-executor-throttle.md).
+The shared [throttle](../adr/0001-per-provider-executor-throttle.md)
+spaces launches per provider key across producers. No provider has a separate
+concurrency limit. Built-ins and custom adapters use the same spacing and
+retry rules. Both `executor_ceiling_default` and `executor_ceiling_overrides`
+still parse from YAML and environment but have no effect.
 
-Each contained attempt acquires its provider slot and honors spacing after
-backend preparation and cancel-control registration, before final validation,
-commitment and `backend.launch`. Threads also revalidate with `before_fifo()`.
-The supervisor owns retry bookkeeping. The executor reuses the
-admission without another throttle wait between spawn and stdin. The slot stays held
-through backend cleanup and releases on every return, failure or typed deferral,
-before supervisor-owned 429 backoff/re-admission with a fresh handle. The
-supervisor checks for cancellation or shutdown again before final validation
-and launch. `on_started` remains after bind. This does not make filesystem/audit I/O or OS
-scheduling a hard stdin timing guarantee. Honest passthrough and direct self-launch
-retain their executor-owned throttle and existing retry semantics.
+`executor_launch_spacing_seconds` defaults to 1.5. Zero disables spacing.
+Contained attempts space once after preparation and registration, before
+final validation, commitment and spawn. Thread checks include `before_fifo()`.
+The executor reuses that decision before stdin. Passthrough and direct
+self-launch space in the executor. Independent keys have independent clocks.
 
-Keyed by provider string (`claude | codex | opencode | pi | ...`), so saturating one provider never blocks another:
-
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `executor_ceiling_default` | `8` | Per-provider `BoundedSemaphore` size; max concurrent subprocesses for one provider across both pools. Must be > 0. |
-| `executor_ceiling_overrides` | `{}` | Per-provider ceiling override (config.yaml), e.g. `{"codex": 12}`. |
-| `executor_launch_spacing_seconds` | `1.5` | Minimum interval between same-provider launches. `0` disables. Cross-provider launches are never spaced against each other. |
-| `executor_rate_limit_backoff_seconds` | `[5, 15, 45]` | On a rate limit in a **failed** launch (the retry is gated on `rate_limited and not success`, so a successful session is never relaunched) the launch releases its slot, sleeps `backoff[attempt]`, re-acquires, and retries. After the schedule is exhausted the task is marked terminal FAILED under normal failure handling; no daemon successor is spawned. `[]` disables retries. |
-
-Rate-limit detection is normalized: `_run_command` sets `ExecutorResult.rate_limited` from `is_rate_limit_signature(...)` and the classifier prefers that field over its legacy string heuristic. Two additive audit actions surface the activity through the existing `insert_audit_log` (no schema change): `executor_slot_wait` (`{provider, wait_seconds, ceiling}`) when a launch waited for a slot, and `executor_rate_limit_backoff` (`{provider, attempt, backoff_seconds}`) for each 429 backoff handled by the throttle. The supervisor does not emit this event when it retries a contained launch.
+`executor_rate_limit_backoff_seconds` defaults to `[5, 15, 45]`. An empty
+list disables retries. Only failed rate limits retry. Successful output
+containing rate text never triggers replay. Supervised attempts finish and
+release the lease before backoff, then reacquire with the original enqueue
+age and a new handle. Direct throttle-owned backoff emits
+`executor_rate_limit_backoff`. There are no new `executor_slot_wait` events.
+The existing recovery, draft, custom override and subthread exclusions remain.
 
 The configured schedule remains the default for ordinary invocations. The
 bounded THR-247 Codex completion-recovery path alone opts out per invocation
@@ -1868,7 +1853,7 @@ not alter global throttle settings, ordinary invocation retries, admission, or
 rate-limit diagnostics; the honest-passthrough fallback likewise uses its
 existing empty executor-throttle backoff for that one provider execution.
 
-The list/dict-shaped keys (`executor_ceiling_overrides`, `executor_rate_limit_backoff_seconds`) are set via `config.yaml`; the scalar keys also accept `HAPPYRANCH_`-prefixed env vars.
+Use JSON for list or mapping values supplied by `HAPPYRANCH_` environment variables.
 
 ## Metrics Persistence (THR-066)
 

@@ -1,4 +1,4 @@
-"""Paired, next-restart-only daemon capacity configuration.
+"""Audited daemon capacity staging and explicit paired live Apply.
 
 This module deliberately owns only ``queue_workers`` and
 ``host_global_session_cap``.  It is not a generic YAML editing surface.
@@ -102,17 +102,17 @@ def _read(path: Path) -> tuple[bytes | None, dict[str, Any]]:
 
 
 def _env_shadowed() -> list[str]:
-    return [key for key in CAPACITY_KEYS if f"HAPPYRANCH_{key.upper()}" in os.environ]
+    names = {name.lower() for name in os.environ}
+    return [key for key in CAPACITY_KEYS if f"happyranch_{key}" in names]
 
 
-def snapshot(
-    path: Path,
-    running: Settings,
-    *,
-    capacity_context: dict[str, Any] | None = None,
-    capability_reason: str | None = None,
-) -> dict[str, Any]:
-    capacity_context = capacity_context or {
+CapacityContext = dict[str, Any] | Callable[[], dict[str, Any]] | None
+
+
+def _context(running: Settings, context: CapacityContext, capability_reason: str | None) -> dict[str, Any]:
+    if callable(context):
+        return context()
+    return context or {
         "producer_envelope": running.queue_workers + 7,
         "producer_components": {
             "task_workers": running.queue_workers,
@@ -124,17 +124,43 @@ def snapshot(
         "effective_admission_cap": running.host_global_session_cap,
         "effective_admission_reason": capability_reason or "Capability state unavailable.",
     }
-    raw, mapping = _read(path)
+
+
+def _resolved(mapping: dict[str, Any], shadowed: list[str]) -> dict[str, int]:
+    # A source launch can pin its startup YAML. Resolve absent keys from
+    # defaults and present ones from this locked read, never that old pin.
+    try:
+        values = Settings(**{
+            key: mapping.get(key, Settings.model_fields[key].default)
+            for key in CAPACITY_KEYS if key not in shadowed
+        })
+    except Exception as exc:
+        raise CapacityConfigError("config_parse_failed", "invalid saved capacity") from exc
+    return {key: getattr(values, key) for key in CAPACITY_KEYS}
+
+
+def snapshot(
+    path: Path,
+    running: Settings,
+    *,
+    capacity_context: CapacityContext = None,
+    capability_reason: str | None = None,
+) -> dict[str, Any]:
+    with _LOCK:
+        raw, mapping = _read(path)
+        context = _context(running, capacity_context, capability_reason)
+        shadowed = _env_shadowed()
+        next_start = _resolved(mapping, shadowed)
     persisted = {key: mapping.get(key) for key in CAPACITY_KEYS}
-    shadowed = _env_shadowed()
-    next_start = {
-        key: getattr(Settings(), key) if key in shadowed else mapping.get(key, getattr(Settings(), key))
-        for key in CAPACITY_KEYS
-    }
     running_pair = {key: getattr(running, key) for key in CAPACITY_KEYS}
-    pending = next_start != running_pair
+    active = context.get("active") or running_pair
+    pending = next_start != active
     return {
         "running_at_daemon_start": running_pair,
+        "live_apply_supported": context.get("live_apply_supported", False),
+        "active": active,
+        "usage": context.get("usage"),
+        "safety_cap": context.get("safety_cap"),
         "running_provenance": "Resolved when the HappyRanch service started",
         "persisted_yaml": persisted,
         "next_start": next_start,
@@ -144,10 +170,10 @@ def snapshot(
             "Restarting HappyRanch will not make the saved value take effect."
             if shadowed else None
         ),
-        "producer_envelope": capacity_context["producer_envelope"],
-        "producer_components": capacity_context["producer_components"],
-        "effective_admission_cap": capacity_context["effective_admission_cap"],
-        "effective_admission_reason": capacity_context["effective_admission_reason"],
+        "producer_envelope": context["producer_envelope"],
+        "producer_components": context["producer_components"],
+        "effective_admission_cap": context["effective_admission_cap"],
+        "effective_admission_reason": context["effective_admission_reason"],
         "revision": _revision(raw),
         "restart_required": pending,
         "restart_pending": pending,
@@ -267,22 +293,16 @@ def save(
     rationale: str,
     confirm_environment_shadow: bool,
     audit: Callable[[str, dict[str, Any]], None],
-    capacity_context: dict[str, Any] | None = None,
+    capacity_context: CapacityContext = None,
     correlation_id: str | None = None,
     capability_reason: str | None = None,
+    apply_live: bool = False,
+    expected_active: dict[str, int] | None = None,
+    expected_saved: dict[str, int] | None = None,
+    pending_action: str | None = None,
+    confirm_pending: bool = False,
+    publish: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
-    capacity_context = capacity_context or {
-        "producer_envelope": running.queue_workers + 7,
-        "producer_components": {
-            "task_workers": running.queue_workers,
-            "thread_workers": 4,
-            "dream_workers": 1,
-            "wake_workers": 1,
-            "schedule_workers": 1,
-        },
-        "effective_admission_cap": running.host_global_session_cap,
-        "effective_admission_reason": capability_reason or "Capability state unavailable.",
-    }
     with _LOCK:
         transaction = _PublicationTransaction()
         requested = {"queue_workers": queue_workers, "host_global_session_cap": host_global_session_cap}
@@ -314,15 +334,38 @@ def save(
         current_revision = _revision(old_raw)
         prior = {key: mapping.get(key) for key in CAPACITY_KEYS}
         base_event.update(prior=prior, revision_before=current_revision)
+
+        def reject(code: str, message: str) -> None:
+            try:
+                _emit_audit(audit, "daemon_capacity_config_rejected",
+                            {**base_event, "outcome": "rejected", "error_class": code})
+            except Exception as exc:
+                raise CapacityConfigError("audit_failed", "audit persistence failed; capacity configuration was not changed") from exc
+            raise CapacityConfigError(code, message)
+
         if current_revision != expected_revision:
-            exc = CapacityConfigError("stale_revision", "capacity configuration changed; reload the latest snapshot")
-            _emit_audit(audit, "daemon_capacity_config_rejected", {**base_event, "outcome": "rejected", "error_class": exc.code})
-            raise exc
+            reject("stale_revision", "capacity configuration changed; reload the latest snapshot")
         shadowed = _env_shadowed()
-        if shadowed and not confirm_environment_shadow:
-            exc = CapacityConfigError("environment_confirmation_required", "confirm environment precedence before staging YAML")
-            _emit_audit(audit, "daemon_capacity_config_rejected", {**base_event, "outcome": "rejected", "error_class": exc.code})
-            raise exc
+        if apply_live:
+            context = _context(running, capacity_context, capability_reason)
+            if publish is None or not context.get("live_apply_supported"):
+                reject("live_apply_unavailable", "live capacity is unavailable")
+            if shadowed:
+                reject("environment_shadowed", "environment overrides prevent live Apply")
+            saved = _resolved(mapping, shadowed)
+            active = context["active"]
+            base_event.update(active_before=active, saved_before=saved, apply_live=True,
+                              pending_action=pending_action)
+            if expected_active != active or expected_saved != saved:
+                reject("stale_revision", "reviewed capacity changed; reload the latest snapshot")
+            if active != saved:
+                choice = "activate" if requested == saved else "replace"
+                if pending_action != choice or not confirm_pending:
+                    reject("pending_confirmation_required", "review and confirm the pending capacity choice")
+            elif pending_action is not None or confirm_pending:
+                reject("unexpected_pending_action", "no pending capacity change")
+        elif shadowed and not confirm_environment_shadow:
+            reject("environment_confirmation_required", "confirm environment precedence before staging YAML")
         candidate = dict(mapping)
         candidate.update(queue_workers=queue_workers, host_global_session_cap=host_global_session_cap)
         try:
@@ -390,7 +433,12 @@ def save(
         except Exception as exc:
             raise CapacityConfigError("config_write_failed", "capacity configuration replacement failed") from exc
         try:
-            result = snapshot(path, running, capacity_context=capacity_context)
+            if apply_live:
+                publish(**requested)
+            result = snapshot(path, running, capacity_context=capacity_context, capability_reason=capability_reason)
+            if (result["revision"] != after_revision or
+                    (apply_live and (result["active"] != requested or result["next_start"] != requested))):
+                raise RuntimeError("capacity changed during readback")
         except Exception as exc:
             # The replace and immediate verification succeeded, but the
             # mutation transaction does not end until its response snapshot
@@ -413,7 +461,8 @@ def save(
                 "capacity configuration was published, but its terminal audit receipt could not be persisted; reload and inspect before retrying",
                 artifact_state="absent",
             ) from exc
-        result["message"] = "Saving does not change running sessions."
+        result["message"] = ("Capacity applied and saved." if apply_live
+                             else "Saving does not change running sessions.")
         transaction.advance(_PublicationState.SNAPSHOT_COMPLETE, _PublicationState.RETURNED)
         return result
 

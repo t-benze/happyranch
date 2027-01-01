@@ -2,11 +2,11 @@
 
 > **Contained launch ordering (#1307, THR-433).** After the existing
 > ownership/integrity/prepare/cancel-register/ownership gates, task, thread,
-> wake, schedule and dream sessions on a real backend acquire provider
-> capacity and honor spacing before final validation, commitment and spawn.
+> wake, schedule and dream sessions on a real backend honor provider
+> spacing before final validation, commitment and spawn.
 > Threads also run `before_fifo()`. An attempt-scoped throttle binding
 > lets the executor communicate without repeating those gates
-> after spawn. Capacity spans backend cleanup and releases on abandon, veto,
+> after spawn. The host lease spans backend cleanup and releases on abandon, veto,
 > failure and success, before supervisor-owned 429 sleep/re-admission. A terminal
 > winner observed after admission or caller-owned commitment abandons pending
 > containment without launching. Commitment-to-bind races retain the existing
@@ -93,15 +93,26 @@ hard limits); a future Windows backend uses Job Objects (job-wide limits,
 kill-on-close) without changing callers. Windows is **not implemented or
 advertised** in any current slice.
 
-The controlled capacity rollout uses restart-required daemon settings:
-`queue_workers=6` and `host_global_session_cap=13`. A healthy backend that
-guarantees enforcement exposes all 13 producer slots (6 task + 4 thread +
-dream + wake + schedule). The Linux shadow 11 remains non-binding; macOS and
-no-enforcement/degraded selection remain conservatively bound to 4. Reload
-never resizes the live worker pool or supervisor policy. Paired rollback is
-`queue_workers=4` plus `host_global_session_cap=11`, followed by a controlled
-restart; FIFO admission and terminal cleanup drain excess work without
-residue or stranded leases.
+## Live admission (THR-465 and #2314)
+
+Defaults remain six task workers and thirteen host sessions. The four thread
+workers and one each for dream, wake and schedule share that host budget.
+An explicit [Apply](../agent-guides/runtime-and-configuration.md) publishes
+one pair after durable verification. Ordinary legacy saves stage only.
+Fifteen is a valid configured total. The non-binding Linux shadow and the
+binding four-session fallback remain unchanged.
+
+`AdmissionController` serializes publication, actual queue removal and host
+grant under one condition. The task queue allocates work on demand and
+retains its native owners. Long task runs leave the default pool available
+for reply work. Busy workers include host wait and retry backoff. At every
+grant, including the first after dequeue and each retry, task leases must
+fit the current task budget as well as the effective host limit. The first
+eligible ticket can proceed past a blocked task. Publication wakes both
+queues. Reductions leave current owners alone until usage drops strictly
+below the applicable limit. No provider semaphore restricts a ready reply.
+Spacing, cancellation, admission holds and single-owner retries still apply.
+No throughput or process scheduling order is guaranteed.
 
 **Load-bearing ordering invariants** (enforced by the supervisor core, honored
 by every later wiring slice):

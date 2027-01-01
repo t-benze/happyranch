@@ -621,13 +621,20 @@ class AdmissionController:
         self,
         *,
         cap: int,
+        safety_cap: int | None = None,
         gates: Sequence[PressureGate] = (),
         monotonic: Callable[[], float] = time.monotonic,
         max_retained_samples: int = _MAX_RETAINED_SAMPLES,
     ) -> None:
         if cap < 1:
             raise ValueError("cap must be >= 1")
-        self._cap = cap
+        self._session_limit = cap
+        self._safety_cap = safety_cap
+        self._cap = min(cap, safety_cap) if safety_cap is not None else cap
+        self._task_limit: int | None = None
+        self._wake_tasks: Callable[[], None] | None = None
+        self._busy_tasks = 0
+        self._task_leases: set[int] = set()
         self._gates = list(gates)
         self._monotonic = monotonic
         self._max_retained_samples = max_retained_samples
@@ -653,6 +660,62 @@ class AdmissionController:
         self._cancelled_queued_total = 0
 
     # ── stats ─────────────────────────────────────────────────────
+
+    def bind_workers(self, limit: int, wake: Callable[[], None]) -> None:
+        with self._cv:
+            if self._task_limit is not None or limit < 1 or self._shutdown:
+                raise RuntimeError("task admission unavailable")
+            self._task_limit, self._wake_tasks = limit, wake
+
+    def take_task(self, dequeue: Callable[[], Any]) -> Any:
+        """The queue holds its publication lock. Only the synchronous pop runs here."""
+        with self._cv:
+            if self._shutdown or self._wake_tasks is None or self._busy_tasks >= self._task_limit:
+                return None
+            item = dequeue()
+            self._busy_tasks += 1
+            return item
+
+    def retire_task(self) -> None:
+        with self._cv:
+            if not self._busy_tasks:
+                raise RuntimeError("task admission underflow")
+            self._busy_tasks -= 1
+
+    def close_workers(self) -> None:
+        with self._cv:
+            self._wake_tasks = None
+
+    def capacity(self) -> dict[str, Any]:
+        with self._cv:
+            return {
+                "live_apply_supported": self._wake_tasks is not None and not self._shutdown,
+                "active": {
+                    "queue_workers": self._task_limit,
+                    "host_global_session_cap": self._session_limit,
+                } if self._task_limit is not None else None,
+                "usage": {
+                    "busy_tasks": self._busy_tasks,
+                    "task_sessions": len(self._task_leases),
+                    "total_sessions": self._active,
+                } if self._task_limit is not None else None,
+                "safety_cap": self._safety_cap,
+                "effective_admission_cap": self._cap,
+            }
+
+    def apply_capacity(self, queue_workers: int, host_global_session_cap: int) -> None:
+        # Both FIFO decisions read these fields under this same condition.
+        # No file, audit, queue callback or worker join under the condition.
+        with self._cv:
+            wake = self._wake_tasks
+            if self._shutdown or wake is None or min(queue_workers, host_global_session_cap) < 1:
+                raise RuntimeError("live capacity unavailable")
+            self._task_limit = queue_workers
+            self._session_limit = host_global_session_cap
+            self._cap = (min(self._session_limit, self._safety_cap)
+                         if self._safety_cap is not None else self._session_limit)
+            self._cv.notify_all()
+        wake()
 
     def cap(self) -> int:
         return self._cap
@@ -821,6 +884,8 @@ class AdmissionController:
                             move_identity=(request.org, request.agent_id, request.logical_id),
                         )
                         self._ownerships[lease_id] = ctx
+                        if request.invocation_kind == "task":
+                            self._task_leases.add(lease_id)
                         lease = AdmissionLease(self, ctx)
                         lease._lease_id = lease_id
                         self._refresh_locked(custom, accountant_locked=True)
@@ -860,7 +925,14 @@ class AdmissionController:
             scopes = tuple(scope for verdict in verdicts for scope in verdict.blocking_scopes)
             verdict = next((v for v in verdicts if not v.admit), None)
             queued.stall_reason, queued.blocking_scopes = verdict.reason if verdict else None, scopes
-            if verdict is None and selected is None:
+            # A dequeue is not a grant. Recheck even a first-lease waiter
+            # already in this FIFO when a smaller task limit was published.
+            task_full = (queued.request.invocation_kind == "task"
+                         and self._task_limit is not None
+                         and len(self._task_leases) >= self._task_limit)
+            if verdict is None and task_full:
+                queued.stall_reason = "task_capacity_full"
+            elif verdict is None and selected is None:
                 selected = queued
             for cause, detail in zip(causes, details):
                 if cause.scope.covers(queued.request):
@@ -883,6 +955,7 @@ class AdmissionController:
             # re-acquire never collides with a stale record.
             if lease._lease_id is not None:
                 self._ownerships.pop(lease._lease_id, None)
+                self._task_leases.discard(lease._lease_id)
             self._refresh_locked()
             self._cv.notify_all()
 
@@ -1791,9 +1864,8 @@ class HostSessionSupervisor:
         self._capability_lock = threading.Lock()
         self._residue = residue or ResidueAccountant(policy=policy, monotonic=monotonic)
         self._admission = admission or AdmissionController(
-            cap=policy.effective_cap(
-                enforcement_guaranteed=enforcement_guaranteed(self.probe())
-            ),
+            cap=policy.global_session_cap,
+            safety_cap=None if enforcement_guaranteed(self.probe()) else policy.macos_binding_cap.value,
             gates=(self._residue,),
             monotonic=monotonic,
             max_retained_samples=max_retained_samples,
@@ -2616,7 +2688,9 @@ class HostSessionSupervisor:
                 reason = ("shutdown" if admission._shutdown else
                           "capacity_full" if head is not None and admission._active >= admission._cap else
                           head.stall_reason if head is not None else None)
-                global_reason = reason if reason in ("shutdown", "capacity_full") or (head and not head.blocking_scopes) else None
+                global_reason = reason if reason in ("shutdown", "capacity_full") or (
+                    head and not head.blocking_scopes and reason != "task_capacity_full"
+                ) else None
                 record_id = head.request.logical_id if head is not None else None
                 now = admission._monotonic()
                 oldest_wait = max(0.0, now - head.enqueued_at) if head is not None else 0.0
