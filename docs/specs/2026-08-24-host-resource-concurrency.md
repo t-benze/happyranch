@@ -103,9 +103,25 @@ Fifteen is a valid configured total. The non-binding Linux shadow and the
 binding four-session fallback remain unchanged.
 
 `AdmissionController` serializes publication, actual queue removal and host
-grant under one condition. The task queue allocates work on demand and
-retains its native owners. Long task runs leave the default pool available
-for reply work. Busy workers include host wait and retry backoff. At every
+grant under one condition. Each pop requires busy workers below both the
+configured task limit and the current task lease count plus six. This allows
+the default six to prepare or wait even before the first grant. Actual
+grants wake the pump and expand this window, so ready tasks can fill a
+larger host. With a four-session fallback, at most ten task workers are
+admitted from an empty start, regardless of backlog. Host wait, scoped
+holds and retry backoff can occupy the window. Counts may remain above
+the new threshold after lease release or shrink until owners retire.
+
+The single pump starts a private thread on demand with a no-op outside
+both locks. It rechecks admission before removing the FIFO head. If a
+limit changes meanwhile, the pump can retain one idle thread. A refused
+start leaves pending counts, metadata and order intact and retries after
+100 ms. Even a late no-op cannot deliver work. Preparation, run and
+retirement reuse the same worker, leaving the default pool for replies.
+An uncertain dispatcher submission keeps its busy slot and native close
+barrier. It cannot be replayed or treated as a returned run.
+
+At every
 grant, including the first after dequeue and each retry, task leases must
 fit the current task budget as well as the effective host limit. The first
 eligible ticket can proceed past a blocked task. Publication wakes both

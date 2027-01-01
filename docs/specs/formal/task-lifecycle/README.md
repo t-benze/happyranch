@@ -19,10 +19,17 @@ retry against either direction of the 6/13 and 8/11 change. `Publish` is the
 admission condition update after saving. `Dequeue` and `Grant` read that pair.
 `Failed429` releases the lease while retaining worker ownership.
 
-TLC 2.19 checked `capacity-current.cfg` with exit 0, 1164 generated states,
-438 distinct and depth 12. Both `capacity-split.cfg` (184 distinct) and
-`capacity-skip.cfg` (183 distinct) exited 12 at depth 6 with a seventh grant
-when publication splits or the task check at grant is omitted. The model
+The pump has one idle, ready or refused startup state. The model scales
+the six-worker allowance beyond task leases to one for two competing IDs.
+A refused start leaves the original item queued. A successful start still
+requires room at dequeue. An uncertain submission remains busy and owned.
+
+TLC 2.19 checked `capacity-current.cfg` with exit 0, 2184 generated states,
+848 distinct and depth 14. Both `capacity-split.cfg` (482 distinct) and
+`capacity-skip.cfg` (434 distinct) exited 12 at depth 8 with a seventh grant
+when publication splits or the task check at grant is omitted. In a scratch
+copy of the current config, setting `DropOnRefusal = TRUE` violated
+`KeepPending` at depth 2 (6 distinct, exit 13). The model
 abstracts FIFO, backend cleanup, disk, audit, timing and liveness. See also
 [eligible FIFO](../scoped-admission/README.md) and [retry classification](../executor-throttle-retry/README.md).
 

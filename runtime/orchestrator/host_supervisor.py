@@ -667,10 +667,23 @@ class AdmissionController:
                 raise RuntimeError("task admission unavailable")
             self._task_limit, self._wake_tasks = limit, wake
 
+    def _can_take_task_locked(self) -> bool:
+        # Allow the default six workers to prepare or wait without leases.
+        # Only actual task grants expand this window, even if both settings
+        # are huge. Shrink and release never evict existing owners.
+        return (not self._shutdown and self._wake_tasks is not None
+                and self._task_limit is not None and self._busy_tasks < self._task_limit
+                and self._busy_tasks < len(self._task_leases) + 6)
+
+    def can_take_task(self) -> bool:
+        """Advisory only, before starting a native worker outside both locks."""
+        with self._cv:
+            return self._can_take_task_locked()
+
     def take_task(self, dequeue: Callable[[], Any]) -> Any:
         """The queue holds its publication lock. Only the synchronous pop runs here."""
         with self._cv:
-            if self._shutdown or self._wake_tasks is None or self._busy_tasks >= self._task_limit:
+            if not self._can_take_task_locked():
                 return None
             item = dequeue()
             self._busy_tasks += 1
@@ -890,9 +903,17 @@ class AdmissionController:
                         lease._lease_id = lease_id
                         self._refresh_locked(custom, accountant_locked=True)
                         self._cv.notify_all()
-                        return lease
+                        wake = self._wake_tasks if request.invocation_kind == "task" else None
+                        break
                 remaining = None if deadline is None else max(0, deadline - self._monotonic())
                 self._cv.wait(remaining)
+        if wake is not None:
+            # Never let a closing worker loop strand an already granted lease.
+            try:
+                wake()
+            except RuntimeError:
+                logger.exception("task grant wake failed")
+        return lease
 
     def _refresh_locked(self, custom: list[GateVerdict] | None = None, *,
                         accountant_locked: bool = False) -> _QueuedRequest | None:
@@ -1955,11 +1976,11 @@ class HostSessionSupervisor:
         count remain unchanged. A failure abandons the prepared handle and
         follows normal finalization/release without calling ``backend.launch``.
 
-        ``prelaunch_wrapper`` optionally acquires provider capacity/spacing
-        after the post-registration ownership gate, before final validation
-        and launch commitment. It holds capacity through attempt cleanup and
-        releases before the supervisor's 429 backoff/re-admission. Admission
-        exceptions abandon the pending handle and escape unchanged.
+        ``prelaunch_wrapper`` optionally spaces provider launches after the
+        post-registration ownership gate, before final validation and launch
+        commitment. Only the host lease spans cleanup and releases before
+        429 backoff and re-admission. Spacing exceptions abandon the pending
+        handle and escape unchanged.
 
         ``allow_retries`` is a per-invocation override for the configured
         retry schedule.  It defaults to ``True`` so ordinary callers retain

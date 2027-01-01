@@ -1763,6 +1763,11 @@ lease. Subtract task leases from total leases to count other sessions.
 Unknown usage is null. `safety_cap` is null without an extra ceiling and four
 when enforcement is unavailable. `effective_admission_cap` includes that
 bound. The active producer envelope includes seven non-task workers.
+The queue starts workers on demand. Up to six workers can prepare or wait
+ahead of actual task leases, within the task limit. A task grant opens
+room for another worker. Existing workers keep their places during drain
+or retry backoff. When a native thread cannot start, the item stays queued
+for retry. An uncertain run remains owned and blocks close.
 
 PUT requires one quoted strong `If-Match`, both positive integers and a
 screened rationale. Legacy writes only stage YAML and still require

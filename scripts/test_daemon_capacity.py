@@ -399,3 +399,175 @@ async def test_sensitive_and_remote_refusal(tmp_path: Path) -> None:
             response = await client.put(url, headers=match(old), json=body)
             assert response.status_code == 409
             assert not path.exists() and await read(client) == old and not org.db.get_audit_logs(SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_native_backpressure_and_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real startup refusal must leave the original FIFO and close barrier intact."""
+    from runtime.daemon import queue as native
+    from runtime.daemon.org_state import OrgState, _OrgBusyError
+    from runtime.orchestrator.host_supervisor import AdmissionController, AdmissionRequest
+
+    admission = AdmissionController(cap=13, safety_cap=4)
+    queue = native.TaskQueue()
+    # Use actual attachment accounting and close, with no DB or services.
+    org = object.__new__(OrgState)
+    org._native_task_users, org._runner_tasks = set(), set()
+    org._cleanup_diagnostic_users, org._thread_release_users = set(), set()
+    closed = []
+    org.db = SimpleNamespace(close=lambda: closed.append(True))
+    org.dashboard_projection = SimpleNamespace(cancel_scheduler=lambda: None)
+    ids = [str(i) for i in range(40)]
+    finish = {key: threading.Event() for key in ids}
+    taken, prepared, beats, entered, retired, released = [], [], [], [], [], []
+    refused, starts = [], []
+    start = threading.Thread.start
+    take = admission.take_task
+
+    def observe(pop: Any) -> Any:
+        item = take(pop)
+        if item is not None:
+            taken.append(item[1])
+        return item
+
+    def launch(thread: threading.Thread) -> None:
+        if thread.name.startswith("task-run"):
+            if pressure.is_set():
+                refused.append(time.monotonic())
+                raise RuntimeError("synthetic native refusal")
+            starts.append(thread)
+        start(thread)
+
+    class Dispatcher:
+        def task_attachment(self, slug: str) -> OrgState:
+            return org
+
+        def worker_started(self, slug: str, key: str, *, attachment: OrgState) -> str:
+            assert attachment is org
+            prepared.append(key)
+            return key
+
+        def worker_finished(self, slug: str, key: str, owner: str) -> None:
+            assert key == owner
+            retired.append(key)
+
+        def heartbeat(self, slug: str, key: str, owner: str, *, attachment: OrgState) -> None:
+            assert attachment is org and owner == key
+            beats.append(key)
+
+        def run_step(self, slug: str, key: str, metadata: Any, *, attachment: OrgState) -> None:
+            assert attachment is org and metadata == {"id": key}
+            lease = admission.acquire(AdmissionRequest(slug, "task", key, "codex"), timeout=8)
+            assert lease
+            try:
+                entered.append(key)
+                assert finish[key].wait(8)
+            finally:
+                lease.release()
+                released.append(key)
+
+    async def until(check: Any) -> None:
+        async with asyncio.timeout(5):
+            while not check():
+                await asyncio.sleep(.005)
+
+    pressure = threading.Event()
+    monkeypatch.setattr(threading.Thread, "start", launch)
+    monkeypatch.setattr(admission, "take_task", observe)
+    monkeypatch.setattr(native, "HEARTBEAT_INTERVAL_SECONDS", .02)
+    queue.start_workers(Dispatcher(), admission=admission)
+    admission.apply_capacity(2**53 - 1, 15)
+    try:
+        for key in ids[:6]:
+            queue.enqueue("alpha", key, metadata={"id": key})
+        await until(lambda: len(entered) == 4 and admission.queue_depth() == 2)
+        pressure.set()
+        for key in ids[6:]:
+            queue.enqueue("alpha", key, metadata={"id": key})
+        await until(lambda: len(refused) >= 2)
+        assert refused[1] - refused[0] >= .04
+        assert taken == ids[:6] and not queue.enqueue_if_absent("alpha", "6")
+        assert [item[1] for item in queue._queue._queue] == ids[6:]
+        assert len(org._native_task_users) == len(queue._native_work) == 6
+        with pytest.raises(_OrgBusyError, match="native_tasks_in_flight"):
+            org.close()
+        before = len(beats)
+        reply = asyncio.create_task(asyncio.to_thread(
+            admission.acquire, AdmissionRequest("beta", "thread", "R", "codex"), 4))
+        await until(lambda: admission.queue_depth() == 3 and len(beats) > before)
+        for key in entered[:3]:
+            finish[key].set()
+        lease = await reply
+        assert lease
+        lease.release()
+        await until(lambda: len(retired) == 3)
+        assert taken == ids[:6] and len(starts) == 6
+        pressure.clear()
+        await until(lambda: admission.queue_depth() == 6)
+        assert len(starts) == 13 and sum(t.is_alive() for t in starts) == 10
+        assert taken == ids[:13] and queue._queue.qsize() == 27
+        for event in finish.values():
+            event.set()
+        await asyncio.wait_for(queue._queue.join(), 5)
+        await until(lambda: not admission.capacity()["usage"]["busy_tasks"])
+    finally:
+        for event in finish.values():
+            event.set()
+        queue.close_admission()
+        admission.shutdown()
+        await queue.stop()
+    assert taken == ids and len(starts) == len(ids)
+    for sequence in (prepared, entered, retired, released):
+        assert sorted(sequence) == sorted(ids)
+    assert admission.admitted_total() == admission.released_total() == len(ids) + 1
+    assert not any(admission.capacity()["usage"].values())
+    assert not admission.queue_depth() and not queue._queue.qsize() and not queue.pending_slugs()
+    assert not queue._native_work and not org._native_task_users
+    org.close()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_uncertain_native_submit_is_never_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An executor can accept the callable before reporting a submission error."""
+    from concurrent.futures import ThreadPoolExecutor
+    from runtime.daemon.queue import TaskQueue
+    from runtime.orchestrator.host_supervisor import AdmissionController
+
+    queue = TaskQueue()
+    admission = AdmissionController(cap=4)
+    calls, retired, submitted = [], [], []
+    submit = ThreadPoolExecutor.submit
+
+    class Dispatcher:
+        def worker_started(self, slug: str, key: str) -> str:
+            return key
+
+        def worker_finished(self, slug: str, key: str, owner: str) -> None:
+            retired.append(owner)
+
+        def heartbeat(self, *args: Any) -> None:
+            pass
+
+        def run_step(self, slug: str, key: str, metadata: Any) -> None:
+            calls.append(key)
+
+    dispatcher = Dispatcher()
+
+    def uncertain(pool: ThreadPoolExecutor, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        future = submit(pool, fn, *args, **kwargs)
+        if getattr(fn, "func", None) == dispatcher.run_step:
+            submitted.append(future)
+            raise RuntimeError("lost submission receipt")
+        return future
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", uncertain)
+    queue.start_workers(dispatcher, admission=admission)
+    queue.enqueue("alpha", "once")
+    async with asyncio.timeout(3):
+        while not submitted or not submitted[0].done() or not all(w.task.done() for w in queue._native_work):
+            await asyncio.sleep(.005)
+    with pytest.raises(RuntimeError, match="native_task_drain_incomplete"):
+        await queue.stop()
+    assert calls == ["once"] and len(submitted) == 1 and not retired
+    assert queue.pending_slugs() == {"alpha"} and admission.capacity()["usage"]["busy_tasks"] == 1
