@@ -37,13 +37,17 @@ const labelKeys = {
 } as const;
 
 type Read = { snapshot: LiveCapacity; observation: CapacityObservation; context: string };
+type WriteLock = { context: string; settled?: number };
 type Hold = 'conflict' | 'unknown' | 'review' | 'recovered';
 type Choice = 'activate' | 'replace';
 type Notice = { message: MessageKey; artifact?: MessageKey; unknown?: boolean };
 
 function refusal(error: unknown): Notice {
   if (error instanceof OwnersReceiptError) return { message: 'settings.capacity.unsent' };
-  if (error instanceof CapacityContextChanged) return { message: 'settings.capacity.readonly' };
+  if (error instanceof CapacityContextChanged) {
+    return error.disposition === 'unknown' ? { message: 'settings.capacity.unknownOutcome', unknown: true }
+      : { message: 'settings.capacity.readonly' };
+  }
   if (error instanceof CapacityNotSent) return { message: 'settings.capacity.readBlockedSave' };
   if (isOrgSecretContentRefused(error)) return { message: ORG_SECRET_CONTENT_REFUSED_KEY };
   if (error instanceof ApiError) {
@@ -103,7 +107,7 @@ function Impact({ result, preview }: { result: ReturnType<typeof forecast>; prev
 }
 
 function LimitRow({ field, text, active, change, error }: {
-  field: keyof typeof labelKeys; text: string; active: number; change: (text: string) => void; error: string;
+  field: keyof typeof labelKeys; text: string; active: number; change?: (text: string) => void; error?: string;
 }) {
   const { t } = useTranslation();
   const label = t(labelKeys[field]);
@@ -113,8 +117,8 @@ function LimitRow({ field, text, active, change, error }: {
   const step = (delta: number) => (
     <Button id={id + (delta > 0 ? '-plus' : '-minus')} type="button" variant="ghost" className={FOCUS_RING}
       aria-label={t(delta > 0 ? 'settings.capacity.increase' : 'settings.capacity.decrease', { field: label })}
-      disabled={!parsed.ok || (delta < 0 ? parsed.value === 1 : parsed.value === Number.MAX_SAFE_INTEGER)}
-      onClick={() => { if (parsed.ok) change(String(parsed.value + delta)); }}>
+      disabled={!change || !parsed.ok || (delta < 0 ? parsed.value === 1 : parsed.value === Number.MAX_SAFE_INTEGER)}
+      onClick={() => { if (parsed.ok) change?.(String(parsed.value + delta)); }}>
       {delta > 0 ? <Plus aria-hidden /> : <Minus aria-hidden />}
     </Button>
   );
@@ -133,9 +137,9 @@ function LimitRow({ field, text, active, change, error }: {
       </div>
       <div className="capacity-stepper" data-fit={fit}>
         {step(-1)}
-        <Input id={id} type="text" autoComplete="off" inputMode="numeric" value={text} className={FOCUS_RING}
+        <Input id={id} type="text" autoComplete="off" inputMode="numeric" value={text} className={`${FOCUS_RING} disabled:opacity-100`}
           aria-invalid={!!error} aria-describedby={`${id}-help ${id}-active capacity-effect`}
-          onChange={event => change(event.target.value)} />
+          disabled={!change} onChange={event => change?.(event.target.value)} />
         {step(1)}
       </div>
     </div>
@@ -157,7 +161,7 @@ function CapacityReader({ org }: { org: string }) {
   const [floor] = useState(() => observation?.settledSeq ?? 0);
   const [last, setLast] = useState<Read | null>(null);
   const [denied, setDenied] = useState(0);
-  const [lockedContext, setLockedContext] = useState<string | null>(null);
+  const [lock, setLock] = useState<WriteLock | null>(null);
   const fresh = observation && observation.settledSeq > floor && observation.outcome === 'usable';
   const classified = classifyCapacitySnapshot(query.data);
   const snapshot = fresh && classified.status === 'usable' ? classified.snapshot : null;
@@ -172,8 +176,7 @@ function CapacityReader({ org }: { org: string }) {
     || retired || unverified;
   // Withhold the entire editor DOM on access loss, but keep its owner and
   // pending ticket mounted. Only a new authorized GET can lift the hold.
-  const differentOwner = observation?.context && lockedContext
-    && observation.context !== lockedContext;
+  const differentOwner = !!lock && !!observation?.context && observation.context !== lock.context;
   useLayoutEffect(() => {
     if (restricted || differentOwner) {
       if (!denied) setDenied(nextCapacitySeq());
@@ -191,7 +194,28 @@ function CapacityReader({ org }: { org: string }) {
   const refresh = <Button id="capacity-refresh" variant="outline" className={FOCUS_RING} disabled={query.isFetching}
     onClick={() => void query.refetch()}>{t('settings.capacity.retry')}</Button>;
   let restriction = null;
-  if (denied || restricted || differentOwner || switching) {
+  if (differentOwner && lock?.settled && !restricted && !query.isFetching && usable
+    && observation?.origin === 'read' && observation.issuedSeq > lock.settled) {
+    // This read belongs to another editor. Show only its current limits,
+    // keeping the original editor mounted for its own read and review.
+    restriction = (
+      <div className="capacity-editor text-text-primary text-sm">
+        <div className="capacity-card">
+          <LimitRow field="workers" text={String(usable.active.queue_workers)} active={usable.active.queue_workers} />
+          <LimitRow field="cap" text={String(usable.active.host_global_session_cap)} active={usable.active.host_global_session_cap} />
+          <p id="capacity-effect" role="status" className="bg-attention-soft">
+            <Info className="mt-0.5 size-4.25 shrink-0" aria-hidden />
+            {t('settings.capacity.checked')}
+          </p>
+        </div>
+        <div className="capacity-actions">
+          <Button id="capacity-refresh" variant="ghost" className={FOCUS_RING} onClick={() => void query.refetch()}>
+            <RotateCcw aria-hidden />{t('settings.capacity.refresh')}
+          </Button>
+        </div>
+      </div>
+    );
+  } else if (denied || restricted || differentOwner || switching) {
     const showRead = !unauthorized && !retired && !unverified && !switching && !differentOwner
       && !(denied && !snapshot);
     const shadow = showRead && snapshot?.environment_shadowed.length;
@@ -222,11 +246,11 @@ function CapacityReader({ org }: { org: string }) {
     );
   }
   return <CapacityEditor key={last.context} read={last} org={org} query={query}
-    restriction={restriction} lockContext={setLockedContext} deny={() => setDenied(nextCapacitySeq())} />;
+    restriction={restriction} lockContext={setLock} deny={() => setDenied(nextCapacitySeq())} />;
 }
 
 function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
-  restriction: JSX.Element | null; lockContext: (context: string | null) => void;
+  restriction: JSX.Element | null; lockContext: (lock: WriteLock | null) => void;
   read: Read; org: string; query: ReturnType<typeof useDaemonCapacity>; deny: () => void;
 }) {
   const { t, render, locale } = useTranslation();
@@ -374,7 +398,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
       ? { ...intent, pending_action: choice, confirm_pending: true } : intent;
     setSuccess(null);
     setNotice(null);
-    lockContext(context);
+    lockContext({ context });
     setSubmitted(pair);
     const result = await owner.track(async () => {
       // Native receipt admission is asynchronous. Never send consent for an
@@ -398,7 +422,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
     if (!result.ok && result.refused) return;
     if (mounted.current && (result.ok || result.outcome !== 'unknown')) lockContext(null);
     const refusedReason = !result.ok && (isOrgSecretContentRefused(result.error)
-      || (result.error instanceof CapacityContextChanged && result.error.sensitiveRefusal));
+      || (result.error instanceof CapacityContextChanged && result.error.disposition === 'sensitive'));
     if (refusedReason) clearDraft(storage, draft.reason);
     if (!mounted.current) return;
     if (refusedReason && current.current.draft.reason === draft.reason) {
@@ -422,17 +446,22 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
     }
     if (result.error instanceof CapacityContextChanged
       || (result.error instanceof ApiError && [401, 403].includes(result.error.status))) {
-      setHold('recovered');
       deny();
-      return;
+      if (result.outcome !== 'unknown') {
+        setHold('recovered');
+        return;
+      }
     }
     // No overlapping GET, even one that completed while the write was
     // pending, can prove what happened after settlement.
-    setSettled(nextCapacitySeq());
+    const barrier = nextCapacitySeq();
+    setSettled(barrier);
     const message = refusal(result.error);
     setNotice(message);
-    if (message.unknown) setHold('unknown');
-    else if (message.message === 'settings.capacity.conflict') setHold('conflict');
+    if (result.outcome === 'unknown') {
+      lockContext({ context, settled: barrier });
+      setHold('unknown');
+    } else if (message.message === 'settings.capacity.conflict') setHold('conflict');
   }
 
   function resolve(keep: boolean) {

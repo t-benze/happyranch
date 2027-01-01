@@ -140,7 +140,7 @@ async function escapeOnReopen(p, review) {
   assert(restored && trace.returns === 1, 'restore Review focus once');
 }
 
-async function exercise(width, locale, theme) {
+async function exercise(width, locale, theme, crossing) {
   const tag = [width, locale === 'en' ? 'en' : 'zh', theme].join('-');
   const ctx = await browser.newContext({
     viewport: { width, height: width === 390 ? 844 : 900 }, serviceWorkers: 'block',
@@ -212,6 +212,177 @@ async function exercise(width, locale, theme) {
     note(label);
   };
   try {
+    const valid = async (w, h, expected) => {
+      assert.equal(await workers.inputValue(), String(w));
+      assert.equal(await cap.inputValue(), String(h));
+      if (expected !== undefined) assert(await reason.inputValue() === expected, 'reason equality');
+    };
+    const rejected = (status, code) => ({ status, body: { detail: { code, artifact_state: 'unknown' } } });
+    const pendingPut = async (latest = initial) => {
+      const put = hold(), started = hold();
+      response = method => {
+        if (method !== 'PUT') return ok(latest);
+        started.resolve();
+        return put.promise;
+      };
+      await apply.click();
+      await Promise.race([started.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing PUT'); })]);
+      return put;
+    };
+    const generalLink = p.locator('.settings-row[href$="/settings/organization"]').first();
+    const hidden = () => p.waitForSelector('#capacity-workers', { state: 'detached' });
+    const uncertain = rejected(503, 'config_publication_uncertain');
+    // F3: a different request can renew the editing context with no
+    // Capacity request in flight. Exercise the real metrics retry, and
+    // hold both bootstrap and the following Capacity read independently.
+    const renew = async changedOwner => {
+      const retry = p.waitForResponse(r => r.url().endsWith('/metrics') && r.status() === 200);
+      const started = hold(), resume = hold();
+      await p.route('**/api/v1/metrics', r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+      await p.route('**/api/v1/auth/bootstrap', async r => {
+        started.resolve();
+        await resume.promise;
+        await r.fulfill({ json: { token: changedOwner ? crypto.randomUUID() : 'synthetic' } });
+      }, { times: 1 });
+      await p.evaluate(() => dispatchEvent(new Event('visibilitychange')));
+      await Promise.race([started.promise, p.waitForTimeout(2000).then(() => { throw new Error('missing bootstrap'); })]);
+      const during = await privateView();
+      resume.resolve();
+      await (await retry).finished();
+      return during;
+    };
+    const privateView = () => p.evaluate(() => ({
+      editor: !!document.querySelector('#capacity-workers,#capacity-reason,#capacity-draft-reason'),
+      actions: !!document.querySelector('#capacity-apply,#capacity-ack,#capacity-review,#capacity-check,#capacity-activate'),
+      dialog: !!document.querySelector('[role=dialog]'),
+    }));
+    const withheld = { editor: false, actions: false, dialog: false };
+    // Use a fresh context for each sent write. Observe the wire before
+    // renewing through metrics, then separate B's reads from A's review.
+    if (crossing) {
+      const start = writes.length;
+      const reads = [];
+      p.on('request', request => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === path) {
+          reads.push(!!request.headers().authorization);
+        }
+      });
+      await show();
+      await valid(6, 13);
+      await p.evaluate(() => {
+        const original = sessionStorage.getItem('happyranch.token');
+        window.matchesInitialOwner = () => !!original && original === sessionStorage.getItem('happyranch.token');
+      });
+      const matches = () => p.evaluate(() => window.matchesInitialOwner());
+      assert(await matches());
+      await workers.fill('8');
+      await reason.fill(why);
+      const put = await pendingPut();
+      const overlap = hold();
+      const counts = n => {
+        assert.deepEqual(reads, Array(n).fill(true));
+        assert.deepEqual([clientPuts, writes.length - start], [1, 1]);
+      };
+      const gate = p.locator('[role=alertdialog][data-owner-gate]');
+      const held = async (status, phase) => {
+        await generalLink.press('Enter');
+        await gate.locator('[data-owner-gate-default]:focus').waitFor();
+        if (status === 'unknown') await gate.locator('[data-owner-status]:not([data-owner-status=pending])').waitFor();
+        const decision = [await gate.getAttribute('data-owner-gate'),
+          await gate.locator('[data-owner-status]').getAttribute('data-owner-status')];
+        console.log(tag, crossing, phase, decision, { original: await matches(), reads: reads.length, puts: clientPuts });
+        assert.deepEqual(decision, ['hold', status], crossing + ' ' + phase);
+        const text = await gate.innerText();
+        assert(!/save failed|not been sent|nothing was sent|保存失败|尚未发送|未发送/i.test(text));
+        if (status === 'unknown') assert(/is unknown|结果未知/.test(text));
+        assert(!text.includes(why) && !text.includes(newer));
+        assert.equal(await gate.getByRole('button').count(), 1);
+        await p.keyboard.press('Escape');
+        assert(await gate.isVisible());
+        await gate.locator('[data-owner-gate-default]').click();
+        await gate.waitFor({ state: 'detached' });
+        assert.equal(p.url(), route);
+      };
+      const refresh = async reply => {
+        response = () => reply;
+        const read = p.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'GET');
+        await id('refresh').click();
+        const result = await read;
+        assert.equal(result.status(), reply.status ?? 200);
+        await result.finished();
+        await p.waitForSelector('#capacity-refresh:enabled');
+      };
+      try {
+        counts(1);
+        assert(writes[start].reasonMatches && writes[start].authorized);
+        assert.deepEqual(writes[start].body, { ...pair(8, 13), apply_live: true,
+          expected_active: pair(6, 13), expected_saved: pair(6, 13) });
+        await workers.fill('9');
+        await cap.fill('15');
+        await reason.fill(newer);
+        await held('pending', 'sent');
+        assert.deepEqual(await renew(true), withheld);
+        assert(!(await matches()));
+        await refresh(rejected(503, 'unavailable'));
+        assert.deepEqual(await privateView(), withheld);
+        await held('pending', 'failed-read');
+        counts(2);
+        response = () => overlap.promise;
+        const issued = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
+        await id('refresh').click();
+        await issued;
+        const settled = crossing === 'loss'
+          ? p.waitForEvent('requestfailed', r => r.method() === 'PUT')
+          : p.waitForResponse(r => r.request().method() === 'PUT' && r.status() === (crossing === 'late' ? 200 : 503))
+            .then(r => r.finished());
+        put.resolve(crossing === 'loss' ? null : crossing === 'late' ? ok(applied(8, 13)) : uncertain);
+        await settled;
+        await held('unknown', 'settled');
+        overlap.resolve(ok(applied(8, 13)));
+        await p.waitForSelector('#capacity-refresh:enabled');
+        assert.deepEqual(await privateView(), withheld);
+        counts(3);
+        await refresh(ok(applied(7, 14)));
+        assert(!(await matches()));
+        await valid(7, 14);
+        assert(await workers.isDisabled() && await cap.isDisabled());
+        assert.equal(await p.locator('#capacity-reason,#capacity-draft-reason,#capacity-review,#capacity-ack,#capacity-apply,#capacity-submitted').count(), 0);
+        const visible = await p.locator('body').innerText();
+        assert(!visible.includes(why) && !visible.includes(newer));
+        await held('unknown', 'other-owner');
+        counts(4);
+        await renew(false);
+        assert(await matches());
+        assert.deepEqual(await privateView(), withheld);
+        response = () => ok(crossing === 'uncertain' ? pending : applied(8, 13));
+        await id('refresh').click();
+        await wait('review');
+        await valid(9, 15, newer);
+        await wait('checked');
+        assert.match(await id('submitted').innerText(), /8.*13/);
+        assert(!/Applied and saved|已生效并保存/.test(await id('outcome').innerText()));
+        assert(await apply.isDisabled() && await id('cancel').isDisabled());
+        await held('unknown', 'matching-read');
+        counts(5);
+        await id('review').click();
+        await p.waitForSelector('#capacity-keep:focus');
+        assert.deepEqual(await p.locator('.capacity-compare tbody td').allTextContents(),
+          ['9', crossing === 'uncertain' ? '6' : '8', '8', '15', '13', '13']);
+        assert(await id('draft-reason').textContent() === newer);
+        await id('keep').click();
+        await valid(9, 15, newer);
+        assert.equal(await id('ack').count(), 0);
+        await id('cancel').click();
+        await generalLink.click();
+        await p.waitForURL(/settings\/organization/);
+        counts(5);
+        note('F3-sent-' + crossing + '-reviewed-General');
+      } finally {
+        put.resolve(uncertain);
+        overlap.resolve(ok(initial));
+      }
+      return;
+    }
     await show();
     assert.equal(await workers.getAttribute('inputmode'), 'numeric');
     assert.equal(await p.locator('label[for=capacity-workers]').innerText(), locale === 'en' ? 'Tasks at once' : '同时运行的任务数');
@@ -264,11 +435,6 @@ async function exercise(width, locale, theme) {
     assert.equal(writes.length, start);
     note('stationary-cancel');
 
-    const valid = async (w, h, expected) => {
-      assert.equal(await workers.inputValue(), String(w));
-      assert.equal(await cap.inputValue(), String(h));
-      if (expected !== undefined) assert(await reason.inputValue() === expected, 'reason equality');
-    };
     if (tag === '1440-en-light') {
       await show(pending);
       await workers.fill('9');
@@ -534,7 +700,6 @@ async function exercise(width, locale, theme) {
     note('authority-change-before-submit');
     // Detailed D fault matrix. All fixtures below supply observations, never
     // compute the answer from the request. Every retry needs another click.
-    const rejected = (status, code) => ({ status, body: { detail: { code, artifact_state: 'unknown' } } });
     const fail = async (reply, latest) => {
       const sent = clientPuts;
       const index = writes.length;
@@ -717,22 +882,8 @@ async function exercise(width, locale, theme) {
     note('no-storage-warning');
     await id('cancel').click();
     // Exercise the transitions after the first receipt, not just the intermediate banner.
-    const pendingPut = async (latest = initial) => {
-      const put = hold(), started = hold();
-      response = method => {
-        if (method !== 'PUT') return ok(latest);
-        started.resolve();
-        return put.promise;
-      };
-      await apply.click();
-      await Promise.race([started.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing PUT'); })]);
-      return put;
-    };
-    const generalLink = p.locator('.settings-row[href$="/settings/organization"]').first();
-    const hidden = () => p.waitForSelector('#capacity-workers', { state: 'detached' });
     const forbidden = rejected(403, 'remote_read_only');
     const stale = rejected(409, 'stale_revision');
-    const uncertain = rejected(503, 'config_publication_uncertain');
     const latest = applied(7, 14);
     const missing = locale === 'en' ? 'Not set' : '未设置';
     const cleanStart = async (snapshot = initial) => {
@@ -829,31 +980,6 @@ async function exercise(width, locale, theme) {
       }
     }
 
-    // F3: a different request can renew the editing context with no
-    // Capacity request in flight. Exercise the real metrics retry, and
-    // hold both bootstrap and the following Capacity read independently.
-    const renew = async changedOwner => {
-      const retry = p.waitForResponse(r => r.url().endsWith('/metrics') && r.status() === 200);
-      const started = hold(), resume = hold();
-      await p.route('**/api/v1/metrics', r => r.fulfill({ status: 401, json: {} }), { times: 1 });
-      await p.route('**/api/v1/auth/bootstrap', async r => {
-        started.resolve();
-        await resume.promise;
-        await r.fulfill({ json: { token: changedOwner ? crypto.randomUUID() : 'synthetic' } });
-      }, { times: 1 });
-      await p.evaluate(() => dispatchEvent(new Event('visibilitychange')));
-      await Promise.race([started.promise, p.waitForTimeout(2000).then(() => { throw new Error('missing bootstrap'); })]);
-      const during = await privateView();
-      resume.resolve();
-      await (await retry).finished();
-      return during;
-    };
-    const privateView = () => p.evaluate(() => ({
-      editor: !!document.querySelector('#capacity-workers,#capacity-reason,#capacity-draft-reason'),
-      actions: !!document.querySelector('#capacity-apply,#capacity-ack,#capacity-review,#capacity-check,#capacity-activate'),
-      dialog: !!document.querySelector('[role=dialog]'),
-    }));
-    const withheld = { editor: false, actions: false, dialog: false };
     for (const changedOwner of [true, false]) {
       await p.evaluate(() => sessionStorage.removeItem('happyranch.token'));
       await cleanStart(pending);
@@ -1331,6 +1457,7 @@ async function exercise(width, locale, theme) {
 try {
   for (const width of [390, 1440]) for (const locale of ['en', 'zh-CN']) for (const theme of ['light', 'dark']) {
     if (process.env.CAPTURE && process.env.CAPTURE !== [width, locale, theme].join('-')) continue;
+    for (const crossing of ['uncertain', 'loss', 'late']) await exercise(width, locale, theme, crossing);
     await exercise(width, locale, theme);
   }
   assert.deepEqual(faults, []);

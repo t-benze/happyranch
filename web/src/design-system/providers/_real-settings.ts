@@ -7,8 +7,9 @@
 import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, useSyncExternalStore } from 'react';
-import { getToken } from '@/lib/auth';
-import { ApiError, subscribeUnauthorizedResponse, unauthorizedResponseVersion } from '@/lib/api/client';
+import { BootstrapError, getToken } from '@/lib/auth';
+import { classifySaveError } from '@/lib/owners/ownerRegistry';
+import { ApiError, NotSentError, subscribeUnauthorizedResponse, unauthorizedResponseVersion } from '@/lib/api/client';
 import { captureTarget, currentGeneration, currentTargetIdentity, getAppStatus } from '@/lib/native/target';
 import { useParams } from 'react-router-dom';
 import { settings as settingsApi } from '@/lib/api';
@@ -194,8 +195,14 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
     retry: false,
     gcTime: 0,
     mutationFn: async ({ body, reviewed }: { body: DaemonCapacityWrite; reviewed: CapacityObservation }) => {
-      const generation = await captureTarget();
-      const context = await editingContext(slug, generation);
+      let generation: string;
+      let context: string;
+      try {
+        generation = await captureTarget();
+        context = await editingContext(slug, generation);
+      } catch {
+        throw new CapacityContextChanged();
+      }
       const state = qc.getQueryState<DaemonCapacitySnapshot>(key);
       const version = unauthorizedResponseVersion();
       if (reviewed.context !== context || reviewed.contextVersion !== version) throw new CapacityContextChanged();
@@ -206,13 +213,21 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
         data = await settingsApi.putDaemonCapacity(slug, body, generation);
       } catch (error) {
         fenceFailedCapacityWrite(slug);
+        if (error instanceof NotSentError || error instanceof BootstrapError) throw new CapacityContextChanged();
         const after = await editingContext(slug, generation).catch(() => null);
-        if (context !== after) throw new CapacityContextChanged(isOrgSecretContentRefused(error));
+        if (context !== after || version !== unauthorizedResponseVersion()) {
+          if (isOrgSecretContentRefused(error)) throw new CapacityContextChanged('sensitive');
+          // Only a definite refusal can release the original owner's ticket.
+          const refused = error instanceof ApiError && (classifySaveError(error) === 'failed'
+            || error.code === 'config_write_failed' || error.code === 'audit_failed');
+          throw new CapacityContextChanged(refused ? 'refused' : 'unknown');
+        }
         throw error;
       }
-      if (context !== await editingContext(slug, generation).catch(() => null)) {
+      const after = await editingContext(slug, generation).catch(() => null);
+      if (context !== after || version !== unauthorizedResponseVersion()) {
         fenceFailedCapacityWrite(slug);
-        throw new CapacityContextChanged();
+        throw new CapacityContextChanged('unknown');
       }
       const settledSeq = nextCapacitySeq();
       // Keyed on the write's SETTLEMENT seq: a read issued during the write

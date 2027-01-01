@@ -3696,8 +3696,13 @@ Panel behavior follows below.
   rebase. Replace copies the resolved pair and clears the reason. Neither
   choice submits anything. Both rejected and successful replies are checked
   against the editing context. A denied read hides the editor while its
-  pending or unknown ticket stays registered. A fresh authorized read for
-  that owner allows comparison and resolution without resubmission.
+  pending or unknown ticket stays registered. Losing the editing context
+  after sending a write cannot prove refusal or success. A lost response,
+  uncertain publication or unverified success keeps the original owner’s
+  hold. A fresh read by a different owner can show that owner’s current
+  limits only, with editing disabled. Only the original owner’s fresh
+  authorized read after settlement and deliberate review can resolve the
+  hold. Neither recovery nor navigation resends the write.
 
   Same-tab recovery stores unresolved text, the numeric base and which fields
   were edited in session storage. A new authorized read must match the existing
@@ -3726,7 +3731,9 @@ Panel behavior follows below.
   validation and write failures, storage loss and recovery at the scroll
   limit. The fixture exercises an unrelated metrics 401 through bootstrap,
   failed reads and fresh comparison, with and without an open leave prompt.
-  It also checks the full safe integer in each field without horizontal
+  It also changes owner during a sent PUT, checks the navigation hold across
+  lost, uncertain and late replies, and verifies release after review.
+  It checks the full safe integer in each field without horizontal
   scrolling. When usage is unavailable the
   refresh action sits beside the explanation.
   `capacity-states.mjs` retains the receipt, visibility, contrast,

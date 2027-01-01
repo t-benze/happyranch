@@ -31,7 +31,9 @@ import type { CapacityPair, DaemonCapacitySnapshot, DaemonCapacityWrite } from '
 
 // Context changes must hide the old editor, including on a failed refresh.
 export class CapacityContextChanged extends Error {
-  constructor(readonly sensitiveRefusal = false) { super(); }
+  // Withholding the editor says nothing about a write already in flight.
+  // Carry only its disposition, never the old response or submitted text.
+  constructor(readonly disposition: 'unsent' | 'refused' | 'sensitive' | 'unknown' = 'unsent') { super(); }
 }
 export class CapacityNotSent extends Error {}
 
