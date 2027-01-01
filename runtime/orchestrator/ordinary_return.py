@@ -1704,7 +1704,7 @@ class _Dispatch:
             prior.prior_allocation = True
             sid, post, decision = prior.allocation_turn(begin, upper, action, self.source_events)
             _require(post['id'] == posts[index]['id'] and decision.action == 'delegate'
-                     and not decision.then and decision.expect_verdict is None, code)
+                     and not decision.then, code)
             self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND id>? AND id<? "
                         "AND action IN ('chain_auto_advance','fanout_spawned','fanout_join')", self.source, lower, upper)
             members, selections, policy, _ = prior.chain_members(decision, lower, [], key)
@@ -1873,7 +1873,9 @@ class _Dispatch:
             accepted = post['id']
             if i + 1 == len(posts):
                 break
-            _require(post['status'] == 'blocked' and post['verdict'] is None, code)
+            # An ordinary wait can carry a verdict. Match it to this
+            # session's audit. Only the final report resolves the chain.
+            _require(post['status'] == 'blocked', code)
             turn = dict(child, current_session_id=session, status='in_progress', orchestration_step_count=i + 1)
             report, done, begin = self.report(turn, post, [start, finish, completed], manager=False, settled=True)
             waits.append(self.feedback_wait(turn, post, report, None, audits[2 * i:2 * i + 2],
@@ -1969,7 +1971,7 @@ class _Dispatch:
                 # upper bounds are the next start and the next manager POST.
                 applied = _one(steps, code)
                 _require(number < len(intervals) and completed < applied['id']
-                         and decision.action == 'delegate' and not decision.then and decision.expect_verdict is None
+                         and decision.action == 'delegate' and not decision.then
                          and same(applied['payload'], dict(step_number=number,
                                   decision=decision.model_dump(exclude_none=True))), code)
                 self.prior_admission(turn, post, body, binding, start, completed, code)
@@ -2153,7 +2155,7 @@ class _Dispatch:
                  and task['task_type'] == 'task' and task['parent_task_id'] is None
                  and selected_owner(self.conn, key, self.org, targeted=True) == ('legacy', None, None)
                  and post['status'] == 'completed' and post['waiting_on_job_ids'] is None
-                 and post['id'] > 0 and post['verdict'] is None and type(post['confidence_score']) is int
+                 and post['id'] > 0 and type(post['confidence_score']) is int
                  and type(post['output_summary']) is str and type(post['decision_json']) is str
                  and re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', task['note'] or '', re.S), code)
         self.absent('manager_supersessions WHERE predecessor_task_id=?', key)
@@ -2174,7 +2176,10 @@ class _Dispatch:
         # Scope and retry checks at consumption cannot date their storage.
         from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
         _attachment_emitted_timestamp(post['created_at'])
+        # The optional verdict survives only in the saved callback.
+        # It supplies no evidence of consumption or additional authority.
         _require(report.decision is not None and report.decision.escalation is None
+                 and report.verdict == post['verdict']
                  and all(post[k] is None for k in ('learnings', 'duration_seconds', 'token_count'))
                  and (post['risks_flagged'] is None or json.loads(post['risks_flagged']) == report.risks_flagged)
                  and (post['local_ci'] is None or report.local_ci is not None
@@ -2905,6 +2910,13 @@ class _Dispatch:
                 if parent is None and not decision.then:
                     _require(selection[0]['note'] == report.output_summary
                              and selection[0]['final_output_dir'] == report.output_dir, code)
+                    if self.prior_allocation and decision.expect_verdict is not None:
+                        # With no tail, both a match and a mismatch clear the
+                        # one-leg chain. Bind the original wake to this interval.
+                        # It cannot pay for a later turn.
+                        _require(action.kind == 'wake' and action.reason in (
+                            'chain_complete', 'verdict_mismatch'), code)
+                        policy = policy, decision.expect_verdict, action.reason
                 if parent is not None and action.kind == 'advance':
                     # A refused carrier advance leaves the trigger completed.
                     # Its terminal write must agree with the exact report.

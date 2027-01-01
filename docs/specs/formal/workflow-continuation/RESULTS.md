@@ -285,3 +285,19 @@ intervals and their insertion sets, an unapplied delegation bound to
 its posting session, and an owned wait before completion between
 clears. The model assumes fair service. It abstracts the SQL reads,
 individual audit fields and physical worker retirement.
+
+## One-leg wakes and optional verdicts
+
+TLC 2.19 (5a47802) used the pinned jar, OpenJDK 21.0.13.1, one
+worker, fingerprint 0, seed 1, a 512 MiB heap and separate metadirs.
+Both runs started with 1,656 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 359,000 | 152,916 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 87,971 | 37,300 | 5 | A stale paid chain violates JoinOwner |
+
+The positive search exhausted the queue. It covers original wakes on
+match and mismatch, a verdict on an unapplied proposal, and the separate
+wait and terminal verdicts between clears. The model assumes fair
+service and abstracts storage, provider timing and physical retirement.

@@ -4458,10 +4458,12 @@ history and the new turn receives no copy of its header. Reproduce
 from the latest result while proving the terminal turn independently.
 Prove each subsequent allocation independently of that display. A worker
 can explain a target that was absent at lookup even after a later turn
-creates another matching worker. A failed provider's saved delegation
-does not prove consumption. Between two rollback clears, a single worker
-can resume from its own job wait and then complete. Verify its whole
-interval, including the actual outcomes of the jobs it resumed.
+creates another matching worker. This includes a one-leg chain whose
+original untagged wake followed its clear. A failed provider can leave
+a delegation and verdict without consuming the result. Between two
+rollback clears, a worker can resume from its own job wait and then
+complete. Verify its whole interval, including the wait verdict and
+job outcomes. Use only the terminal report to resolve a chain.
 The last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check

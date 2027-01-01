@@ -1318,6 +1318,10 @@ interval. The retry check tests existence, then status, then agent identity.
 An ID missing at lookup can belong to a later delegate even after the
 parent delegates again. Between successive parent starts, match each
 applied delegation to one distinct child and its whole terminal interval.
+An expectation without a following leg creates a one-leg chain. Use the
+terminal report and reviewer policy to check the original wake. A match
+completes the chain and a mismatch also wakes the parent. Neither can
+fund another turn. Require no advance or competing child in the interval.
 Account for the full child population before reconstructing the saved join.
 For each insertion, exclude its batch and later insertions from both retry
 queries. Earlier sibling edges remain visible regardless of their target.
@@ -1328,7 +1332,8 @@ The rejecting manager could not have observed itself failed. Another
 task can save a result and exit unsuccessfully before consumption.
 Check all results of that task, the exact session spanning feedback
 and any applicable policy binding. An admitted delegation can remain
-unapplied. It supplies no child, settlement or retry authority. A foreign
+unapplied even with a verdict. The stored callback is the only copy in
+that case. It supplies no child, settlement or retry authority. A foreign
 result cannot count as absence. An end alone does not date the failure write. An earlier
 failed leaf needs independent post-failure evidence such as a matching
 rejected review before lookup with no POST.
@@ -1338,8 +1343,10 @@ Successful admissions still require the original validated definitions.
 For successive failed advances, prove each allocation through its own
 trigger and clear. The parent posts one intervening delegation with no
 feedback row. Its worker may park and resume before completing. Match
-every worker wait and the final report inside that allocation. Require
-retirement before excluding the child from an earlier allocation.
+every worker wait and the final report inside that allocation. Compare
+each wait verdict with its own completion audit. A job wait preserves
+the chain pointer through resume. Only the final report can resolve the
+expectation. Require retirement before excluding the child from an earlier allocation.
 An extra child or an unexplained successor blocks the return.
 
 A preceding blocked job report uses one result and no decision, system

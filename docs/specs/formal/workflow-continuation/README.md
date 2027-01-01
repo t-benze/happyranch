@@ -160,6 +160,15 @@ keeps those same five parent results and checks the middle worker's
 wait and resume separately. A missing resume, misplaced owner or
 contradictory earlier outcome prevents selection despite completion.
 
+`ClearedWorker` and `MissedWorker` exercise a matched and a mismatched
+one-leg wake. Both preserve the original handoff. A contradictory
+terminal audit or outcome vetoes selection. `SavedPass` carries the
+optional verdict on the stored proposal. Its posting session and
+lack of consumption still matter. `LabeledWait`, `MiddleChain` and
+`LabeledChain` separate and combine a wait verdict and an expectation.
+The wait audit must agree with the wait result. Only the terminal
+verdict determines the chain outcome.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The

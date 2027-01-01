@@ -4486,12 +4486,13 @@ or a new one-member chain can return.
 
 Check a retry against the allocations at lookup. A later child can take
 an unused ID and return before another matching delegation. Check each
-allocation against its own pre-insertion population. An external task
-can save a delegation before a failed exit without consuming it. Verify
-its storage and the absence of application separately. Between two
-rolled-back advances, match all of a worker's job waits and its final
-completion to the same allocation. A delayed
-notification from an earlier verified wait can trigger the current
+allocation against its own pre-insertion population. An expectation
+alone creates a chain even when there is no next leg. Check the original
+wake against the terminal report. An external task can save a delegation
+with a verdict before a failed exit. Verify its storage and the absence
+of application separately. Between two rolled-back advances, match each
+worker wait to its own report, including any verdict. Only the fresh
+terminal completion resolves the allocation. A delayed notification from an earlier verified wait can trigger the current
 resume. The current wait supplies the exact outcomes. A historical
 match confers no present retry right. Pause rechecks producer custody
 immediately before the ordinary claim. The claim rechecks job ownership

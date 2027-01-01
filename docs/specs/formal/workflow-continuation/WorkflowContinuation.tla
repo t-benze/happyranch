@@ -120,6 +120,7 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           later |-> <<>>, intervals |-> <<>>, excluded |-> <<>>, missing |-> FALSE,
           stored |-> <<>>, proposal |-> "", consumed |-> FALSE,
           workerParks |-> <<>>, workerResumes |-> <<>>,
+          oneLeg |-> <<>>, waitResult |-> "", waitReport |-> "",
           notices |-> <<>>]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -145,13 +146,24 @@ ALaterChild == [RetryFailed EXCEPT !.later = <<"W">>, !.intervals = <<"W">>,
                 !.reported = "missing", !.cuts = {"missing","present"}]
 Repeated == [ALaterChild EXCEPT !.later = <<"W","V">>, !.intervals = <<"W","V">>,
              !.excluded = <<{"W","V"},{"V"}>>]
+\* A completed one-leg chain wakes its original owner on either outcome.
+\* Only the terminal result participates, even when the worker waited.
+Matched(worker) == [worker |-> worker, expected |-> "APPROVE", terminal |-> "APPROVE",
+                    logged |-> "APPROVE", outcome |-> "complete"]
+ClearedWorker == [Repeated EXCEPT !.oneLeg = <<Matched("W")>>]
+MissedWorker == [ClearedWorker EXCEPT !.oneLeg[1].terminal = "REQUEST_CHANGES",
+                 !.oneLeg[1].logged = "REQUEST_CHANGES", !.oneLeg[1].outcome = "mismatch"]
 SavedExit == [LiveTarget EXCEPT !.stored = <<<<"X","done">>>>, !.proposal = "done"]
 SavedDelegate == [SavedExit EXCEPT !.stored = <<<<"X","delegate">>>>, !.proposal = "delegate"]
+SavedPass == [SavedDelegate EXCEPT !.stored[1] = <<"X","delegate","PASS">>]
 Delayed == [Waits EXCEPT !.notices = <<"immediate","A-ok">>]
 Middle == [TwoClears EXCEPT !.results = <<63,0,63,63,0>>,
            !.assigned = <<"T1","Y","T3">>, !.finished = <<"T1","Y","T3">>,
            !.triggers = <<"T1","T3">>, !.clears = <<"T1","T3">>]
 WorkerWait == [Middle EXCEPT !.workerParks = <<<<"Y","ok">>>>, !.workerResumes = <<<<"Y","ok">>>>]
+LabeledWait == [WorkerWait EXCEPT !.waitResult = "BLOCK", !.waitReport = "BLOCK"]
+MiddleChain == [WorkerWait EXCEPT !.oneLeg = <<Matched("Y")>>]
+LabeledChain == [LabeledWait EXCEPT !.oneLeg = <<Matched("Y")>>]
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
@@ -177,14 +189,20 @@ Prior(k,a) ==
           Repeated, [Repeated EXCEPT !.intervals[1] = "badReport"],
           [Repeated EXCEPT !.excluded[2] = {"W","V"}],
           [Repeated EXCEPT !.intervals[2] = "W"],
+          ClearedWorker, MissedWorker, [ClearedWorker EXCEPT !.oneLeg[1].logged = "REQUEST_CHANGES"],
+          [MissedWorker EXCEPT !.oneLeg[1].outcome = "complete"],
           SavedExit, [SavedExit EXCEPT !.stored[1][1] = "other"],
           [SavedExit EXCEPT !.consumed = TRUE],
           SavedDelegate, [SavedDelegate EXCEPT !.stored[1][1] = "other"],
           [SavedDelegate EXCEPT !.consumed = TRUE],
+          SavedPass, [SavedPass EXCEPT !.stored[1][1] = "other"], [SavedPass EXCEPT !.consumed = TRUE],
           Delayed, [Delayed EXCEPT !.notices[2] = "unlisted"],
           [Delayed EXCEPT !.notices[1] = "B-ok"],
           Middle, [Middle EXCEPT !.assigned[2] = "other"],
           [Middle EXCEPT !.finished = <<"T1","T3">>],
+          LabeledWait, MiddleChain, LabeledChain,
+          [LabeledWait EXCEPT !.waitReport = "PASS"], [LabeledChain EXCEPT !.waitReport = "PASS"],
+          [LabeledChain EXCEPT !.oneLeg[1].outcome = "mismatch"],
           WorkerWait, [WorkerWait EXCEPT !.workerResumes[1][2] = "failed"],
           [WorkerWait EXCEPT !.workerResumes = <<>>],
           [WorkerWait EXCEPT !.workerParks[1][1] = "T1", !.workerResumes[1][1] = "T1"]}
@@ -200,7 +218,16 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                     /\ p.excluded[i] = {p.later[j] : j \in i..Len(p.later)}
                     /\ \A j \in 1..(i-1) : p.later[j] # p.later[i]
               /\ (p.missing => "W" \in p.excluded[1] /\ p.reported = "missing")
-              /\ p.stored = (IF p.proposal = "" THEN <<>> ELSE <<<<"X",p.proposal>>>>)
+              /\ \A i \in DOMAIN p.oneLeg :
+                    LET leg == p.oneLeg[i] IN
+                    /\ leg.worker = (IF p.later # <<>> THEN p.intervals[1] ELSE p.finished[2])
+                    /\ leg.terminal = leg.logged
+                    /\ leg.outcome = (IF leg.terminal = leg.expected THEN "complete" ELSE "mismatch")
+              /\ p.waitResult = p.waitReport
+              /\ IF p.proposal = "" THEN p.stored = <<>>
+                 ELSE /\ Len(p.stored) = 1 /\ Len(p.stored[1]) \in {2,3}
+                      /\ p.stored[1][1] = "X" /\ p.stored[1][2] = p.proposal
+                      /\ (Len(p.stored[1]) = 3 => p.stored[1][3] \in STRING)
               /\ ~p.consumed
               /\ \A i \in DOMAIN p.notices :
                     p.notices[i] = "immediate" \/ \E j \in 1..i : p.notices[i] = p.parks[j]
@@ -221,7 +248,8 @@ Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
 CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                    /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked,
                                          LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears,
-                                         ALaterChild, Repeated, SavedExit, SavedDelegate, Delayed, Middle, WorkerWait}
+                                         ALaterChild, Repeated, ClearedWorker, MissedWorker, SavedExit, SavedDelegate,
+                                         SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

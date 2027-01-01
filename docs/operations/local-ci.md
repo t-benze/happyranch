@@ -1060,6 +1060,24 @@ At each of the three cuts above, change only the earlier worker report,
 external result session or worker resume outcome. Verify refusal before
 any new launch, retained charges and exact restoration.
 
+Use the same two final paths for these optional callback fields.
+
+* `retry-chain` and `retry-chain-missing` cover the future worker ID
+  and continued absence. Require a matched one-leg clear and original
+  untagged 4→5 before a distinct worker returns for 5→6.
+* `retry-proposal-pass` saves PASS on the same self-delegation. Verify
+  exit 7 before consumption and no child, recovery or application.
+* `middle-wait-block`, `middle-expect` and `middle-expect-block` isolate
+  BLOCK on the wait, the one-leg expectation and both together. The
+  pointer survives park and resume. Only the fresh completion can clear
+  it. Require exactly the two surrounding rollback feedback pairs.
+
+Require one live claim before each manager POST, applied decisions
+through done and an idle reopen. At each cut change just the earlier
+worker's completion audit verdict, the saved proposal's session or the
+BLOCK wait's audit verdict. Check the specific veto and all prior
+effects. Keep the original tagged and verdict-free controls.
+
 For cross-version checks use the same private child procedure below,
 with `--sequential=ordinary_failures` and the phase suffix
 `:none:done:direct-terminal:sole-stop+wait-again`. Use the current
