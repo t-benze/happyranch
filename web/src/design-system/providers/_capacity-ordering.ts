@@ -303,9 +303,8 @@ export function capacityObservation(slug: string): CapacityObservation | null {
 // classifier, and both the provider and the view consult it, so "usable" means
 // the same thing at every entry point (accepted case 15.5).
 //
-// This lives beside the ordering ledger rather than in the feature module so
-// the provider can import it without a features -> providers dependency; the
-// feature model re-exports it under its established name.
+// The provider uses the classifier through publishCapacityRead and confirmsApply.
+// DaemonCapacitySection imports classifyCapacitySnapshot directly from this module.
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
