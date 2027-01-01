@@ -137,7 +137,7 @@ async function exercise(width, locale, theme) {
     assert.deepEqual(bounds, [], name + ' clipping');
     shots[name] = await p.evaluate(() => {
       const metrics = {};
-      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-cancel,#capacity-pending,#capacity-refresh,#capacity-reason-help,#capacity-receipt,#capacity-file,.capacity-actions,#capacity-activate,#capacity-replace,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
+      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,#capacity-workers-active,#capacity-cap-active,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-cancel,#capacity-pending,#capacity-refresh,#capacity-reason-help,#capacity-count,#capacity-receipt,#capacity-file,.capacity-actions,#capacity-activate,#capacity-replace,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
         const r = el.getBoundingClientRect(), css = getComputedStyle(el);
         const row = el.closest('.capacity-row')?.querySelector('input')?.id;
         const key = el.id || [row, el.tagName, el.className].filter(Boolean).join('.');
@@ -180,7 +180,22 @@ async function exercise(width, locale, theme) {
     await tap(5); await tap(5);
     assert.equal(await cap.inputValue(), '15');
     assert.match(await id('effect').innerText(), /8.*(7.*15|15.*7)/s);
+    await cap.blur();
+    assert.equal(await reason.inputValue(), '');
     await shot('total');
+    const current = locale === 'en' ? 'In effect · ' : '生效中 · ';
+    const leading = {};
+    for (const [key, text] of [['workers-active', current + '6'], ['cap-active', current + '13'], ['count', '0 / 1,000']]) {
+      assert(await id(key).isVisible(), key);
+      assert.equal(await id(key).innerText(), text);
+      const { fontSize, lineHeight, rect } = shots[tag + '-total']['capacity-' + key];
+      leading[key] = [fontSize, lineHeight, rect[3]];
+    }
+    assert.deepEqual(leading, {
+      'workers-active': ['13px', '18.85px', 18.84375],
+      'cap-active': ['13px', '18.85px', 18.84375],
+      count: ['13px', '18.85px', 18.84375],
+    }, tag + ' current labels and reason counter');
     await id('cancel').click();
     assert.equal(await workers.inputValue(), '6');
     assert.equal(await cap.inputValue(), '13');
