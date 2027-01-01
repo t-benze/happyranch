@@ -1863,15 +1863,19 @@ containing rate text never triggers replay. Supervised attempts finish and
 release the lease before backoff, then reacquire with the original enqueue
 age and a new handle. Direct throttle-owned backoff emits
 `executor_rate_limit_backoff`. There are no new `executor_slot_wait` events.
-The existing recovery, draft, custom override and subthread exclusions remain.
 
-The configured schedule remains the default for ordinary invocations. The
-bounded THR-247 Codex completion-recovery path alone opts out per invocation
-at the host-supervisor seam: its first rate-limited provider result is
-finalized and receipted honestly without backoff or re-admission. This does
-not alter global throttle settings, ordinary invocation retries, admission, or
-rate-limit diagnostics; the honest-passthrough fallback likewise uses its
-existing empty executor-throttle backoff for that one provider execution.
+The supervisor disables retries per invocation for THR-247 Codex completion
+recovery, sequential draft visits, tasks with a custom adapter and a model
+or reasoning-effort override, and subthread attempts. Ordinary custom
+adapter tasks retain the configured schedule. Supervised Git repository
+preparation also disables retries, independently of provider policy.
+
+For recovery, the first rate-limited result is final. The supervisor still
+finishes the attempt, records the receipt, runs the terminal hook and releases
+the lease. Passthrough disables the executor's internal backoff so the
+supervisor owns any retry. Direct recovery and custom override launches
+also use empty executor backoff. These choices leave global settings,
+spacing, cancellation and rate-limit diagnostics unchanged.
 
 Use JSON for list or mapping values supplied by `HAPPYRANCH_` environment variables.
 

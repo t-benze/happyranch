@@ -70,17 +70,20 @@
 
 ### THR-247 recovery addendum
 
-The ordinary 429 policy remains the supervisor's configured retry/release/
-sleep/re-admission sequence.  The THR-247 one-shot Codex completion-recovery
-caller alone may pass the default-preserving per-invocation
-`allow_retries=False` control.  That makes a recovery `RATE_LIMITED` outcome
-final after the normal finish, receipt, caller terminal hook, and lease
-release; it does not alter the global retry count, backoff schedule, admission
-policy, cancellation reason, or result diagnostics.  Ordinary task, thread,
-schedule, wake, and dream callers do not pass the control and retain the
-configured retry behavior.  Honest-passthrough recovery execution retains the
-existing empty executor-throttle backoff so one recovery invocation makes only
-one provider execution.
+Ordinary tasks, thread replies, schedules, wakes and dreams retain the
+configured retry policy for failed 429 attempts. The supervisor finishes
+the attempt and releases the lease before backoff, then reacquires with
+the original enqueue age and a fresh handle. Supervised passthrough keeps
+executor backoff empty to avoid a second retry loop.
+
+The task launcher sets `allow_retries=False` for THR-247 Codex completion
+recovery, sequential draft visits and custom adapter tasks with a model or
+reasoning-effort override. Subthread attempts also disable retries. Git
+repository preparation uses the same control separately from provider
+launches. A rate-limited recovery ends after normal finish, receipt,
+terminal hook and lease release, without backoff or readmission. These
+per-invocation choices preserve global settings, admission, spacing,
+cancellation reasons and diagnostics.
 
 One daemon-wide `HostSessionSupervisor` owns admission and containment for
 every top-level agent invocation. The backend contract is **capability-based**

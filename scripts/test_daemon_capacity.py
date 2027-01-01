@@ -12,7 +12,7 @@ import secrets
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -961,7 +961,8 @@ def retry_org(env: Any, tmp_path: Path) -> Any:
     return org, Dispatcher(state)
 
 
-def retain_retry(org: Any, key: str, agent: str, *, delay: float = 0) -> tuple:
+def prepare_retry(org: Any, key: str, agent: str, *, delay: float) -> Callable[[], tuple]:
+    """Prepare the original attempt without starting its retry backoff."""
     from datetime import datetime, timedelta, timezone
 
     from scripts.test_scoped_admission import request
@@ -980,10 +981,18 @@ def retain_retry(org: Any, key: str, agent: str, *, delay: float = 0) -> tuple:
         request=request(agent=agent, logical=key), attempt=0, terminal_reason=TerminalReason.RATE_LIMITED,
         cleanup_error=None, receipt=Receipt("synthetic", "rate_limited", CleanupStatus.CLEAN, 0, True, 1),
     ))
-    retry = inv.retry_attempt(boundary="host", ordinal=1, budget=1, backoff=delay)
-    task_pause.release_live(inv)
-    assert retry["enqueued_at"] == age and retry["ordinal"] == retry["budget"] == 1
-    return inv.identity, inv.session_id, retry, inv.metadata
+
+    def defer() -> tuple:
+        retry = inv.retry_attempt(boundary="host", ordinal=1, budget=1, backoff=delay)
+        task_pause.release_live(inv)
+        assert retry["enqueued_at"] == age and retry["ordinal"] == retry["budget"] == 1
+        return inv.identity, inv.session_id, retry, inv.metadata
+
+    return defer
+
+
+def retain_retry(org: Any, key: str, agent: str, *, delay: float = 0) -> tuple:
+    return prepare_retry(org, key, agent, delay=delay)()
 
 
 @pytest.mark.asyncio
@@ -1012,28 +1021,36 @@ async def test_retained_retry_progress(
     delayed = isinstance(case, str)
     count = case if isinstance(case, int) else 7
     ids = [f"X{i}" for i in range(count)]
-    owners = {}
+    owners, prepared = {}, {}
     for key in ids + ["Y"]:
         agent = "y" if key == "Y" else "x"
         if delayed:
             # Six speculative starts, then one replacement. Each X crosses
             # its own deadline in native preparation, before adoption.
             delay = {"X6": 3.5, "Y": 5}.get(key, 2.5)
-            owners[key] = retain_retry(org, key, agent, delay=delay)
+            prepared[key] = prepare_retry(org, key, agent, delay=delay)
         else:
             owners[key] = retain_retry(org, key, agent)
-    task_pause.restore_pause_preparations(org.orchestrator)
-    for key in owners:
-        assert await task_pause.discover_root_pause_work(org, queue, key, 0)
-    assert list(queue._queue._queue) == [("A", key, owners[key][3]) for key in owners]
+
+    async def discover() -> None:
+        task_pause.restore_pause_preparations(org.orchestrator)
+        for key in owners:
+            assert await task_pause.discover_root_pause_work(org, queue, key, 0)
+        assert list(queue._queue._queue) == [("A", key, owners[key][3]) for key in owners]
+
+    if not delayed:
+        await discover()
     refused, entered, retired, arrivals, taken = [], [], [], [], []
+    grants, reads, publications, signals = [], [], [], []
     take = admission.take_task
     y_retired = asyncio.Event()
-    confirmed = []
+    confirmed, selected = [], []
 
     def pop(fn: Any) -> Any:
         item = take(fn)
         if item:
+            if delayed and item[1] == "Y":
+                selected.append(item)
             taken.append(item[1])
             if admission._confirmed_task is item:
                 confirmed.append(item[1])
@@ -1050,7 +1067,10 @@ async def test_retained_retry_progress(
         assert req.retry_attempt == 1 and req.enqueued_at <= time.monotonic() - 59
         assert req.agent_id == ("y" if req.logical_id == "Y" else "x")
         arrivals.append(req.logical_id)
-        return acquire(req, *args, **kwargs)
+        lease = acquire(req, *args, **kwargs)
+        if lease is not None:
+            grants.append(req.logical_id)
+        return lease
 
     def finish(item: tuple) -> None:
         retire(item)
@@ -1091,9 +1111,7 @@ async def test_retained_retry_progress(
     monkeypatch.setattr(admission, "retire_task", finish)
     monkeypatch.setattr(admission, "take_task", pop)
     if delayed:
-        parked = asyncio.Event()
-        reads, publications = [], []
-        original = queue._queue._queue[-1]
+        idle, batch, parked = asyncio.Event(), asyncio.Event(), asyncio.Event()
         scope, prepare = dispatcher.task_dispatch_scope, dispatcher.worker_started
         wait, enqueue = queue._ready.wait, queue.enqueue_if_absent
 
@@ -1112,9 +1130,23 @@ async def test_retained_retry_progress(
             return prepare(slug, key, attachment=attachment)
 
         async def waiting() -> bool:
+            if not idle.is_set():
+                # Start the empty pump first. Keep the original whole-batch
+                # precondition without setting or replacing its ready signal.
+                idle.set()
+                ready = await wait()
+                await batch.wait()
+                return ready
             if reads and reads[-1][0] == "Y" and not queue._ready.is_set():
                 parked.set()
             return await wait()
+
+        signal = queue._ready.set
+
+        def wake() -> None:
+            if "Y" not in taken:
+                signals.append(asyncio.get_running_loop())
+            signal()
 
         def publish_again(slug: str, key: str, **kwargs: Any) -> bool:
             result = enqueue(slug, key, **kwargs)
@@ -1129,11 +1161,11 @@ async def test_retained_retry_progress(
         monkeypatch.setattr(dispatcher, "task_dispatch_scope", lookup)
         monkeypatch.setattr(dispatcher, "worker_started", start)
         monkeypatch.setattr(queue._ready, "wait", waiting)
-        monkeypatch.setattr(queue, "enqueue_if_absent", publish_again)
     record = env.record()
     others = [acquire(AdmissionRequest("B", "thread", f"R{i}", "codex", agent_id="r"), 1)
               for i in range(3)]
     monkeypatch.setattr(admission, "acquire", arrive)
+    stage = "setup"
     try:
         env.status = "unknown"
         env.turn()
@@ -1146,7 +1178,16 @@ async def test_retained_retry_progress(
         assert cause.scope == AdmissionScope("agent", "A", "x") and cause.reason == "cleanup_pending"
         queue.start_workers(dispatcher, n=8, admission=admission)
         if delayed:
-            await asyncio.wait_for(parked.wait(), 7)
+            async with asyncio.timeout(7):
+                await idle.wait()
+                # Only the real deferred writes, restore and discovery now
+                # precede selection inside the first retry's backoff.
+                owners.update((key, defer()) for key, defer in prepared.items())
+                await discover()
+                original = queue._queue._queue[-1]
+                monkeypatch.setattr(queue, "enqueue_if_absent", publish_again)
+                batch.set()
+                await parked.wait()
             assert [key for key, _, _ in reads] == ids + ["Y"]
             assert all(result is None and left > 0 for _, result, left in reads)
             assert admission.task_candidates() == (frozenset({cause.scope}), True)
@@ -1159,27 +1200,32 @@ async def test_retained_retry_progress(
             await asyncio.sleep(max(0, remaining("Y")) + .01)
             assert remaining("Y") <= 0 and not queue._ready.is_set() and len(reads) == 8
             assert queue._pending_counts == {("A", "Y"): 1} and queue._queue._queue[0] is original
-            assert not entered and not retired and not admission.released_total()
+            assert not grants and not entered and not retired and not admission.released_total()
             assert admission.capacity()["usage"] == dict(busy_tasks=7, task_sessions=0, total_sessions=3)
+            monkeypatch.setattr(queue._ready, "set", wake)
         try:
             # Arm the retirement observer before triggering. Adoption may
             # already have finished by the time the publisher returns.
             async with asyncio.timeout(4):
+                stage = "rediscovery"
                 if case == "sweep":
                     await task_pause.discover_pause_work(org, queue)
                 elif case == "direct":
                     assert await task_pause.discover_root_pause_work(org, queue, "Y", 0)
                 elif case == "resume":
                     assert (await resume_task("Y", TaskPauseControlRequest(expected_generation=1), org))["changed"]
+                stage = "retirement"
                 await y_retired.wait()
         except TimeoutError:
             # Capture the failure before teardown releases blocked host waits.
             pytest.fail(f"Y did not retire before relief: {entered=} {retired=} {taken=} "
                         f"pending={queue._pending_counts} usage={admission.capacity()['usage']} "
                         f"rediscovery={(reads, publications) if delayed else None}")
-        assert entered == retired == ["Y"]
+        assert grants == entered == retired == ["Y"]
         if delayed:
             assert publications == [False] and confirmed == ["Y"]
+            assert len(selected) == 1 and selected[0] is original
+            assert signals == [asyncio.get_running_loop()]
             assert len(reads) == 9 and reads[-1][:2] == ("Y", ("y", "Y")) and reads[-1][2] <= 0
             assert held == tickets()
             if case == "resume":
@@ -1196,6 +1242,10 @@ async def test_retained_retry_progress(
             assert not queue.enqueue_if_absent("A", key)
             owner = task_pause.deferred_invocation(org.orchestrator, org.db.get_task(key), owners[key][3], adopt=False)
             assert (owner.identity, owner.session_id, owner.deferred_entry["retry"], owner.metadata) == owners[key]
+    except BaseException as exc:
+        exc.add_note(f"{case=} {stage=} {refused=} {reads=} {publications=} {signals=} {taken=} "
+                     f"{arrivals=} {grants=} {entered=} {retired=} pending={queue._pending_counts}")
+        raise
     finally:
         try:
             # Only after observation, let the original owners drain without replay.
@@ -1207,9 +1257,17 @@ async def test_retained_retry_progress(
             admission.shutdown()
             for lease in others:
                 lease.release()
-            await queue.stop()
+            try:
+                await queue.stop()
+            finally:
+                if error := sys.exception():
+                    error.add_note(f"close: granted={admission.admitted_total()} released={admission.released_total()} "
+                                   f"active={admission.active_count()} waiting={admission.queue_depth()} "
+                                   f"pending={queue._pending_counts} native={len(queue._native_work)} "
+                                   f"users={len(org._native_task_users)}")
     assert [key for key in taken if key != "Y"] == ids
-    assert sorted(entered) == sorted(retired) == sorted(arrivals) == sorted(owners)
+    assert sorted(entered) == sorted(retired) == sorted(arrivals) == sorted(grants) == sorted(owners)
+    assert not admission.queue_depth() and not queue._pending_counts
     assert not queue.pending_slugs() and not org._native_task_users and not queue._native_work
     assert not admission.ownerships_snapshot() and admission.admitted_total() == admission.released_total() == count + 4
 
