@@ -27,7 +27,11 @@
  *    server snapshot age, ordering or atomicity and must never be rendered
  *    (S5-R6).
  */
-import type { DaemonCapacitySnapshot } from '@/lib/api/types';
+import type { CapacityPair, DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
+
+// Context changes must hide the old editor, including on a failed refresh.
+export class CapacityContextChanged extends Error {}
+export class CapacityNotSent extends Error {}
 
 /** Provider-owned observation of one capacity request. */
 export interface CapacityObservation {
@@ -54,6 +58,8 @@ export interface CapacityObservation {
    */
   receiptAt: number | null;
   sourceRevision: string | null;
+  /** Non-authorizing, local editing context. Absent on a failed read. */
+  context?: string;
 }
 
 /** The capacity slot's query shape: `QueryLike` plus refresh/receipt/ordering. */
@@ -63,7 +69,11 @@ export interface CapacityQueryLike<T> {
   isError: boolean;
   error: Error | null;
   /** Operator-driven "Refresh running state". */
-  refetch: () => Promise<unknown>;
+  refetch: () => Promise<{
+    status: string;
+    data?: T;
+    observation?: CapacityObservation | null;
+  }>;
   isFetching: boolean;
   /** Provider-owned; null until the first request settles. */
   observation: CapacityObservation | null;
@@ -88,7 +98,7 @@ export interface CapacityWriteSettlement {
  * `MutationLike` itself is deliberately NOT widened.
  */
 export interface CapacityMutationLike<TArgs extends object, TResult> {
-  mutateAsync: (args: TArgs) => Promise<TResult>;
+  mutateAsync: (args: TArgs, reviewed: CapacityObservation) => Promise<TResult>;
   isPending: boolean;
   settlementOf: (request: TArgs) => CapacityWriteSettlement | null;
 }
@@ -143,6 +153,7 @@ export function publishCapacityRead(
   settledSeq: number,
   snapshot: unknown,
   now: number,
+  context: string,
 ): void {
   const ledger = capacityLedger(slug);
   const classified = classifyCapacitySnapshot(snapshot);
@@ -159,6 +170,7 @@ export function publishCapacityRead(
     // A genuine successful network response always advances the receipt, even
     // when the payload is byte-identical to the previous one (S5-R5).
     receiptAt: now,
+    context,
     sourceRevision: classified.status === 'usable' ? classified.snapshot.revision : null,
   };
 }
@@ -196,6 +208,7 @@ export function acceptCapacityWrite(
   settledSeq: number,
   snapshot: DaemonCapacitySnapshot,
   now: number,
+  context: string,
 ): void {
   const ledger = capacityLedger(slug);
   ledger.baseAcceptedSeq = settledSeq;
@@ -205,6 +218,7 @@ export function acceptCapacityWrite(
     origin: 'write',
     outcome: 'usable',
     receiptAt: now,
+    context,
     sourceRevision: snapshot.revision,
   };
 }
@@ -407,6 +421,12 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
     return { status: 'inconsistent', snapshot };
   }
 
+  if (snapshot.live_apply_supported !== undefined && typeof snapshot.live_apply_supported !== 'boolean') {
+    return { status: 'unusable', reason: 'shape' };
+  }
+  if (snapshot.live_apply_supported === true && !hasLiveFields(snapshot)) {
+    return { status: 'unusable', reason: 'shape' };
+  }
   return { status: 'usable', snapshot };
 }
 
@@ -420,4 +440,55 @@ export function isUsableCapacitySnapshot(
   value: unknown,
 ): value is DaemonCapacitySnapshot {
   return classifyCapacitySnapshot(value).status === 'usable';
+}
+
+export type LiveCapacity = DaemonCapacitySnapshot & {
+  active: CapacityPair;
+  effective_admission_cap: number;
+  safety_cap: number | null;
+  usage: Exclude<DaemonCapacitySnapshot['usage'], undefined>;
+};
+
+function positive(n: unknown): n is number {
+  return isSafeCapacityNumber(n) && n > 0;
+}
+
+function hasLiveFields(s: DaemonCapacitySnapshot): s is LiveCapacity {
+  const { active, usage, safety_cap: safety, effective_admission_cap: effective } = s;
+  return /^sha256:[a-f0-9]{64}$/.test(s.revision)
+    && !!active && positive(active.queue_workers) && positive(active.host_global_session_cap)
+    && (safety === null || positive(safety))
+    && positive(effective) && effective <= Math.min(active.host_global_session_cap, safety ?? Infinity)
+    && (usage === null || (!!usage
+      && isSafeCapacityNumber(usage.busy_tasks) && usage.busy_tasks >= 0
+      && isSafeCapacityNumber(usage.task_sessions) && usage.task_sessions >= 0
+      && isSafeCapacityNumber(usage.total_sessions) && usage.total_sessions >= usage.task_sessions));
+}
+
+export function samePair(a: CapacityPair, b: CapacityPair): boolean {
+  return a.queue_workers === b.queue_workers && a.host_global_session_cap === b.host_global_session_cap;
+}
+
+export function editableCapacity(s: DaemonCapacitySnapshot): s is LiveCapacity {
+  return s.live_apply_supported === true && hasLiveFields(s)
+    && s.authorization === 'Local operator; daemon bearer required. Bearer authorization cannot be attributed to a verified person.'
+    && s.environment_shadowed.length === 0 && s.environment_warning === null
+    && (s.persisted_yaml.queue_workers === null || s.persisted_yaml.queue_workers === s.next_start.queue_workers)
+    && (s.persisted_yaml.host_global_session_cap === null || s.persisted_yaml.host_global_session_cap === s.next_start.host_global_session_cap);
+}
+
+export function matchesReview(s: DaemonCapacitySnapshot, body: DaemonCapacityWrite): boolean {
+  if (!editableCapacity(s) || body.apply_live !== true || body.revision !== s.revision
+    || !samePair(s.active, body.expected_active) || !samePair(s.next_start, body.expected_saved)
+    || !positive(body.queue_workers) || !positive(body.host_global_session_cap)
+    || !body.rationale.trim() || Array.from(body.rationale).length > 1000) return false;
+  if (samePair(s.active, s.next_start)) return body.pending_action === undefined && body.confirm_pending === undefined;
+  return body.confirm_pending === true && body.pending_action === (samePair(body, s.next_start) ? 'activate' : 'replace');
+}
+
+export function confirmsApply(value: unknown, body: DaemonCapacityWrite): value is LiveCapacity {
+  return isUsableCapacitySnapshot(value) && editableCapacity(value)
+    && samePair(value.active, body) && samePair(value.next_start, body)
+    && value.persisted_yaml.queue_workers === body.queue_workers
+    && value.persisted_yaml.host_global_session_cap === body.host_global_session_cap;
 }

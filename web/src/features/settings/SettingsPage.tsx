@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Link, Navigate, useLinkClickHandler, useLocation, useParams } from 'react-router-dom';
 import {
-  Activity, Clock, Gauge, GitFork, Home, KeyRound, Languages, Package, Plug, Tag, Terminal,
+  Activity, Clock, Gauge, GitFork, Home, KeyRound, Languages, Package, Plug, Tag, Terminal, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { features } from '@/config/features';
@@ -171,11 +171,24 @@ function SettingsContent({ page, groups, base, localTitle, localUnavailable, slu
       if (!scroll || !target) return;
       const rect = target.getBoundingClientRect();
       const edge = scroll.getBoundingClientRect();
-      if (rect.bottom + 90 > edge.bottom || rect.top < edge.top + 4) {
+      if (page === 'daemon-capacity' || rect.bottom + 90 > edge.bottom || rect.top < edge.top + 4) {
         scroll.scrollTop += (pane.current?.getBoundingClientRect().top ?? rect.top) - edge.top;
       }
     } else if (target && rail.current) revealGroup(target, rail.current);
   }, [key, page, localUnavailable]);
+
+  const panelHeading = (
+    <h2 id="settings-heading" ref={heading} tabIndex={-1} aria-describedby="settings-scope"
+      className={`settings-heading font-display text-text-primary w-fit max-w-full font-medium ${localTitle ? 'mb-3' : 'mb-2'}`}
+      onKeyDown={event => {
+        if (event.key === 'Tab' && event.shiftKey && selected.current) {
+          event.preventDefault();
+          selected.current.focus({ preventScroll: true });
+        }
+      }}>
+      {t(page === 'secrets' ? 'settings.secrets.title' : PAGES[page][0])}
+    </h2>
+  );
 
   return (
     <div className="bg-surface-canvas h-full min-h-0" data-settings-page={page}>
@@ -243,17 +256,16 @@ function SettingsContent({ page, groups, base, localTitle, localUnavailable, slu
           </aside>
           <div id="settings-pane" ref={pane} role="region" aria-labelledby="settings-heading" className="settings-pane min-w-0">
             <div className={`settings-box min-w-0 wrap-anywhere ${panelWidth} ${localTitle ? 'settings-local' : ''}`}>
-              <h2 id="settings-heading" ref={heading} tabIndex={-1} aria-describedby="settings-scope"
-                className={`settings-heading font-display text-text-primary w-fit max-w-full font-medium ${localTitle ? 'mb-3' : 'mb-2'}`}
-                onKeyDown={event => {
-                  if (event.key === 'Tab' && event.shiftKey && selected.current) {
-                    event.preventDefault();
-                    selected.current.focus({ preventScroll: true });
-                  }
-                }}>
-                {t(page === 'secrets' ? 'settings.secrets.title' : PAGES[page][0])}
-              </h2>
-              <span id="settings-scope" className="settings-scope text-text-secondary font-medium">{scope}</span>
+              {page === 'daemon-capacity' ? (
+                <div className="capacity-heading">
+                  {panelHeading}
+                  <span id="settings-scope" className="border-border-default text-text-secondary inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1 text-xs font-medium">
+                    <Users className="size-3.75" aria-hidden />{t('settings.nav.allOrgs')}
+                  </span>
+                </div>
+              ) : (
+                <>{panelHeading}<span id="settings-scope" className="settings-scope text-text-secondary font-medium">{scope}</span></>
+              )}
               {page === 'local' ? (
                 localUnavailable ? <p>{t('settings.local.notAvailable')}</p> : <LocalServicePage />
               ) : slug ? (

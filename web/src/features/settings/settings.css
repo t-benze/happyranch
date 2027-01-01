@@ -74,3 +74,46 @@
   [data-settings-bar] { @apply min-h-11 gap-1 px-2.5 py-1.5; }
   [data-settings-bar] > div:last-child { @apply gap-1; }
 }
+
+/* Capacity stays inside the existing Settings scroll region. Keep validation,
+   impact and reason outside the two rows so editing never shifts a stepper. */
+.capacity-heading { @apply mb-2.25 flex flex-wrap items-center gap-x-3 gap-y-2; }
+.capacity-heading .settings-heading { @apply mb-0; }
+.capacity-heading #settings-scope, .capacity-editor { line-height: 1.45; }
+.capacity-card { @apply bg-surface-raised border-border-default mt-3.75 rounded-md border; }
+.capacity-row { @apply mx-5 flex items-center justify-between gap-3.5 py-3.75; }
+.capacity-row + .capacity-row { @apply border-border-default border-t; }
+.capacity-label { @apply mb-0.75 flex items-baseline gap-x-3 gap-y-1; }
+.capacity-label label { @apply text-base font-semibold; line-height: 1.4; }
+.capacity-stepper { @apply border-border-strong bg-surface-raised flex min-h-10 w-43 shrink-0 items-stretch rounded-sm border; }
+.capacity-stepper input {
+  @apply bg-surface-sunken border-border-default h-auto min-w-0 flex-1 rounded-none border-x border-y-0 px-1 py-1.5 text-center text-lg font-semibold tabular-nums;
+  line-height: 1.35;
+}
+.capacity-stepper button { @apply text-accent-text w-9.75 shrink-0 p-0; }
+.capacity-stepper button:hover:enabled { @apply bg-accent-soft; }
+.capacity-stepper :focus-visible { @apply bg-surface-raised relative z-10; }
+.capacity-stepper:has([aria-invalid=true]) { @apply border-danger; }
+.capacity-editor #capacity-effect { @apply border-border-default flex items-start gap-2.25 rounded-b-md border-t px-5 py-3; }
+.capacity-editor textarea { @apply placeholder:text-text-secondary my-1.5 block min-h-14.5 resize-y px-3 py-2.25 text-sm; line-height: inherit; }
+.capacity-actions { @apply mt-3.5 flex flex-wrap items-center justify-end gap-2; }
+.capacity-actions button { @apply px-4 py-2 text-sm; line-height: inherit; }
+.capacity-actions #capacity-refresh { @apply mr-auto gap-1.25 p-1.25 text-body-sm font-medium; }
+.capacity-actions #capacity-apply:disabled { @apply bg-border-default text-text-secondary opacity-100; }
+@container (width <= 500px) {
+  .capacity-card { @apply mt-3.5; }
+  .capacity-row { @apply mx-3.75 flex-col items-stretch gap-2.25 py-3.25; }
+  .capacity-label { @apply justify-between gap-x-1.5; }
+  .capacity-row p { font-size: var(--text-body-sm); }
+  .capacity-stepper { @apply min-h-11 w-full; }
+  .capacity-stepper button { @apply w-11; }
+  .capacity-editor #capacity-effect { @apply px-3.75; }
+  .capacity-actions { @apply gap-1.5; }
+  .capacity-actions button { @apply min-h-10 px-3; }
+  .capacity-actions #capacity-refresh { @apply gap-1 p-0.75; }
+}
+@media (width < 600px) {
+  .settings-wrap:has(.capacity-heading) { @apply h-full; container-type: size; }
+  .settings-pane:has(.capacity-heading) { min-height: calc(100cqh + 4.5 * var(--spacing)); }
+}
+.capacity-compare[role="dialog"] { @apply bg-surface-raised max-w-114 gap-3.5 p-4.25 sm:p-5.5; }

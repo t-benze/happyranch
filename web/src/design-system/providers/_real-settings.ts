@@ -5,6 +5,8 @@
  * Phase 2: editable `useUpdateOrgSettings` mutation backed by PUT /settings/org.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { getToken } from '@/lib/auth';
+import { captureTarget, currentGeneration, currentTargetIdentity, getAppStatus } from '@/lib/native/target';
 import { useParams } from 'react-router-dom';
 import { settings as settingsApi } from '@/lib/api';
 import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
@@ -21,7 +23,11 @@ import {
   capacityObservation,
   capacityQueryKey,
   capacityWriteSettlement,
-  isUsableCapacitySnapshot,
+  CapacityContextChanged,
+  CapacityNotSent,
+  matchesReview,
+  confirmsApply,
+  type CapacityObservation,
   isDroppedCapacityRead,
   nextCapacitySeq,
   publishCapacityRead,
@@ -71,6 +77,23 @@ function useUpdateOrgSettings() {
   });
 }
 
+// Compare the existing authenticated client context across a read. This
+// fingerprint cannot authorize a request. Never retain the bearer in a draft,
+// a query key or a mutation. Browser generation alone is constant.
+async function editingContext(slug: string, generation: string): Promise<string> {
+  const target = currentTargetIdentity();
+  if (!target || generation !== currentGeneration() || getAppStatus()?.target?.kind === 'remote') {
+    throw new CapacityContextChanged();
+  }
+  const scope = ['settings.capacity', location.origin, target, generation, slug];
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(JSON.stringify([...scope, await getToken()])));
+  if (generation !== currentGeneration() || target !== currentTargetIdentity()) {
+    throw new CapacityContextChanged();
+  }
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 /**
  * Capacity read. The query key is scoped to the org slug so navigating between
  * orgs cannot serve one org's cached snapshot — and therefore one org's
@@ -96,7 +119,12 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       // exact revert this rule exists to prevent.
       const acceptedNow = () => qc.getQueryData<DaemonCapacitySnapshot>(key);
       try {
-        const data = await settingsApi.getDaemonCapacity(slug);
+        const generation = await captureTarget();
+        const context = await editingContext(slug, generation);
+        const verify = async () => {
+          if (context !== await editingContext(slug, generation)) throw new CapacityContextChanged();
+        };
+        const data = await settingsApi.getDaemonCapacity(slug, generation).finally(verify);
         const settledSeq = nextCapacitySeq();
         if (isDroppedCapacityRead(slug, issuedSeq)) {
           // S5-R1/R2/R8: never publishes, never moves base, never advances the
@@ -105,7 +133,7 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
           const accepted = acceptedNow();
           if (accepted !== undefined) return accepted;
         } else {
-          publishCapacityRead(slug, issuedSeq, settledSeq, data, Date.now());
+          publishCapacityRead(slug, issuedSeq, settledSeq, data, Date.now(), context);
         }
         return data;
       } catch (error) {
@@ -121,13 +149,18 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       }
     },
     enabled: !!slug,
+    refetchOnMount: 'always',
+    retry: false,
   });
   return {
     data: query.data,
     isLoading: query.isLoading,
     isError: query.isError,
     error: query.error,
-    refetch: () => query.refetch(),
+    refetch: async () => {
+      const result = await query.refetch();
+      return { status: result.status, data: result.data, observation: capacityObservation(slug) };
+    },
     isFetching: query.isFetching,
     observation: capacityObservation(slug),
   };
@@ -138,9 +171,17 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
   const qc = useQueryClient();
   const key = capacityQueryKey(slug);
   const mutation = useMutation({
-    mutationFn: async (body: DaemonCapacityWrite) => {
-      await qc.cancelQueries({ queryKey: key });
-      const data = await settingsApi.putDaemonCapacity(slug, body);
+    retry: false,
+    gcTime: 0,
+    mutationFn: async ({ body, reviewed }: { body: DaemonCapacityWrite; reviewed: CapacityObservation }) => {
+      const generation = await captureTarget();
+      const context = await editingContext(slug, generation);
+      const state = qc.getQueryState<DaemonCapacitySnapshot>(key);
+      if (reviewed.context !== context) throw new CapacityContextChanged();
+      if (capacityObservation(slug) !== reviewed || state?.status !== 'success' || state.fetchStatus !== 'idle'
+        || !state.data || !matchesReview(state.data, body)) throw new CapacityNotSent();
+      const data = await settingsApi.putDaemonCapacity(slug, body, generation);
+      if (context !== await editingContext(slug, generation)) throw new CapacityContextChanged();
       const settledSeq = nextCapacitySeq();
       // Keyed on the write's SETTLEMENT seq: a read issued during the write
       // carries a higher ISSUE seq and would survive an issue-keyed filter.
@@ -150,13 +191,14 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
       // outcome instead.
       // C3: record which settlement THIS request produced before anything can
       // render it, so the issuing editor recognises its own settlement exactly.
-      const usable = isUsableCapacitySnapshot(data);
+      const usable = confirmsApply(data, body);
       recordCapacityWriteSettlement(body, {
         settledSeq,
         outcome: usable ? 'usable' : 'unusable',
       });
       if (usable) {
-        acceptCapacityWrite(slug, settledSeq, data, Date.now());
+        acceptCapacityWrite(slug, settledSeq, data, Date.now(), context);
+        qc.setQueryData(key, data);
       } else {
         // R7: acceptance uses the SAME capacity-local semantic classifier the
         // view applies. A body whose numerics did not survive JSON.parse as
@@ -167,13 +209,10 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
       }
       return data;
     },
-    onSuccess: (data) => {
-      // Only a usable snapshot may enter the capacity cache (accepted 15.5).
-      if (isUsableCapacitySnapshot(data)) qc.setQueryData(key, data);
-    },
   });
   return {
-    mutateAsync: mutation.mutateAsync,
+    // Release the observer's submitted variables even on a sensitive refusal.
+    mutateAsync: (body, reviewed) => mutation.mutateAsync({ body, reviewed }).finally(mutation.reset),
     isPending: mutation.isPending,
     settlementOf: capacityWriteSettlement,
   };

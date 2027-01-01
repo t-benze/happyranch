@@ -1,0 +1,606 @@
+// Built SPA only. HR_PLAYWRIGHT_ROOT is Playwright's index.js. HR_CHROME_PATH
+// selects an installed browser. Run with a fresh --out directory per capture.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createServer, findDist } from './harness.mjs';
+
+const { chromium } = (await import(process.env.HR_PLAYWRIGHT_ROOT)).default;
+const out = process.argv[process.argv.indexOf('--out') + 1];
+assert(process.argv.includes('--out') && out);
+mkdirSync(out, { recursive: true });
+const revision = 'sha256:' + 'a'.repeat(64);
+const changed = 'sha256:' + 'b'.repeat(64);
+const pair = (queue_workers, host_global_session_cap) => ({ queue_workers, host_global_session_cap });
+const usage = (busy_tasks, task_sessions, total_sessions) => ({ busy_tasks, task_sessions, total_sessions });
+const initial = {
+  live_apply_supported: true, active: pair(6, 13), usage: usage(6, 6, 11), safety_cap: null,
+  running_at_daemon_start: pair(6, 13), running_provenance: 'startup',
+  next_start: pair(6, 13), persisted_yaml: pair(null, null), revision,
+  environment_shadowed: [], environment_warning: null, warnings: [],
+  effective_admission_cap: 13, effective_admission_reason: 'host',
+  producer_envelope: 13, producer_components: {
+    task_workers: 6, thread_workers: 4, dream_workers: 1, wake_workers: 1, schedule_workers: 1,
+  },
+  restart_required: false, restart_pending: false,
+  guidance: { queue_workers: '4–6', host_global_session_cap: '11–13', enforced: false },
+  authorization: 'Local operator; daemon bearer required. Bearer authorization cannot be attributed to a verified person.',
+};
+const saved = (w, h) => ({ next_start: pair(w, h), persisted_yaml: pair(w, h) });
+const applied = (w, h) => ({
+  ...initial, ...saved(w, h), active: pair(w, h), effective_admission_cap: h, revision: changed,
+});
+const pending = { ...initial, ...saved(8, 13) };
+const path = '/api/v1/orgs/alpha/settings/daemon-capacity';
+const faults = [];
+let response, traffic = 0;
+const writes = [];
+const server = await createServer({ root: findDist(), api: [
+  { path: '/api/v1/auth/bootstrap', method: 'GET', json: { token: 'synthetic' } },
+  { path: '/api/v1/orgs', method: 'GET', json: { orgs: [{ slug: 'alpha', root: '/synthetic' }] } },
+  { path: '/api/v1/metrics', method: 'GET', json: {} },
+  { path: '/api/v1/orgs/alpha/identities', method: 'GET', json: { identities: [] } },
+  { path: '/api/v1/orgs/alpha/settings', method: 'GET', json: { org: {}, system: {} } },
+  { path: '/api/v1/orgs/alpha/dashboard/summary', method: 'GET', json: { counts: {}, recent_tasks: [], agents: [] } },
+  { path, handler: async (req, res) => {
+    const invoke = response;
+    if (req.method === 'PUT') {
+      let raw = '';
+      for await (const part of req) raw += part;
+      const { rationale, ...body } = JSON.parse(raw);
+      writes.push({ body, ifMatch: req.headers['if-match'], authorized: !!req.headers.authorization,
+        reasonMatches: rationale === why, laterReason: rationale === newer });
+    } else if (req.method !== 'GET') faults.push('method');
+    const reply = await invoke(req.method);
+    if (!reply) return res.destroy();
+    res.writeHead(reply.status ?? 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(reply.body));
+  } },
+  { path: /^\/api\//, handler(req, res) {
+    faults.push(req.method + ' ' + req.url.split('?')[0]);
+    res.writeHead(599); res.end();
+  } },
+] });
+// Isolate every exchange. A closed reused HTTP/1 socket can cause a browser
+// to retransmit a single fetch before response headers arrive. Keep both
+// browser and wire counters, including on an actual dropped response.
+server.server.maxRequestsPerSocket = 1;
+server.server.on('request', () => traffic++);
+server.server.on('upgrade', (_, socket) => { faults.push('upgrade'); socket.destroy(); });
+const browser = await chromium.launch({ executablePath: process.env.HR_CHROME_PATH });
+const why = 'fixture-' + crypto.randomUUID();
+const newer = 'later-' + crypto.randomUUID();
+const ok = body => ({ body });
+const hold = () => Promise.withResolvers();
+const shots = {};
+const labels = [];
+const route = server.url + '/orgs/alpha/settings/daemon-capacity';
+
+async function exercise(width, locale, theme) {
+  const tag = [width, locale === 'en' ? 'en' : 'zh', theme].join('-');
+  const ctx = await browser.newContext({
+    viewport: { width, height: width === 390 ? 844 : 900 }, serviceWorkers: 'block',
+    reducedMotion: theme === 'dark' ? 'reduce' : 'no-preference', hasTouch: true,
+  });
+  await ctx.route('**/*', r => {
+    if (new URL(r.request().url()).origin === server.url) return r.continue();
+    faults.push('egress'); return r.abort();
+  });
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(3200);
+  let clientPuts = 0;
+  p.on('request', r => { if (r.method() === 'PUT') clientPuts++; });
+  p.on('pageerror', () => faults.push('pageerror'));
+  await p.addInitScript(({ locale, theme }) => {
+    localStorage.setItem('happyranch.ui.locale', locale);
+    localStorage.setItem('happyranch.theme', theme);
+  }, { locale, theme });
+  const id = name => p.locator('#capacity-' + name);
+  const workers = id('workers'), cap = id('cap'), reason = id('reason'), apply = id('apply');
+  const wait = name => id(name).waitFor({ state: 'visible' });
+  const show = async (snapshot = initial) => {
+    response = () => ok(snapshot);
+    await p.goto(route);
+    await wait('workers');
+  };
+  const note = label => { labels.push(tag + '-' + label); console.log(tag, label); };
+  const shot = async label => {
+    await p.mouse.move(2, 3);
+    await p.evaluate(() => document.fonts.ready);
+    await p.waitForTimeout(110);
+    const name = tag + '-' + label;
+    const bounds = await p.evaluate(() => {
+      const scope = document.querySelector('[role=dialog]') ?? document.querySelector('#settings-pane');
+      return [...scope.querySelectorAll('input,textarea,button,label,p,th,td,h2,strong,span')].filter(e => {
+        if (!e.getClientRects().length) return false;
+        const r = e.getBoundingClientRect();
+        if (r.left < -1 || r.right > innerWidth + 1 || e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0) return true;
+        let scrollable = false;
+        for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) {
+          const b = n.getBoundingClientRect(), css = getComputedStyle(n);
+          if (['hidden','clip'].includes(css.overflowX) && (r.left < b.left - 1 || r.right > b.right + 1)) return true;
+          if (['auto','scroll'].includes(css.overflowY)) scrollable = true;
+          if (!scrollable && ['hidden','clip'].includes(css.overflowY)
+            && (r.top < b.top - 1 || r.bottom > b.bottom + 1)) return true;
+        }
+        return false;
+      }).map(e => e.id || e.tagName);
+    });
+    assert.deepEqual(bounds, [], name + ' clipping');
+    shots[name] = await p.evaluate(() => {
+      const metrics = {};
+      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
+        const r = el.getBoundingClientRect(), css = getComputedStyle(el);
+        const row = el.closest('.capacity-row')?.querySelector('input')?.id;
+        const key = el.id || [row, el.tagName, el.className].filter(Boolean).join('.');
+        metrics[key] = { rect: [r.x, r.y, r.width, r.height],
+          ...Object.fromEntries('padding margin gap fontFamily fontSize fontWeight lineHeight color backgroundColor borderRadius boxShadow letterSpacing'.split(' ').map(k => [k, css[k]])) };
+      }
+      return metrics;
+    });
+    await p.screenshot({ path: join(out, name + '.png'), mask: await reason.count() && await reason.inputValue() ? [reason, id('draft-reason')] : [], maskColor: "gray" });
+    note(label);
+  };
+  try {
+    await show();
+    assert.equal(await workers.getAttribute('inputmode'), 'numeric');
+    assert.equal(await p.locator('label[for=capacity-workers]').innerText(), locale === 'en' ? 'Tasks at once' : '同时运行的任务数');
+    assert.equal(await p.locator('label[for=capacity-cap]').innerText(), locale === 'en' ? 'Total sessions' : '会话总数');
+    assert(await apply.isDisabled());
+    await shot('idle');
+    const start = writes.length;
+    const rects = () => p.locator('.capacity-stepper button,.capacity-stepper input').evaluateAll(els =>
+      els.map(e => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y, width, height]; }));
+    const baseline = await rects();
+    assert.equal(baseline.length, 6);
+    const tap = async i => {
+      const [x, y, w, h] = baseline[i];
+      await p.touchscreen.tap(x + w / 2, y + h / 2);
+      await p.waitForTimeout(70);
+      assert.deepEqual(await rects(), baseline);
+    };
+    await tap(2); await tap(2);
+    assert.equal(await workers.inputValue(), '8');
+    assert.equal(await cap.inputValue(), '13');
+    assert.match(await id('effect').innerText(), /8.*(5.*13|13.*5)/s);
+    await shot('fit');
+    response = () => ok({ ...initial, usage: usage(8, 6, 13) });
+    await id('refresh').click();
+    await id('effect').filter({ hasText: '15' }).waitFor();
+    assert.match(await id('effect').innerText(), /6.*(7.*13|13.*7).*15/s);
+    await shot('limited');
+    await tap(5); await tap(5);
+    assert.equal(await cap.inputValue(), '15');
+    assert.match(await id('effect').innerText(), /8.*(7.*15|15.*7)/s);
+    await shot('total');
+    await id('cancel').click();
+    assert.equal(await workers.inputValue(), '6');
+    assert.equal(await cap.inputValue(), '13');
+    assert.equal(writes.length, start);
+    note('stationary-cancel');
+
+    const valid = async (w, h, expected) => {
+      assert.equal(await workers.inputValue(), String(w));
+      assert.equal(await cap.inputValue(), String(h));
+      if (expected !== undefined) assert(await reason.inputValue() === expected, 'reason equality');
+    };
+    const confirm = async () => {
+      await id('outcome').filter({ hasText: locale === 'en' ? 'Applied and saved' : '已生效并保存' }).waitFor();
+    };
+    const reload = async () => {
+      await p.reload();
+      await wait('workers');
+    };
+    const switchMounted = async () => {
+      await reason.focus();
+      const before = traffic;
+      await p.evaluate(() => {
+        const e = document.activeElement;
+        e.setSelectionRange(1, 5);
+        window.sameFocus = () => document.activeElement === e && e.selectionStart === 1 && e.selectionEnd === 5;
+      });
+      for (const value of [locale === 'en' ? 'zh-CN' : 'en', locale]) {
+        await p.evaluate(next => {
+          const key = 'happyranch.ui.locale';
+          localStorage.setItem(key, next);
+          dispatchEvent(new StorageEvent('storage', { key, newValue: next, storageArea: localStorage }));
+        }, value);
+        await p.waitForFunction(lang => document.documentElement.lang === lang, value);
+        await p.waitForTimeout(80);
+        assert(await p.evaluate(() => window.sameFocus()), 'focus and selection after switch');
+        await valid(8, 15, why);
+        assert.equal(traffic, before);
+      }
+    };
+    const send = async (result, action, expected, after = result) => {
+      const index = writes.length;
+      response = method => method === 'PUT' ? ok(result) : ok(after);
+      await apply.click();
+      await confirm();
+      assert.equal(writes.length, index + 1);
+      assert.deepEqual(writes[index].body, { ...result.active, apply_live: true, expected_active: expected.active,
+        expected_saved: expected.next_start, ...(action && { pending_action: action, confirm_pending: true }) });
+      assert.equal(writes[index].ifMatch, '"' + expected.revision + '"');
+      assert(writes[index].authorized);
+    };
+    await workers.focus();
+    await p.keyboard.press('Shift+Tab');
+    await p.keyboard.press('Space');
+    await valid(5, 13);
+    assert(await id('workers-minus').evaluate(e => e.matches(':focus-visible')));
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Tab');
+    await p.keyboard.press('Enter');
+    await valid(6, 13);
+    await workers.fill('8');
+    await cap.fill('15');
+    await reason.fill(why);
+    await switchMounted();
+    const gate = hold();
+    const next = applied(8, 15);
+    response = method => method === 'PUT' ? gate.promise : ok(next);
+    await apply.evaluate(e => { e.click(); e.click(); e.form.requestSubmit(); });
+    await id('outcome').filter({ hasText: locale === 'en' ? 'Applying changes' : '正在应用' }).waitFor();
+    await p.waitForTimeout(120);
+    assert.equal(writes.length, start + 1);
+    await switchMounted();
+    await shot('submitting');
+    await reason.fill(newer);
+    gate.resolve(ok(next));
+    await confirm();
+    await valid(8, 15, newer);
+    assert(await apply.isDisabled());
+    assert.deepEqual(writes[start], { body: { ...pair(8, 15), apply_live: true, expected_active: pair(6, 13),
+      expected_saved: pair(6, 13) }, ifMatch: '"' + revision + '"', authorized: true, reasonMatches: true, laterReason: false });
+    assert.equal(writes.length, start + 1);
+    await shot('newer');
+    await reload();
+    await valid(8, 15, newer);
+    assert(await apply.isDisabled());
+    await id('review').click();
+    await id('replace-draft').click();
+    await reload();
+    assert.equal(await reason.count(), 0);
+    note('mounted-switch-single-pair-reason-only-reload');
+
+    await show(pending);
+    await shot('pending');
+    await cap.fill('15');
+    await reason.fill(why);
+    assert(await apply.isDisabled());
+    await id('replace').click();
+    assert(await apply.isDisabled());
+    await id('ack').check();
+    assert(await apply.isEnabled());
+    await reason.fill(newer);
+    assert(await apply.isDisabled());
+    await id('ack').check();
+    await cap.fill('14');
+    assert(await apply.isDisabled());
+    await id('cancel').click();
+    await valid(6, 13);
+    await wait('pending');
+    await cap.fill('15');
+    await reason.fill(why);
+    await id('replace').click();
+    await id('ack').check();
+    await send(applied(6, 15), 'replace', pending);
+    await show(pending);
+    await id('activate').click();
+    await reason.fill(why);
+    await id('ack').check();
+    const active = { ...applied(8, 13), revision };
+    await send(active, 'activate', pending);
+    note('pending-both-actions');
+
+    await show(pending);
+    await id('activate').click();
+    await reason.fill(why);
+    await id('ack').check();
+    response = method => method === 'PUT'
+      ? { status: 409, body: { detail: { code: 'stale_revision', latest: active } } } : ok(active);
+    await apply.click();
+    await wait('check');
+    await shot('conflict');
+    await workers.fill('9');
+    await cap.fill('15');
+    await reason.fill(newer);
+    await reload();
+    await valid(9, 15, newer);
+    await shot('recovered');
+    assert(await apply.isDisabled());
+    await id('review').focus();
+    await p.keyboard.press('Enter');
+    await wait('keep');
+    await shot('review');
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => document.activeElement?.id === 'capacity-review');
+    await valid(9, 15, newer);
+    await id('review').click();
+    await id('keep').click();
+    await valid(9, 15, newer);
+    await send(applied(9, 15), null, active);
+    assert(writes.at(-1).laterReason);
+    note('same-revision-conflict-final');
+
+    const waiting = hold();
+    response = () => waiting.promise;
+    await p.goto(route, { waitUntil: 'domcontentloaded' });
+    await p.getByText(locale === 'en' ? 'Loading daemon capacity…' : '正在加载容量设置…').waitFor();
+    await shot('loading');
+    waiting.resolve({ status: 503, body: {} });
+    await wait('refresh');
+    await shot('failure');
+    response = () => ok(initial);
+    await id('refresh').click();
+    await wait('workers');
+    await valid(6, 13);
+    for (const [name, body] of [
+      ['empty', {}], ['readonly', { ...initial, authorization: 'read-only' }],
+      ['legacy', { ...initial, live_apply_supported: undefined }],
+      ['partial', { ...initial, safety_cap: undefined }],
+      ['override', { ...pending, environment_shadowed: ['queue_workers'], next_start: pair(6, 13) }],
+    ]) {
+      response = () => ok(body);
+      await p.goto(route);
+      await wait('refresh');
+      assert.equal(await workers.count(), 0);
+      assert.equal(await apply.count(), 0);
+      await shot(name);
+    }
+    await show({ ...initial, usage: null });
+    await shot('unknown');
+    assert(!/\d/.test(await id('effect').innerText()));
+    await show();
+    await workers.fill('4');
+    assert.match(await id('effect').innerText(), /6.*3/s);
+    await shot('task-drain');
+    await id('cancel').click();
+    await show({ ...initial, usage: usage(6, 6, 12) });
+    await cap.fill('10');
+    await shot('drain');
+    assert.match(await id('effect').innerText(), /12.*9/s);
+    for (const [name, w, h, busy, tasks, total, expected] of [
+      ['sessions12', 6, 10, 6, 6, 12, /12.*9/s], ['sessions10', 6, 10, 6, 6, 10, /10.*9/s],
+      ['sessions9', 6, 10, 6, 6, 9, /9.*(one|1)/s], ['tasks6', 4, 13, 6, 6, 10, /6.*3/s],
+      ['tasks4', 4, 13, 4, 4, 8, /4.*3/s], ['tasks3', 4, 13, 3, 3, 7, /3.*(one|1)/s],
+      ['five', 8, 13, 6, 6, 11, /8.*(5.*13|13.*5)/s],
+      ['seven', 8, 13, 8, 6, 13, /6.*(7.*13|13.*7).*15/s],
+      ['explicit15', 8, 15, 8, 6, 13, /8.*(7.*15|15.*7)/s],
+    ]) {
+      await show({ ...applied(w, h), usage: usage(busy, tasks, total) });
+      assert.match(await id('effect').innerText(), expected);
+      await shot(name);
+    }
+    await show({ ...initial, usage: usage(4, 4, 4), effective_admission_cap: 4, safety_cap: 4 });
+    await cap.fill('15');
+    assert.doesNotMatch(await id('effect').innerText(), /15/);
+    await shot('fallback');
+    await id('cancel').click();
+    await show();
+    await workers.fill('8');
+    await reason.fill(why);
+    const beforeChange = writes.length;
+    await p.evaluate(() => sessionStorage.setItem('happyranch.token', 'changed-fixture'));
+    await apply.click();
+    await p.waitForSelector('#capacity-workers', { state: 'detached' });
+    assert.equal(writes.length, beforeChange);
+    note('authority-change-before-submit');
+    // Detailed D fault matrix. All fixtures below supply observations, never
+    // compute the answer from the request. Every retry needs another click.
+    const rejected = (status, code) => ({ status, body: { detail: { code, artifact_state: 'unknown' } } });
+    const fail = async (reply, latest) => {
+      const sent = clientPuts;
+      const index = writes.length;
+      response = method => method === 'PUT' ? reply : ok(latest);
+      await apply.click();
+      await wait('check');
+      console.log('PUT deltas at browser / server', clientPuts - sent, writes.length - index);
+      assert.equal(clientPuts, sent + 1);
+      assert.equal(writes.length, index + 1);
+      assert(await apply.isDisabled());
+      await id('check').click();
+      await wait('review');
+      assert.equal(writes.length, index + 1);
+      assert(!/Applied and saved|已生效并保存/.test(await id('outcome').innerText()));
+      await id('review').click();
+      await wait('keep');
+    };
+    const edit = async () => {
+      await show();
+      await workers.fill('8');
+      await reason.fill(why);
+    };
+    await edit();
+    const late = hold();
+    response = method => method === 'PUT' ? late.promise : ok(initial);
+    await apply.click();
+    await workers.fill('9');
+    await cap.fill('15');
+    await reason.fill(newer);
+    late.resolve(rejected(503, 'config_publication_uncertain'));
+    await wait('check');
+    response = () => rejected(503, 'unavailable');
+    await id('check').click();
+    await id('outcome').filter({ hasText: locale === 'en' ? 'Could not refresh' : '无法刷新' }).waitFor();
+    assert(await apply.isDisabled());
+    await valid(9, 15, newer);
+    await shot('failed-check');
+    const partial = { ...pending, revision: changed };
+    response = () => ok(partial);
+    await id('check').click();
+    await id('review').click();
+    await wait('keep');
+    const cells = await p.locator('[role=dialog] tbody td').allTextContents();
+    assert.deepEqual(cells, ['9', '6', '8', '15', '13', '13']);
+    await shot('saved-only');
+    await id('keep').click();
+    await valid(9, 15, newer);
+    await id('replace').click();
+    await id('ack').check();
+    await send(applied(9, 15), 'replace', partial);
+    note('saved-new-active-old-resolution');
+
+    for (const [name, reply, latest] of [
+      ['lost-before', null, initial],
+      ['lost-after', null, applied(8, 13)],
+      ['malformed-success', ok({ ...applied(8, 13), usage: undefined }), initial],
+      ['mismatched-success', ok(partial), partial],
+      ['unknown-audit', rejected(503, 'config_publication_uncertain'), applied(8, 13)],
+      ['other-writer', rejected(409, 'stale_revision'), applied(7, 14)],
+    ]) {
+      await edit();
+      await fail(reply, latest);
+      await id('keep').click();
+      await valid(8, latest.active.host_global_session_cap, why);
+      if (name === 'lost-after' || name === 'unknown-audit') assert(await apply.isDisabled());
+      else {
+        if (name === 'mismatched-success') {
+          await id('activate').click();
+          await id('ack').check();
+        }
+        await send(applied(8, latest.active.host_global_session_cap), name === 'mismatched-success' ? 'activate' : null, latest);
+      }
+      note(name);
+    }
+    await edit();
+    const rejectedPut = hold();
+    response = () => rejectedPut.promise;
+    await apply.click();
+    await reason.fill(newer);
+    rejectedPut.resolve(rejected(503, 'config_write_failed'));
+    await id('outcome').locator('[role=alert]').waitFor();
+    await valid(8, 13, newer);
+    await send(applied(8, 13), null, initial);
+    assert(writes.at(-1).laterReason);
+    note('late-rejection-newer-reason');
+    await edit();
+    response = () => rejected(409, 'org_secret_content_refused');
+    await apply.click();
+    await id('outcome').locator('[role=alert]').filter({ hasText: locale === 'en' ? 'org secret' : '组织密钥' }).waitFor();
+    assert(!await reason.inputValue());
+    response = () => ok(initial);
+    await reload();
+    assert.equal(await reason.count(), 0);
+    note('sensitive-refusal-clears');
+
+    // This GET is issued while a PUT is in flight. Settle it after the
+    // successful PUT and its independent readback have both arrived.
+    await edit();
+    const putGate = hold(), readGate = hold(), issued = hold();
+    response = method => {
+      if (method === 'PUT') return putGate.promise;
+      issued.resolve();
+      return readGate.promise;
+    };
+    await apply.click();
+    await id('refresh').click();
+    await Promise.race([issued.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing overlapping read'); })]);
+    response = () => ok(applied(8, 13));
+    putGate.resolve(ok(applied(8, 13)));
+    await confirm();
+    readGate.resolve(ok(initial));
+    await p.waitForTimeout(240);
+    await valid(8, 13);
+    await confirm();
+    note('reordered-read-after-verified-write');
+
+    // Change only the authenticated fixture during the delayed reload.
+    await edit();
+    const delayed = hold(), requested = hold();
+    response = () => { requested.resolve(); return delayed.promise; };
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await Promise.race([requested.promise, p.waitForTimeout(1500).then(() => { throw new Error('reload missing read'); })]);
+    assert.equal(await workers.count(), 0);
+    await p.evaluate(() => sessionStorage.setItem('happyranch.token', 'another-fixture'));
+    delayed.resolve(ok(initial));
+    await wait('refresh');
+    assert.equal(await reason.count(), 0);
+    response = () => ok(initial);
+    await id('refresh').click();
+    await wait('workers');
+    await valid(6, 13);
+    assert.equal(await reason.count(), 0);
+    await workers.fill('8');
+    await reason.fill(why);
+    response = () => rejected(403, 'remote_read_only');
+    await p.reload();
+    await wait('refresh');
+    assert.equal(await workers.count(), 0);
+    assert.equal(await reason.count(), 0);
+    await shot('denied');
+    note('changed-context-and-denied');
+
+    await show();
+    const putCount = writes.length;
+    for (const invalid of ['01', '0', '1.5', '1e2', '-1', '9007199254740993']) {
+      await workers.fill(invalid);
+      await reason.fill(why);
+      await valid(invalid, 13, why);
+      assert(await apply.isDisabled());
+      await apply.evaluate(e => e.form.requestSubmit());
+    }
+    assert.equal(writes.length, putCount);
+    const general = p.locator('.settings-row[href$="/settings/organization"]').first();
+    await general.focus();
+    await p.keyboard.press('Enter');
+    await p.locator('[data-owner-gate-default]').click();
+    await valid('9007199254740993', 13, why);
+    await id('cancel').click();
+    await workers.fill('8');
+    await reason.fill(why);
+    response = () => rejected(401, 'unauthorized');
+    await apply.click();
+    await p.waitForSelector('#capacity-workers', { state: 'detached' });
+    assert.equal(writes.length, putCount + 1);
+    note('invalid-and-single-send-401');
+    await show();
+    await p.evaluate(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key === 'happyranch.capacity.draft.v1') throw new DOMException('Unavailable');
+        return write.call(this, key, value);
+      };
+    });
+    await workers.fill('9');
+    await reason.fill(newer);
+    await valid(9, 13, newer);
+    await id('outcome').filter({ hasText: locale === 'en' ? 'Keep this page open' : '保持页面打开' }).waitFor();
+    assert(await p.evaluate(() => !dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+    await shot('memory-only');
+    note('no-storage-warning');
+    await id('cancel').click();
+    await p.clock.install();
+    await show();
+    assert.match(await id('effect').innerText(), /6/);
+    await p.clock.fastForward(31_000);
+    await id('effect').filter({ hasText: locale === 'en' ? 'usage is unavailable' : '用量不可用' }).waitFor();
+    assert(!/\d/.test(await id('effect').innerText()));
+    note('idle-expiry');
+    assert(!faults.length);
+
+  } catch (error) {
+    await p.screenshot({ path: join(out, tag + '-at-failure.png'), mask: [reason, id('draft-reason')] });
+    throw error;
+  } finally {
+    await ctx.close();
+  }
+}
+
+try {
+  for (const width of [390, 1440]) for (const locale of ['en', 'zh-CN']) for (const theme of ['light', 'dark']) {
+    if (process.env.CAPTURE && process.env.CAPTURE !== [width, locale, theme].join('-')) continue;
+    await exercise(width, locale, theme);
+  }
+  assert.deepEqual(faults, []);
+  assert(labels.length > 0, 'no matching capture profile');
+} finally {
+  await browser.close();
+  server.server.closeAllConnections();
+  await server.close();
+  // Keep the full computed tables small enough to transfer independently.
+  for (const [name, data] of Object.entries(shots)) {
+    writeFileSync(join(out, name + '.json'), JSON.stringify(data));
+  }
+  writeFileSync(join(out, 'checks.json'), JSON.stringify({ partial: !!process.env.CAPTURE, labels, writes, faults, traffic }, null, 2));
+}

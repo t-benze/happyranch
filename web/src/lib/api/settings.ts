@@ -118,17 +118,20 @@ export const putOrgSettings = (
 ): Promise<SettingsSnapshot> =>
   request(`/orgs/${slug}/settings/org`, { method: 'PUT', body: patch });
 
-export const getDaemonCapacity = (slug: string): Promise<DaemonCapacitySnapshot> =>
-  request(`/orgs/${slug}/settings/daemon-capacity`);
+export const getDaemonCapacity = (slug: string, pinnedRead: string): Promise<DaemonCapacitySnapshot> =>
+  request(`/orgs/${slug}/settings/daemon-capacity`, { pinnedRead });
 
 export const putDaemonCapacity = (
   slug: string,
   body: DaemonCapacityWrite,
+  pinnedTarget: string,
 ): Promise<DaemonCapacitySnapshot> => {
   const { revision, ...payload } = body;
   return request(`/orgs/${slug}/settings/daemon-capacity`, {
     method: 'PUT',
     body: payload,
+    pinnedTarget,
+    replayOnUnauthorized: false,
     headers: { 'If-Match': `"${revision}"` },
   });
 };
