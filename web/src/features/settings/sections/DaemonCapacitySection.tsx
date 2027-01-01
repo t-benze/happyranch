@@ -634,6 +634,14 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
       <p id="capacity-receipt" className="text-text-secondary mt-2 text-xs">{receipt}</p>
       <Dialog open={dialog && canReview} onOpenChange={setDialog}>
         <DialogContent className={`capacity-compare wrap-anywhere motion-reduce:animate-none ${DIALOG_FOCUS_RING}`} closeLabel={t('common.close')}
+          onKeyDown={event => {
+            // Keep can receive focus before Radix registers the top layer.
+            // Once ready, Radix already prevents Escape during capture.
+            if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing
+              || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            setDialog(false);
+          }}
           onCloseAutoFocus={event => {
             event.preventDefault();
             (reviewButton.current ?? document.getElementById('capacity-workers'))?.focus();

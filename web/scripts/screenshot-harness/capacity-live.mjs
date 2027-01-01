@@ -78,6 +78,68 @@ const shots = {};
 const labels = [];
 const route = server.url + '/orgs/alpha/settings/daemon-capacity';
 
+// Reopen by mouse and press once on real Keep focus. Observe the event at
+// capture, before either the document listener or the dialog can dismiss.
+async function escapeOnReopen(p, review) {
+  const pressed = hold();
+  await p.exposeFunction('escapeOnKeep', () => pressed.resolve(p.keyboard.press('Escape')));
+  await review.scrollIntoViewIfNeeded();
+  const box = await review.boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await p.mouse.down();
+  await review.evaluate(button => {
+    const trace = { keys: [], returns: 0 };
+    let start, frames = 0;
+    const elapsed = () => performance.now() - start;
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    button.addEventListener('click', event => {
+      start = performance.now();
+      trace.click = event.isTrusted && event.detail === 1;
+      requestAnimationFrame(function tick() {
+        frames++;
+        if (!trace.keys.length && !listeners.signal.aborted) requestAnimationFrame(tick);
+      });
+    }, options);
+    window.addEventListener('focusin', event => {
+      if (event.target.id === 'capacity-keep' && !trace.focus) {
+        trace.focus = { trusted: event.isTrusted, ms: elapsed(), frames };
+        window.escapeOnKeep();
+      }
+      if (event.target === button) trace.returns++;
+    }, options);
+    window.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      const dialog = event.target.closest('.capacity-compare[role=dialog]');
+      trace.keys.push({ trusted: event.isTrusted, ms: elapsed(), frames, repeat: event.repeat,
+        target: event.target.id, focused: event.target === document.activeElement,
+        open: dialog?.dataset.state === 'open', visible: event.target.checkVisibility({ visibilityProperty: true })
+          && !!dialog?.checkVisibility({ visibilityProperty: true }),
+        pointer: dialog && getComputedStyle(dialog).pointerEvents });
+    }, options);
+    window.finishEscapeTrace = () => { listeners.abort(); return trace; };
+    // Align the mouse release to the start of a real frame. No frame wait
+    // or Playwright actionability check between click, focus and Escape.
+    return new Promise(requestAnimationFrame);
+  });
+  await p.mouse.up();
+  await Promise.race([pressed.promise, p.waitForTimeout(2000).then(() => { throw new Error('Keep never focused'); })]);
+  const closed = await p.locator('.capacity-compare').waitFor({ state: 'detached', timeout: 1500 })
+    .then(() => true, error => { if (error.name !== 'TimeoutError') throw error; return false; });
+  if (closed) await p.waitForSelector('#capacity-review:focus');
+  const restored = await review.evaluate(button => button === document.activeElement);
+  const trace = await p.evaluate(() => window.finishEscapeTrace());
+  console.log('reopen Escape', JSON.stringify({ ...trace, closed, restored }));
+  assert.equal(trace.keys.length, 1);
+  const [key] = trace.keys;
+  assert(trace.click && trace.focus?.trusted && key.trusted && !key.repeat);
+  assert(key.focused && key.target === 'capacity-keep' && key.open && key.visible);
+  assert(trace.focus.ms >= 0 && key.ms >= trace.focus.ms && !trace.focus.frames && !key.frames,
+    'missed focused pre-frame interval');
+  assert(closed, 'one focused pre-frame Escape must dismiss comparison');
+  assert(restored && trace.returns === 1, 'restore Review focus once');
+}
+
 async function exercise(width, locale, theme) {
   const tag = [width, locale === 'en' ? 'en' : 'zh', theme].join('-');
   const ctx = await browser.newContext({
@@ -207,6 +269,63 @@ async function exercise(width, locale, theme) {
       assert.equal(await cap.inputValue(), String(h));
       if (expected !== undefined) assert(await reason.inputValue() === expected, 'reason equality');
     };
+    if (tag === '1440-en-light') {
+      await show(pending);
+      await workers.fill('9');
+      await cap.fill('15');
+      await reason.fill(why);
+      await id('replace').click();
+      await id('ack').check();
+      assert.equal(await id('replace').getAttribute('aria-pressed'), 'true');
+      assert(await id('ack').isChecked() && await apply.isEnabled());
+
+      const fresh = hold();
+      let reads = 0, warned = false;
+      response = method => { if (method === 'GET') reads++; return fresh.promise; };
+      p.once('dialog', dialog => { warned = dialog.type() === 'beforeunload'; return dialog.accept(); });
+      const requested = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      assert(!!(await requested).headers().authorization, 'authorized recovery read');
+      await p.getByText('Loading daemon capacity…').waitFor();
+      assert(warned);
+      assert.equal(await p.locator('#capacity-reason,#capacity-workers,#capacity-review').count(), 0);
+      fresh.resolve(ok(pending));
+      const review = id('review');
+      const unresolved = async () => {
+        await wait('review');
+        await valid(9, 15, why);
+        assert(await id('outcome').getByText(/Draft recovered/).isVisible());
+        assert(await apply.isDisabled() && await id('cancel').isDisabled());
+        assert.equal(await p.locator('#capacity-ack,#capacity-activate,#capacity-replace').count(), 0);
+        assert.deepEqual([reads, clientPuts, writes.length], [1, 0, start]);
+      };
+      await unresolved();
+      await review.press('Enter');
+      await p.waitForSelector('#capacity-keep:focus');
+      assert.deepEqual(await p.locator('.capacity-compare tbody td').allTextContents(), ['9', '6', '8', '15', '13', '13']);
+      assert(await id('draft-reason').textContent() === why);
+      await shot('recovered-comparison');
+      await p.keyboard.press('Escape');
+      await p.waitForSelector('.capacity-compare', { state: 'detached' });
+      await p.waitForSelector('#capacity-review:focus');
+      await unresolved();
+      try {
+        await escapeOnReopen(p, review);
+      } finally {
+        await unresolved();
+        note('recovered-unresolved-9-15-reason-no-consent-no-put');
+      }
+      await review.click();
+      await id('keep').click();
+      await valid(9, 15, why);
+      for (const name of ['activate', 'replace']) assert.equal(await id(name).getAttribute('aria-pressed'), 'false');
+      assert(await apply.isDisabled());
+      assert.equal(await id('ack').count(), 0);
+      await id('cancel').click();
+      assert.deepEqual([clientPuts, writes.length], [0, start]);
+      note('focused-reopen-escape');
+      await show();
+    }
     const confirm = async () => {
       await id('outcome').filter({ hasText: locale === 'en' ? 'Applied and saved' : '已生效并保存' }).waitFor();
     };
