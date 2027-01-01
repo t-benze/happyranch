@@ -571,3 +571,138 @@ async def test_uncertain_native_submit_is_never_replayed(monkeypatch: pytest.Mon
         await queue.stop()
     assert calls == ["once"] and len(submitted) == 1 and not retired
     assert queue.pending_slugs() == {"alpha"} and admission.capacity()["usage"]["busy_tasks"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "late"), [(5, False), (6, False), (40, False), (6, True)])
+async def test_scoped_preparation_progress(count: int, late: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scoped hold cannot consume the whole path to an otherwise idle host."""
+    from runtime.daemon import queue as native
+    from runtime.orchestrator.host_supervisor import (
+        AdmissionController, AdmissionRequest, AdmissionScope, ResidueAccountant, canary_policy,
+    )
+
+    residue = ResidueAccountant(policy=canary_policy())
+    admission = AdmissionController(cap=13, safety_cap=4, gates=[residue])
+    residue.set_waker(admission.wake)
+    cause = "task_cleanup_capture:beta"
+
+    def hold() -> int:
+        return residue.note_measurement_failure(
+            "task_cleanup_capture_pending", cause_id=cause, scope=AdmissionScope("org", "beta"),
+            revision=("beta", "/synthetic/beta/happyranch.db"),
+        )
+
+    queue = native.TaskQueue()
+    queue.bind_loop(asyncio.get_running_loop())
+    ids = [str(i) for i in range(count)]
+    prepared, beats, entered, retired, released, taken = [], [], [], [], [], []
+    requests: dict[str, AdmissionRequest] = {}
+    resume = threading.Event()
+    arrivals, grants = [], []
+    tickets, leases = set(), set()
+    refresh, take = admission._refresh_locked, admission.take_task
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        selected = refresh(*args, **kwargs)
+        # Observe insertion and ownership while the condition is still held.
+        for entry in admission._queue:
+            if entry.ticket not in tickets:
+                tickets.add(entry.ticket)
+                arrivals.append(entry.request.logical_id)
+        for number, ctx in admission._ownerships.items():
+            if number not in leases:
+                leases.add(number)
+                grants.append(ctx._logical_id)
+        return selected
+
+    def record(pop: Any) -> Any:
+        item = take(pop)
+        if item is not None:
+            taken.append(item[1])
+        return item
+
+    class Dispatcher:
+        def worker_started(self, slug: str, key: str) -> str:
+            prepared.append(key)
+            return key
+
+        def heartbeat(self, slug: str, key: str, owner: str) -> None:
+            assert key == owner
+            beats.append(key)
+
+        def worker_finished(self, slug: str, key: str, owner: str) -> None:
+            assert key == owner
+            retired.append(key)
+
+        def run_step(self, slug: str, key: str, metadata: Any) -> None:
+            assert metadata == {"key": key}
+            req = requests[key] = AdmissionRequest(slug, "task", key, "codex", agent_id="worker" + key)
+            if late and slug == "beta":
+                assert resume.wait(8)
+            lease = admission.acquire(req)
+            if lease:
+                entered.append(key)
+                lease.release()
+                released.append(key)
+
+    async def until(check: Any) -> None:
+        async with asyncio.timeout(3):
+            while not check():
+                await asyncio.sleep(.003)
+
+    monkeypatch.setattr(admission, "_refresh_locked", observe)
+    monkeypatch.setattr(admission, "take_task", record)
+    monkeypatch.setattr(native, "HEARTBEAT_INTERVAL_SECONDS", .02)
+    queue.start_workers(Dispatcher(), n=6, admission=admission)
+    try:
+        if not late:
+            generation = hold()
+        for key in ids:
+            queue.enqueue("beta", key, metadata={"key": key})
+        if late:
+            await until(lambda: len(requests) == count)
+            generation = hold()
+        assert not residue.evaluate(AdmissionRequest("beta", "task", "0", "codex", agent_id="worker0")).admit
+        admission.apply_capacity(8, 13)
+        queue.enqueue("alpha", "A", metadata={"key": "A"})
+        resume.set()
+        # No cancellation, release, clearance, extra Apply or rescue wake.
+        await until(lambda: retired == ["A"])
+        assert entered == released == ["A"] and "A" in beats
+        await until(lambda: admission.capacity()["usage"]["busy_tasks"] == (count if late else 0))
+        assert not admission.active_count()
+        assert taken == (ids + ["A"] if late else ["A"])
+        if late:
+            await until(lambda: admission.queue_depth() == count)
+            before = len(beats)
+            await until(lambda: len(beats) > before)
+            assert requests["0"].cancellation.cancel()
+            await until(lambda: "0" in retired)
+        else:
+            assert [item[1] for item in queue._queue._queue] == ids
+            assert not queue.enqueue_if_absent("beta", "0")
+        reply = await asyncio.to_thread(admission.acquire, AdmissionRequest("alpha", "thread", "R", "codex"), 2)
+        assert reply
+        reply.release()
+        assert not residue.handle_successful_reprobe(cause_id=cause, generation=generation + 1).accepted
+        await asyncio.sleep(.04)
+        assert entered == ["A"] and queue.pending_slugs() == {"beta"}
+        assert residue.handle_successful_reprobe(cause_id=cause, generation=generation).accepted
+        await asyncio.wait_for(queue._queue.join(), 5)
+        await until(lambda: not admission.capacity()["usage"]["busy_tasks"])
+    finally:
+        resume.set()
+        queue.close_admission()
+        admission.shutdown()
+        await queue.stop()
+
+    expected = ids[1:] if late else ids
+    assert taken == (ids + ["A"] if late else ["A"] + ids)
+    assert sorted(prepared) == sorted(retired) == sorted(ids + ["A"])
+    assert sorted(entered) == sorted(released) == sorted(expected + ["A"])
+    assert sorted(arrivals) == sorted(ids + ["A", "R"])
+    assert grants == ["A", "R"] + [key for key in arrivals if key in expected]
+    assert admission.admitted_total() == admission.released_total() == len(expected) + 2
+    assert not any(admission.capacity()["usage"].values()) and not admission.queue_depth()
+    assert not queue.pending_slugs() and not queue._pending_counts and not queue._native_work

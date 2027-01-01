@@ -103,28 +103,49 @@ Fifteen is a valid configured total. The non-binding Linux shadow and the
 binding four-session fallback remain unchanged.
 
 `AdmissionController` serializes publication, actual queue removal and host
-grant under one condition. Each pop requires busy workers below both the
-configured task limit and the current task lease count plus six. This allows
-the default six to prepare or wait even before the first grant. Actual
-grants wake the pump and expand this window, so ready tasks can fill a
-larger host. With a four-session fallback, at most ten task workers are
-admitted from an empty start, regardless of backlog. Host wait, scoped
-holds and retry backoff can occupy the window. Counts may remain above
-the new threshold after lease release or shrink until owners retire.
+grant under one condition. The pump takes the queue publication lock,
+controller condition and residue locks in that order. It selects the oldest
+eligible delivery in memory. A host hold covers all items. An org hold
+leaves matching items in place with their original order, counts and
+metadata. Only the selected item ends pending suppression. The pump cannot
+infer agent or logical session identity from a task ID. Host admission
+checks the actual request. Its FIFO order is by host arrival, which can
+differ from dequeue and execution order.
+
+Every pop requires busy workers below the configured task limit. Let
+`L` be task leases, `H` unexpired and uncancelled task tickets currently
+blocked by a scoped cause, and `F` free effective host places after all
+leases (zero during overcommit). The pump also requires
+
+    busy < L + 6 + min(H, F, 6)
+
+Six workers can prepare or wait ahead of leases. A hold arriving after
+dequeue can tie up those workers. Each confirmed blocked waiter can then
+let another worker prepare within free host room. Only the original six
+positions can be offset, so further blocked arrivals cannot recursively
+grow the allowance. The blocked workers keep their tickets, attachments
+and busy slots. From an empty start at a fixed effective cap, even with
+arbitrary backlog, busy is at most the cap plus six (ten with fallback)
+and no pop brings busy more than twelve ahead of current task leases.
+No thread pool is preallocated from the requested limits. Releases or
+reductions can leave continuing owners above the new bound. At exhaustion,
+including narrow holds discovered only at the host, backoff or uncertain
+submissions, remaining work waits in place. A new cause or clearance wakes both queues. Host arrival under
+a hold, grant, release, retirement and Apply can also wake the pump.
 
 The single pump starts a private thread on demand with a no-op outside
-both locks. It rechecks admission before removing the FIFO head. If a
-limit changes meanwhile, the pump can retain one idle thread. A refused
-start leaves pending counts, metadata and order intact and retries after
-100 ms. Even a late no-op cannot deliver work. Preparation, run and
-retirement reuse the same worker, leaving the default pool for replies.
+the locks. It rechecks admission before removing the oldest eligible item.
+If coverage or a limit changes meanwhile, the pump can retain one idle
+thread. A refused start leaves pending counts, metadata and order intact
+and retries after 100 ms. Even a late no-op cannot deliver work. Preparation,
+run and retirement reuse the same worker, leaving the default pool for
+replies.
 An uncertain dispatcher submission keeps its busy slot and native close
 barrier. It cannot be replayed or treated as a returned run.
 
-At every
-grant, including the first after dequeue and each retry, task leases must
-fit the current task budget as well as the effective host limit. The first
-eligible ticket can proceed past a blocked task. Publication wakes both
+At every grant, including the first after dequeue and each retry, task
+leases must fit the current task budget as well as the effective host limit.
+The first eligible ticket can proceed past a blocked task. Publication wakes both
 queues. Reductions leave current owners alone until usage drops strictly
 below the applicable limit. No provider semaphore restricts a ready reply.
 Spacing, cancellation, admission holds and single-owner retries still apply.

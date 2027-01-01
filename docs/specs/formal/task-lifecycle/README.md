@@ -19,19 +19,28 @@ retry against either direction of the 6/13 and 8/11 change. `Publish` is the
 admission condition update after saving. `Dequeue` and `Grant` read that pair.
 `Failed429` releases the lease while retaining worker ownership.
 
-The pump has one idle, ready or refused startup state. The model scales
-the six-worker allowance beyond task leases to one for two competing IDs.
-A refused start leaves the original item queued. A successful start still
-requires room at dequeue. An uncertain submission remains busy and owned.
+The pump has one idle, ready or refused startup state. A refused start
+leaves the original item queued. An uncertain submission stays busy and
+owned. Beta (`b`) precedes alpha (`a`). A hold may arrive or clear before
+or after dequeue. The model scales six speculative places to one. A
+covered beta ticket at the host can offset that one place only with spare
+host room. It still counts against the task limit. `NoHeldStart` checks
+both dequeue and grant. `NoScopedStall` requires an enabled alpha startup
+or dequeue step under a beta hold with task and host room. It checks
+availability of the step. Actual wake delivery, scheduling, successful
+native startup, cancellation timing and eventual retirement need execution
+evidence. The model also abstracts backend cleanup, disk and audit.
 
-TLC 2.19 checked `capacity-current.cfg` with exit 0, 2184 generated states,
-848 distinct and depth 14. Both `capacity-split.cfg` (482 distinct) and
-`capacity-skip.cfg` (434 distinct) exited 12 at depth 8 with a seventh grant
-when publication splits or the task check at grant is omitted. In a scratch
-copy of the current config, setting `DropOnRefusal = TRUE` violated
-`KeepPending` at depth 2 (6 distinct, exit 13). The model
-abstracts FIFO, backend cleanup, disk, audit, timing and liveness. See also
-[eligible FIFO](../scoped-admission/README.md) and [retry classification](../executor-throttle-retry/README.md).
+TLC 2.19 checked `capacity-current.cfg` with exit 0, 5,598 generated states,
+1,840 distinct and depth 16. In `capacity-stall.cfg` a hold after beta
+dequeues leaves alpha stuck when the original window is exhausted
+(`NoScopedStall`, 129 distinct, depth 4, exit 12). Both `capacity-split.cfg`
+(800 distinct) and `capacity-skip.cfg` (754 distinct) exited 12 at depth 8
+with a seventh grant when publication splits or the task check at grant
+is omitted. In a scratch copy of the current config, setting
+`DropOnRefusal = TRUE` violated `KeepPending` at depth 2 (8 distinct,
+exit 13). See also [eligible FIFO](../scoped-admission/README.md)
+and [retry classification](../executor-throttle-retry/README.md).
 
 ## Ordinary interruptions (THR-461)
 

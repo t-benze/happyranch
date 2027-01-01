@@ -73,7 +73,7 @@ from types import MethodType
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 from typing import Any, Protocol
@@ -667,26 +667,65 @@ class AdmissionController:
                 raise RuntimeError("task admission unavailable")
             self._task_limit, self._wake_tasks = limit, wake
 
-    def _can_take_task_locked(self) -> bool:
-        # Allow the default six workers to prepare or wait without leases.
-        # Only actual task grants expand this window, even if both settings
-        # are huge. Shrink and release never evict existing owners.
-        return (not self._shutdown and self._wake_tasks is not None
-                and self._task_limit is not None and self._busy_tasks < self._task_limit
-                and self._busy_tasks < len(self._task_leases) + 6)
+    @contextmanager
+    def _task_selection(self) -> Iterator[bool]:
+        # Queue publication lock -> controller -> accountants, as at grant.
+        # No external gate evaluation or dispatcher I/O on this path.
+        with self._cv, ExitStack() as locks:
+            gates = dict.fromkeys(g for g in self._gates if type(g) is ResidueAccountant)
+            for gate in gates:
+                locks.enter_context(gate._lock)
+            yield self._can_take_task_locked(tuple(gates))
 
-    def can_take_task(self) -> bool:
-        """Advisory only, before starting a native worker outside both locks."""
-        with self._cv:
-            return self._can_take_task_locked()
+    def held_task_orgs_locked(self) -> set[str]:
+        """Called only inside task selection. The queue knows just the org."""
+        held = set()
+        for gate in self._gates:
+            if type(gate) is ResidueAccountant:
+                # Rank order puts orgs before all agent/session causes.
+                for cause in gate._blocks:
+                    if cause.scope.kind != "org":
+                        break  # Host holds already vetoed the whole selection.
+                    held.add(cause.scope.org)
+        return held
+
+    def _can_take_task_locked(self, gates: tuple[ResidueAccountant, ...]) -> bool:
+        if (self._shutdown or self._wake_tasks is None or self._task_limit is None
+                or self._busy_tasks >= self._task_limit
+                or any(AdmissionScope() in gate._scope_index for gate in gates)):
+            return False
+        # Six speculative workers. If a scope caught a worker after pop,
+        # its actual host ticket can account for a replacement, only with
+        # free host room and at most once per original window position.
+        # A replacement that also stalls cannot grow the window recursively.
+        window = 6
+        ahead = self._busy_tasks - len(self._task_leases)
+        if ahead < window:
+            return True
+        if ahead >= window + min(window, self._cap - self._active):
+            return False
+        now = self._monotonic()
+        held = sum(
+            1 for entry in self._queue
+            if entry.request.invocation_kind == "task" and not entry.request.cancellation.cancelled
+            and (entry.deadline is None or entry.deadline > now)
+            and any(not gate._evaluate_locked(entry.request).admit for gate in gates)
+        )
+        return ahead < window + held
+
+    def can_take_task(self, has_candidate: Callable[[], bool] | None = None) -> bool:
+        """Advisory only, before starting a native worker outside the locks."""
+        with self._task_selection() as ready:
+            return ready and (has_candidate is None or has_candidate())
 
     def take_task(self, dequeue: Callable[[], Any]) -> Any:
-        """The queue holds its publication lock. Only the synchronous pop runs here."""
-        with self._cv:
-            if not self._can_take_task_locked():
+        """Recheck the window and select under the same locks as publication."""
+        with self._task_selection() as ready:
+            if not ready:
                 return None
             item = dequeue()
-            self._busy_tasks += 1
+            if item is not None:
+                self._busy_tasks += 1
             return item
 
     def retire_task(self) -> None:
@@ -855,14 +894,16 @@ class AdmissionController:
         # A cancellation fired while queued must wake this wait so the
         # request is removed without launch (no handle, no lease).
         request.cancellation.set_waker(self._notify_all)
-        with self._cv:
-            if self._shutdown:
-                return None
-            self._next_ticket += 1
-            entry.ticket, entry.deadline = self._next_ticket, deadline
-            self._queue.append(entry)
-            self._cv.notify_all()
-            while True:
+        while True:
+            with self._cv:
+                arriving = entry.ticket == 0
+                if arriving:
+                    if self._shutdown:
+                        return None
+                    self._next_ticket += 1
+                    entry.ticket, entry.deadline = self._next_ticket, deadline
+                    self._queue.append(entry)
+                    self._cv.notify_all()
                 if self._shutdown or request.cancellation.cancelled:
                     self._queue.remove(entry)
                     if not self._shutdown:
@@ -905,15 +946,26 @@ class AdmissionController:
                         self._cv.notify_all()
                         wake = self._wake_tasks if request.invocation_kind == "task" else None
                         break
-                remaining = None if deadline is None else max(0, deadline - self._monotonic())
-                self._cv.wait(remaining)
+                if arriving and entry.blocking_scopes and request.invocation_kind == "task":
+                    # A hold raised after dequeue can first be attributed here.
+                    # Wake once outside the locks, then recheck before sleeping.
+                    wake = self._wake_tasks
+                else:
+                    remaining = None if deadline is None else max(0, deadline - self._monotonic())
+                    self._cv.wait(remaining)
+                    continue
+            self._wake_pump(wake)
+        self._wake_pump(wake)
+        return lease
+
+    @staticmethod
+    def _wake_pump(wake: Callable[[], None] | None) -> None:
         if wake is not None:
             # Never let a closing worker loop strand an already granted lease.
             try:
                 wake()
             except RuntimeError:
-                logger.exception("task grant wake failed")
-        return lease
+                logger.exception("task pump wake failed")
 
     def _refresh_locked(self, custom: list[GateVerdict] | None = None, *,
                         accountant_locked: bool = False) -> _QueuedRequest | None:
@@ -979,12 +1031,16 @@ class AdmissionController:
                 self._task_leases.discard(lease._lease_id)
             self._refresh_locked()
             self._cv.notify_all()
+            wake = self._wake_tasks
+        self._wake_pump(wake)
 
     def wake(self) -> None:
-        """Refresh cached scope/queue facts after a cause mutation."""
+        """Refresh both queues even when clearance is the only event."""
         with self._cv:
             self._refresh_locked()
             self._cv.notify_all()
+            wake = self._wake_tasks
+        self._wake_pump(wake)
 
     def _notify_all(self) -> None:
         with self._cv:

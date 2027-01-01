@@ -24,10 +24,13 @@ this QA step, in addition to the existing review and delivery gates.
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
 
-Admission causes carry session, agent-within-org, org or host scope. A candidate
-checks only causes whose scopes cover its org, agent and logical session. The
-eligible-FIFO queue retains blocked candidates and their tickets, skips them
-and grants the oldest eligible candidate when capacity is available.
+Admission causes carry session, agent-within-org, org or host scope.
+Before dequeue the task pump knows the org. It retains covered items in
+order under host and org holds. Agent and logical session identity become
+available at host admission. The supervisor checks all covering causes
+there and grants the oldest eligible ticket while preserving other tickets
+and their age. Cause changes wake both queues. See the [preparation
+bound](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314).
 
 Host-wide and unattributable causes stay host-scoped, including unknown native
 identity, unavailable backend/cgroup, unreadable cleanup discovery and ownerless

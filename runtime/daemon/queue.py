@@ -83,12 +83,20 @@ class _TrackedAsyncQueue(asyncio.Queue[_QueueItem]):
         self._admission_lock = admission_lock
         self._on_remove = on_remove
 
-    def _get(self) -> _QueueItem:
+    def first_eligible(self, held: set[str]) -> int | None:
+        # No copy, rotation or temporary removal of covered deliveries.
+        return next((i for i, item in enumerate(self._queue) if item[0] not in held), None)
+
+    def _get(self, index: int = 0) -> _QueueItem:
         # asyncio.Queue.get/get_nowait both remove through this synchronous
         # hook. Holding the same lock as enqueue_if_absent makes "pending"
         # end at the exact dequeue operation, without a taken-item gap.
         with self._admission_lock:
-            item = super()._get()
+            if index:
+                item = self._queue[index]
+                del self._queue[index]
+            else:
+                item = super()._get()
             self._on_remove(item)
             return item
 
@@ -176,7 +184,7 @@ class TaskQueue:
         # Native async redelivery needs an insertion receipt that
         # survives dequeue while its native generation acknowledgement runs.
         self._native_publication_puts: dict[tuple[str, str], bool] = {}
-        self._queue: asyncio.Queue[_QueueItem] = _TrackedAsyncQueue(
+        self._queue = _TrackedAsyncQueue(
             self._admission_lock, self._record_dequeue,
         )
         self._worker_tasks: list[asyncio.Task] = []
@@ -513,11 +521,21 @@ class TaskQueue:
                 admission.retire_task()
                 self._ready.set()
 
+        def candidate() -> int | None:
+            return self._queue.first_eligible(admission.held_task_orgs_locked())
+
+        def dequeue() -> _QueueItem | None:
+            index = candidate()
+            # Unbounded queue, so no blocked putters to wake.
+            return None if index is None else self._queue._get(index)
+
         runner = None
         try:
             while not self._stopping:
                 self._ready.clear()
-                if self._queue.empty() or not admission.can_take_task():
+                with self._admission_lock:
+                    ready = not self._queue.empty() and admission.can_take_task(lambda: candidate() is not None)
+                if not ready:
                     await self._ready.wait()
                     continue
                 if runner is None:
@@ -526,10 +544,11 @@ class TaskQueue:
                         continue
                 with self._admission_lock:
                     item = (None if self._stopping or self._queue.empty()
-                            else admission.take_task(self._queue.get_nowait))
+                            else admission.take_task(dequeue))
                 if item is None:
-                    # Capacity changed during startup. Keep this idle thread
-                    # for the next eligible pop instead of churning threads.
+                    # Capacity or coverage changed during startup. No wake
+                    # can be lost between clear and this locked observation.
+                    await self._ready.wait()
                     continue
                 # No await between removal and native registration. The
                 # queue-owned task survives cancellation of this pump.
