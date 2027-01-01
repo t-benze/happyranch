@@ -179,6 +179,15 @@ terminal mismatch. `LegacyPass` needs an unambiguous summary when the
 column is NULL. `Precedence` uses the structured decision even with a
 different summary. Neither proposal has been consumed.
 
+`NoLaunch`, `Consumed` and `Preclaim` distinguish a worker that never
+started, a single accepted result with two reports and a refusal before
+a recovery claim. Check these as prior members when another child
+returns. `Correction` links a rejected proposal to its system result
+and requires zero allocation. `Prefix` keeps the earlier pair across a
+join and an intervening plain rejection. A crossed first session and a
+repeated opportunity are independent faults. The native cases check
+the actual proposal, audit intervals, provider selection and custody.
+
 `Silent` and `Blocked` distinguish exit without a report from a
 self-block. `InnerExit` and `WaitExit` retain the failed middle child
 between rejections. The earlier wait can have a verdict of its own.

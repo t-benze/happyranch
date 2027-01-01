@@ -1688,6 +1688,61 @@ class _Dispatch:
             self.prior_spawns.add(marker)
         return True
 
+    def earlier_corrections(self, number: int, result: int, end: int) -> tuple:
+        """Authenticate pre-join opportunities on the source, independently of the later suffix."""
+        code = 'ordinary_feedback_pair'
+        source = self.source_events
+        self.budget.work(3 * len(source))
+        self.budget.reserve(512 + 64 * len(source))
+        steps = [e for e in source if e['id'] < end and e['action'] == 'orchestration_step']
+        marked = [e for e in steps if 'attachment_correction' in e['payload']]
+        self.budget.work(len(steps))
+        _require(len(marked) <= 2 and all(
+            'attachment_correction' in e['payload'] or e['payload']['decision']['action'] != 'feedback'
+            or not e['payload']['decision']['reason'].startswith('Invalid initial decision attachments: ')
+            for e in steps), code)
+        if not marked:
+            return ()
+        starts = [e for e in source if e['id'] < end and e['action'] == 'session_start']
+        _require(len(starts) == number, code)
+        posts = self.rows('task_results', 'task_id=? AND id<?', (self.source, result),
+                          ('id', 'session_id'), selected_index='idx_cleanup_results_task_agent_id')
+        children = self.rows('tasks', 'parent_task_id=?', (self.source,), ('id',), selected_index='idx_tasks_parent')
+        proof = []
+        last_step = last_result = 0
+        for feedback in marked:
+            n = feedback['payload']['step_number']
+            _require(type(n) is int and last_step < n < number, code)
+            begin, following = starts[n - 1], starts[n]['id']
+            self.budget.work(3 * len(steps) + len(posts) + len(source))
+            self.budget.reserve(2048 + 32 * (len(steps) + len(posts)))
+            pair = [e for e in steps if e['payload']['step_number'] == n]
+            _require(len(pair) == 2 and pair[-1] is feedback and begin['id'] < pair[0]['id'] < feedback['id'] < following
+                     and pair[0]['agent'] == 'orchestrator' and type(pair[0]['payload']['step_number']) is int
+                     and not any(feedback['id'] < e['id'] < following and e['action'] in
+                                 ('completion_report', 'session_end', 'orchestration_step') for e in source), code)
+            prior = _Dispatch(self.db, self.conn, self.task, self.budget)
+            sid, post, decision = prior.allocation_turn(begin, feedback['id'], pair[0], source)
+            pos = _one([i for i, p in enumerate(posts) if p['id'] == post['id']], code)
+            _require(last_result < post['id'] and pos + 1 < len(posts)
+                     and (posts[pos + 2]['session_id'] if pos + 2 < len(posts) else
+                          starts[-1]['payload']['session_id']) == starts[n]['payload']['session_id'], code)
+            row = _one(self.rows('task_results', 'id=?', (posts[pos + 1]['id'],)), code)
+            reason = self.feedback_result(row, post, self.agent)
+            marker = self.attachment_marker(feedback, post, row, decision, n, len(proof) + 1, reason)
+            # Earlier children are outside allocation_batches. Neither a
+            # committed insertion nor a chain/fanout effect belongs here.
+            self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND id>? AND id<? "
+                        "AND action IN ('chain_auto_advance','fanout_spawned','fanout_join',"
+                        "'task_blocked_on_jobs','task_resumed_from_jobs')", self.source, begin['id'], following)
+            for child in children:
+                self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND id>? AND id<? "
+                            "AND action IN ('session_start','task_created','task_native_launch_boundary','task_cancelled')",
+                            child['id'], begin['id'], following)
+            last_step, last_result = n, row['id']
+            proof.append((sid, pair[0]['id'], marker, reason))
+        return tuple(proof)
+
     def later_allocations(self, origin: tuple, number: int, current: tuple[str, ...], step: int,
                           population: tuple[str, ...]) -> tuple:
         """Match each later allocation before using it to date a lookup in the joined batch."""
@@ -1705,9 +1760,11 @@ class _Dispatch:
                  and starts[-1]['payload']['session_id'] == self.task['current_session_id']
                  and len({session, *(e['payload']['session_id'] for e in starts)}) == 1 + len(starts)
                  and len(active) == len(current) and active <= set(population), code)
+        prefix = self.earlier_corrections(number, result, end)
+        marked = len(prefix)
         if len(starts) == 1:
             _require(not remaining, code)
-            return ()
+            return prefix
         # Session starts bound audits. A manager POST or a system row
         # independently bounds child results in the other stream.
         posts = self.rows('task_results', 'task_id=? AND id>?', (self.source, result),
@@ -1752,9 +1809,13 @@ class _Dispatch:
                                  for e in events), code)
                 row = _one(self.rows('task_results', 'id=?', (limit,)), code)
                 reason = self.feedback_result(row, post, self.agent)
-                expected = dict(step_number=n, decision=dict(action='feedback', reason=reason))
-                _require(feedback['agent'] == 'orchestrator' and same(feedback['payload'], expected),
-                         'ordinary_feedback_pair')
+                if 'attachment_correction' in feedback['payload']:
+                    marked += 1
+                    self.attachment_marker(feedback, post, row, decision, n, marked, reason)
+                else:
+                    expected = dict(step_number=n, decision=dict(action='feedback', reason=reason))
+                    _require(feedback['agent'] == 'orchestrator' and same(feedback['payload'], expected),
+                             'ordinary_feedback_pair')
                 pos += 1
             turn = dict(self.task, current_session_id=sid, orchestration_step_count=n)
             intervals.append((turn, decision, lower, post['id'], bound, limit, feedback))
@@ -1772,7 +1833,8 @@ class _Dispatch:
             evidence = self.allocation_outcome(*interval, batch, later)
             later = tuple(m[0] for m in evidence[0]) + later
             proof.append((turn['current_session_id'], accepted, lower, evidence))
-        return tuple(reversed(proof)), tuple(waits)
+        suffix = tuple(reversed(proof)), tuple(waits)
+        return (*suffix, prefix) if prefix else suffix
 
     def allocation_batches(self, key: str, population: set[str], intervals: list,
                            begin: int, end: int) -> list:
@@ -1954,30 +2016,70 @@ class _Dispatch:
         stream = [e for e in events if e['action'] in (
             'session_start', 'session_end', 'completion_report', 'orchestration_step')]
         turns = child['orchestration_step_count']
+        boundaries = [e for e in events if e['action'] == 'task_native_launch_boundary']
+        self.budget.work(len(events) + len(boundaries))
+        self.budget.reserve(256 * len(boundaries))
+        _require(step < member[3] < end and all(step < e['id'] < end for e in boundaries), code)
+        self.absent('authority_policy_v2_session_bindings WHERE root_task_id=?', key)
+        self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
+                    "AND action='authority_policy_session_binding'", key)
+        # join_member has authenticated the exact terminal evidence in
+        # this view. Keep its identities for custody, including a refusal
+        # which never acquired a task SID or advanced the result cursor.
+        special = member[6]
+        if sid is None:
+            _require(not turns and not stream and not posts and not audits and result is None
+                     and special and special[-1][0] == member[3]
+                     and self.retired[key] == (member[4], special), code)
+            return ()
+        recovered = key in self.recoveries
         silent = result is None
-        _require(sid and turns > 0 and len(posts) == turns - int(silent)
-                 and len(stream) == 3 * turns - int(silent) and len(audits) == 2 * (turns - 1)
-                 and stream[-1]['id'] == member[3] and step < stream[0]['id'] and stream[-1]['id'] < end
-                 and all(step < e['id'] < end for e in events if e['action'] == 'task_native_launch_boundary'), code)
+        if recovered:
+            episode, interval = special
+            self.budget.work(len(posts))
+            self.budget.reserve(128 * len(posts))
+            _require(not silent and posts and episode == tuple(self.recoveries[key].values())
+                     and tuple(e['id'] for e in stream[-6:]) == interval
+                     and 'session_id' not in stream[-5]['payload']
+                     and stream[-6]['payload']['session_id'] not in {r['session_id'] for r in posts}, code)
+            self.absent('task_completion_recoveries INDEXED BY idx_task_completion_recoveries_task '
+                        'WHERE task_id=? AND recovery_session_id IS NOT ?', key, sid)
+            # The origin did not POST. The two matching reports for the
+            # resumed SID share one result and one ordinary turn.
+            _require(child['note'] == posts[-1]['output_summary']
+                     and child['final_output_dir'] == posts[-1]['output_dir'], code)
+        else:
+            self.absent('task_completion_recoveries INDEXED BY idx_task_completion_recoveries_task WHERE task_id=?', key)
+        if special:
+            self.retired[key] = member[4], tuple(
+                (e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'], e['payload']['session_id'])
+                for e in boundaries)
+        _require(turns > 0 and len(posts) == turns - int(silent)
+                 and len(stream) == 3 * turns - int(silent) + 3 * int(recovered) and len(audits) == 2 * (turns - 1)
+                 and stream[-1]['id'] == member[3] and step < stream[0]['id'], code)
         if silent:
             start, finish = stream[-2:]
             _require(child['status'] == 'failed' and (start['action'], finish['action']) ==
                      ('session_start', 'session_end') and start['payload']['session_id'] == sid
-                     and 'session_id' not in finish['payload']
-                     and re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', child['note'], re.S),
-                     'ordinary_failed_session')
+                     and 'session_id' not in finish['payload'], 'ordinary_failed_session')
+            if special:
+                # Only preclaim can supply a launched, silent worker proof.
+                _require(turns == 1 and special[0] == start['id'] and special[-1] == finish['id'],
+                         'ordinary_failed_session')
+            else:
+                _require(re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', child['note'], re.S),
+                         'ordinary_failed_session')
         else:
             terminal = posts[-1]
             _require(terminal['id'] == result and terminal['session_id'] == sid
                      and terminal['status'] == ('completed' if child['status'] == 'completed' else 'blocked')
                      and terminal['waiting_on_job_ids'] is None, code)
-        self.absent('task_completion_recoveries INDEXED BY idx_task_completion_recoveries_task WHERE task_id=?', key)
-        self.absent('authority_policy_v2_session_bindings WHERE root_task_id=?', key)
-        self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
-                    "AND action='authority_policy_session_binding'", key)
         waits, seen, known_jobs = [], set(), set()
         for i, post in enumerate(posts):
-            start, finish, completed = stream[3 * i:3 * i + 3]
+            if recovered and i + 1 == turns:
+                start, finish, completed = stream[-4], stream[-3], stream[-1]
+            else:
+                start, finish, completed = stream[3 * i:3 * i + 3]
             session = post['session_id']
             _require(accepted < post['id'] < limit and session and session not in seen
                      and (start['action'], finish['action'], completed['action']) ==
@@ -2018,20 +2120,39 @@ class _Dispatch:
             raise ValueError('ordinary_feedback_timestamp') from exc
         return reason
 
+    def attachment_marker(self, feedback: dict, post: dict, row: dict, decision: Any,
+                          number: int, opportunity: int, reason: str) -> tuple:
+        """A correction links a structured proposal to its immediate system result."""
+        from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
+        from runtime.workflows.coding_start_history import same
+
+        code = 'ordinary_feedback_pair'
+        marker = feedback['payload']['attachment_correction']
+        _require(type(marker) is dict and post['decision_json'] is not None and 0 < post['id'] < row['id']
+                 and 1 <= opportunity <= 2 and decision.action in ('delegate', 'fanout'), code)
+        _require(marker.get('accepted_session_id') == post['session_id'], 'ordinary_feedback_session')
+        error = marker.get('error_code')
+        _require(type(error) is str, code)
+        expected = dict(version=1, opportunity=opportunity, accepted_result_id=post['id'],
+                        accepted_session_id=post['session_id'], feedback_result_id=row['id'], error_code=error)
+        _require(feedback['agent'] == 'orchestrator' and same(feedback['payload'], dict(step_number=number,
+                 decision=dict(action='feedback', reason=reason), attachment_correction=expected)), code)
+        stamp = _one(self.rows('audit_log', 'id=?', (feedback['id'],), ('timestamp',)), code)
+        try:
+            _attachment_emitted_timestamp(stamp['timestamp'])
+            _attachment_emitted_timestamp(post['created_at'])
+        except ValueError as exc:
+            raise ValueError('ordinary_feedback_timestamp') from exc
+        self.attachment_reason(decision, error, reason)
+        return feedback['id'], tuple(expected.values())
+
     def feedback_display(self, task: dict, events: list, member: tuple, latest: int) -> tuple:
         """Pair the two ordered streams on this task. Plain feedback has no result pointer."""
-        from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
         from runtime.models import NextStep
         from runtime.workflows.coding_start_history import same
 
         code = 'ordinary_feedback_pair'
         key, sid, current, terminal, agent = member[:5]
-
-        def emitted(stamp: str) -> None:
-            try:
-                _attachment_emitted_timestamp(stamp)
-            except ValueError as exc:
-                raise ValueError('ordinary_feedback_timestamp') from exc
 
         self.budget.work(4 * len(events))
         self.budget.reserve(512 * len(events))
@@ -2127,15 +2248,8 @@ class _Dispatch:
                              decision=decision.model_dump(exclude_none=True))), code)
                 if 'attachment_correction' in feedback['payload']:
                     marked += 1
-                    error = feedback['payload']['attachment_correction']['error_code']
-                    _require(marked <= 2 and report.decision is not None, code)
-                    expected['attachment_correction'] = dict(version=1, opportunity=marked,
-                        accepted_result_id=post['id'], accepted_session_id=session,
-                        feedback_result_id=row['id'], error_code=error)
-                    stamp = _one(self.rows('audit_log', 'id=?', (feedback['id'],), ('timestamp',)), code)
-                    emitted(stamp['timestamp'])
-                    emitted(post['created_at'])
-                    self.attachment_reason(decision, error, reason)
+                    _require(report.decision is not None, code)
+                    self.attachment_marker(feedback, post, row, decision, number, marked, reason)
                 else:
                     if reason.startswith('Invalid task attributes: '):
                         # Object equality does not compare field order.
@@ -2143,9 +2257,10 @@ class _Dispatch:
                         for logged in (interval[2]['payload']['decision'], steps[0]['payload']['decision']):
                             if logged is not None:
                                 self.attribute_order(decision, logged)
-                    checks.append((len(pairs), turn, decision, steps[0]['id'], post['id'], feedback['id'],
-                                   row['id'], feedback))
-            _require(same(feedback['payload'], expected), code)
+                checks.append((len(pairs), turn, decision, steps[0]['id'], post['id'], feedback['id'],
+                               row['id'], feedback))
+            if decision.action in ('workflow_control', 'workflow_wait') or 'attachment_correction' not in feedback['payload']:
+                _require(same(feedback['payload'], expected), code)
             pairs.append((session, post['id'], completed, steps[0]['id'], feedback['id'], row['id'], reason, ()))
         _require(pos == len(results) and pairs and results[-1]['id'] == latest
                  and (current is None and sid not in seen or current == results[-2]['id']), code)
@@ -2179,6 +2294,10 @@ class _Dispatch:
         """Both retained readers use actual insertions to distinguish rejection from rollback."""
         code = 'ordinary_feedback_allocation'
         direct, effects = batch
+        if feedback and 'attachment_correction' in feedback['payload']:
+            _require(not direct and not effects, code)
+            marker = feedback['payload']['attachment_correction']
+            return (), (end, limit, feedback['payload']['decision']['reason'], marker['opportunity'], marker['error_code']), ()
         if not direct:
             _require(feedback and not effects, code)
             reason = feedback['payload']['decision']['reason']
@@ -2200,8 +2319,9 @@ class _Dispatch:
         joined, evidence, selections = prior.past_members(decision, step, spawn, end, direct[0], effects=effects)
         excluded = tuple(direct) + later
         selected = tuple(prior.join_selection(*selection, excluded) for selection in selections)
-        for (member, _), (child, _, events) in zip(evidence, selections, strict=True):
-            if child['task_type'] == 'subtask' and member[1] and child['status'] in ('completed', 'failed'):
+        for (member, _), (child, leg, events) in zip(evidence, selections, strict=True):
+            if (child['task_type'] == 'subtask' and not (leg.then or leg.expect_verdict is not None)
+                    and child['status'] in ('completed', 'failed')):
                 prior.worker_intervals(child, events, member, spawn['id'], joined['id'], accepted, limit)
         for member in prior.inner_members:
             self.budget.step()

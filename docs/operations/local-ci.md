@@ -1102,6 +1102,19 @@ Keep both original paths for the following retained outcomes in
 `ordinary_failures`. Check the first join and rendered [80, 0], each
 subsequent claim before POST, applied done, release and idle reopen.
 
+* `w-refused`, `w-consumed` and `w-preclaim` require a tagged 4→5
+  followed by a different worker and 5→6. Check three retired refusals,
+  one recovery result with two reports, or an original session ending
+  before a recovery claim. Displace only the last refusal, retain its
+  producer or promise separately, change settlement or change the
+  started count.
+* `w-attachment` commits missing-reference feedback on turn five,
+  publishes pending 5→6 and returns through 6→7. `w-prefix` shifts
+  the join to 4→5, with marked corrections on turns three and six and
+  plain feedback on five. Require 7→8. After dispatch, independently
+  cross the first accepted session or repeat opportunity one. Check
+  each fault at selection, before staging and inside the fresh claim.
+
 * Compare `w-distinct` with `w-fail` and `w-block` on the same plan.
   Separate a mismatch, a silent exit and a blocked report without jobs.
   Check 4→5 then 5→6. In `y-fail` and `y-wait-fail`, the failed leg

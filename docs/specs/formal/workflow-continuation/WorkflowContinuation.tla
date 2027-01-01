@@ -125,6 +125,7 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           oneLeg |-> <<>>, waitResult |-> "", waitReport |-> "",
           notices |-> <<>>, failure |-> <<>>, refusal |-> <<>>, waitAt |-> 0,
           spawn |-> <<>>, receipt |-> <<>>, passive |-> <<>>,
+          native |-> <<>>, accepted |-> <<>>, corrections |-> <<>>,
           admission |-> "matched", physical |-> FALSE]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -205,6 +206,17 @@ InnerJoin == [RetryFailed EXCEPT !.results = <<63,0,63,63,0>>, !.marks = <<"plai
 \* Conditional on a native resume. This is no assertion about publication.
 ManagerWait == [Rejected(ClearedWorker) EXCEPT !.feedback = <<>>, !.waitAt = 2,
                 !.parks = <<"S5-ok">>, !.resumes = <<"S5-ok">>]
+\* W4's two launches on recovery share one turn and one accepted row.
+\* Fields: outcome, refusals, launches, accepted rows, report owners, settled.
+NoLaunch == [Repeated EXCEPT !.native = <<"refused",3,0,0,<<>>,TRUE>>]
+Consumed == [Repeated EXCEPT !.native = <<"consumed",0,2,1,<<"R","R">>,TRUE>>]
+Preclaim == [Repeated EXCEPT !.native = <<"preclaim",0,1,0,<<>>,FALSE>>]
+\* Only marked rejections enter the source's opportunity sequence.
+\* The plain S5 rejection in Prefix spends no opportunity.
+Correction == [Rejected(ClearedWorker) EXCEPT !.accepted = <<<<"S5","F5">>>>,
+               !.corrections = <<<<1,"S5","F5",0>>>>]
+Prefix == [ALaterChild EXCEPT !.accepted = <<<<"S3","F3">>,<<"S6","F6">>>>,
+           !.corrections = <<<<1,"S3","F3",0>>,<<2,"S6","F6",0>>>>]
 BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
@@ -240,6 +252,12 @@ Prior(k,a) ==
           [Rejected(Advance) EXCEPT !.intervals = <<<<"W">>,<<"U">>,<<"V">>>>],
           [Rejected(Advance) EXCEPT !.feedback[2] = 1],
           [Rejected(Advance) EXCEPT !.excluded[2] = {"U","V"}],
+          NoLaunch, [NoLaunch EXCEPT !.native[2] = 2], [NoLaunch EXCEPT !.retired = FALSE],
+          Consumed, [Consumed EXCEPT !.native[5][1] = "other"], [Consumed EXCEPT !.native[6] = FALSE],
+          Preclaim, [Preclaim EXCEPT !.native[2] = 1], [Preclaim EXCEPT !.native[4] = 1],
+          Correction, [Correction EXCEPT !.corrections[1][3] = "F6"],
+          [Correction EXCEPT !.corrections[1][4] = 1],
+          Prefix, [Prefix EXCEPT !.corrections[1][2] = "S4"], [Prefix EXCEPT !.corrections[2][1] = 1],
           Silent, Blocked, InnerExit, WaitExit, [Silent EXCEPT !.failure[2] = "blocked"],
           [Blocked EXCEPT !.failure[3] = 0], [WaitExit EXCEPT !.failure[3] = 1],
           [InnerExit EXCEPT !.admission = "other"], RolledBack, InitialError, FirstInvalid,
@@ -282,6 +300,15 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                     /\ \A j \in 1..(i-1) : BatchIDs(p,j) \cap BatchIDs(p,i) = {}
                     /\ (p.later[i] = <<>> <=> (p.waitAt = i \/ (p.feedback = <<i,0>> /\ p.triggers = <<>>)))
               /\ (p.waitAt # 0 => p.feedback = <<>> /\ p.parks # <<>> /\ p.waitAt \in DOMAIN p.later)
+              /\ (p.native # <<>> =>
+                    LET n == p.native IN
+                    /\ p.intervals[1] = <<"W">>
+                    /\ CASE n[1] = "refused" -> n[2] = 3 /\ n[3] = 0 /\ n[4] = 0 /\ n[5] = <<>> /\ n[6]
+                         [] n[1] = "consumed" -> n[2] = 0 /\ n[3] = 2 /\ n[4] = 1 /\ n[5] = <<"R","R">> /\ n[6]
+                         [] n[1] = "preclaim" -> n[2] = 0 /\ n[3] = 1 /\ n[4] = 0 /\ n[5] = <<>> /\ ~n[6])
+              /\ DOMAIN p.corrections = DOMAIN p.accepted /\ Len(p.corrections) <= 2
+              /\ \A i \in DOMAIN p.corrections :
+                    p.corrections[i] = <<i,p.accepted[i][1],p.accepted[i][2],0>>
               /\ p.admission = "matched" /\ ~p.physical
               /\ p.spawn = p.receipt
               /\ (p.spawn # <<>> =>
@@ -335,6 +362,7 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                                          ALaterChild, Repeated, ClearedWorker, MissedWorker, SavedExit, SavedDelegate,
                                          SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain,
                                          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
+                                         NoLaunch, Consumed, Preclaim, Correction, Prefix,
                                          Silent, Blocked, InnerExit, WaitExit, RolledBack, InitialError, FirstInvalid,
                                          SecondJoin, InnerJoin, ManagerWait, MiddleMiss, Opposite, LegacyPass, Precedence}
 JoinInit ==

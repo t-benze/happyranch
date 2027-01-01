@@ -337,3 +337,19 @@ batch for initial rejection and the actual trigger for rollback. The
 positive search exhausted the queue. Manager wait coverage assumes a
 resume. Actual publication, SQLite evidence and native release require
 separate checks.
+
+## Historical native outcomes and attachment corrections
+
+TLC 2.19 (5a47802) on OpenJDK 21.0.13.1 used the pinned jar, one
+worker, fingerprint 0, seed 1, a 512 MiB heap and separate metadirs.
+Each configuration started with 2,364 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 603,764 | 258,804 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 124,433 | 53,230 | 5 | JoinOwner fails on a stale claim |
+
+The positive search exhausted the queue. The model distinguishes the
+three worker outcomes and rejects both an earlier session mismatch
+and a repeated opportunity. Native audit contents, queue deliveries
+and actual provider inputs require separate evidence.

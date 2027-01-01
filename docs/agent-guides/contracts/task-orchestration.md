@@ -1337,6 +1337,15 @@ without jobs or a session end without a report. Require the exact
 failure disposition after any earlier worker waits. Neither failure
 authorizes a successor.
 
+A worker can also fail before its first launch. Keep all ordered
+refusal receipts and verify retirement, including when no invocation
+was published. No turn or result belongs to that failure. A consumed
+recovery has an origin and a resumed session on one turn. Both reports
+refer to one result and the episode settles with completion. A refusal
+before the recovery claim retains the original session and its usage,
+with no recovery result. Bound each disposition by its own allocation
+and the next manager start or feedback.
+
 A fanout can be rejected at its first invalid child or commit a batch.
 For each committed batch bind the ordered slots to one spawn and one
 join on the same parent before its next start. The carrier is a

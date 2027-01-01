@@ -4498,6 +4498,12 @@ terminal disposition resolves the allocation. A silent exit and a
 self-block without jobs both end the chain on failure. Neither uses a
 preceding wait as the terminal report. Check each fanout against the
 ordered direct slots, including passive carriers, and its own join.
+The same terminal evidence must still hold when an earlier worker
+becomes history. Preserve refusal identities without inventing a
+session, distinguish preclaim refusal from consumed recovery and keep
+earlier waits separate. For initial attachment feedback verify each
+marked pair on that task across the join. Plain feedback spends no
+opportunity. A rollback after a real advance retains its trigger.
 A manager park has no applied decision. Its original result, job list,
 resume outcomes and following start must agree. A delayed notification
 from an earlier verified wait can trigger the current resume. The current wait supplies the exact outcomes. A historical

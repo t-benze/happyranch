@@ -4524,6 +4524,14 @@ manager. A decisionless job wait requires its own admission and resume
 evidence. Evidence of a resume establishes no guarantee of job wake
 publication for a wait-set owner.
 
+An attachment correction is an initial rejection with no allocation.
+Check the structured proposal, its admission and its exact system
+result. Count only marked feedback on this task, in step order, up to
+two opportunities. Authenticate earlier links even before the retained
+join. The accepted session, both result IDs, error and submitted
+reference must agree. Never reopen uploads to reconstruct that decision.
+A later successful delegation needs its own fresh return evidence.
+
 The internal closed decisions are `workflow_control` with `workflow` containing
 the existing `workflow-sequential-control@2` command, and `workflow_wait` with
 `run_ids` listing known owned runs. Both accept optional `consume_notifications`
