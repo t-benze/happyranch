@@ -31,7 +31,7 @@ export interface Discussion {
 }
 
 const focusRing = 'focus-visible:outline-accent-text focus-visible:outline-2 focus-visible:outline-offset-2';
-const jump = 'discussion-jump text-accent-text inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-transparent px-0.5 py-1 leading-4.5 font-semibold lg:hidden ' + focusRing;
+const jump = 'discussion-jump text-accent-text inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm px-0.75 py-1.25 leading-4.5 font-semibold lg:hidden ' + focusRing;
 
 // Keep both panes mounted. On narrow screens only the stack moves, never
 // the document, transcript, composer or app bar.
@@ -72,7 +72,7 @@ export function DiscussionPanes({ crumb, children, rail }: {
       <aside
         data-thread-pane=""
         aria-label={t('threads.page.rail.aria')}
-        className="border-border-default max-lg:border-l-current lg:w-rail-wide flex min-h-full w-full min-w-0 shrink-0 flex-col gap-4 border-t p-3.5 lg:min-h-0 lg:gap-5.5 lg:overflow-auto lg:border-t-0 lg:border-l lg:p-5"
+        className="border-t-border-default lg:border-l-border-default lg:w-rail-wide flex min-h-full w-full min-w-0 shrink-0 flex-col gap-4 border-t p-3.5 lg:min-h-0 lg:gap-5.5 lg:overflow-auto lg:border-t-0 lg:border-l lg:p-5"
       >
         <button type="button" ref={back} className={'text-body-sm self-start ' + jump} onClick={showConversation}>
           {t('threads.view.back')}
@@ -235,7 +235,7 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
           event.preventDefault();
           restore();
         }}
-        className="discussion-view attachment-viewer bg-surface-overlay text-text-primary text-body border-current sm:border-border-default overflow-hidden wrap-anywhere shadow-pasture-lg sm:rounded-lg sm:border"
+        className="discussion-view attachment-viewer bg-surface-overlay text-text-primary text-body sm:border-border-default overflow-hidden wrap-anywhere shadow-pasture-lg sm:rounded-lg sm:border"
       >
         <header className="border-b-border-default shrink-0 overflow-auto border-b pt-2.25 pr-2.5 pb-2 pl-3.5 sm:pt-3 sm:pr-3 sm:pb-2.5 sm:pl-5">
           <div className="attachment-viewer-header">
@@ -264,7 +264,7 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
                 aria-expanded={details}
                 aria-controls={factsId}
                 onClick={() => setDetails(!details)}
-                className={'text-caption text-accent-text inline-flex min-h-6.5 items-center gap-1.5 rounded-sm border border-transparent px-0.75 py-0.5 leading-5 font-semibold max-sm:my-0! max-sm:min-h-4.5! max-sm:p-0 ' + focusRing}
+                className={'text-caption text-accent-text inline-flex min-h-6.5 items-center gap-1.5 rounded-sm px-1 py-0.75 leading-5 font-semibold max-sm:my-0! max-sm:min-h-4.5! max-sm:p-px ' + focusRing}
               >
                 {t('threads.view.details')}<ChevronDown strokeWidth={1.8} size={13} aria-hidden="true" className={details ? 'rotate-180' : ''} />
               </button>
@@ -303,7 +303,7 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
           {behind ? (
             <button
               type="button"
-              className={'text-caption text-accent-text inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-transparent px-2 py-1 leading-5 font-semibold sm:min-h-8.5 ' + focusRing}
+              className={'text-caption text-accent-text inline-flex min-h-11 items-center gap-1.5 rounded-sm px-2.25 py-1.25 leading-5 font-semibold sm:min-h-8.5 ' + focusRing}
               onClick={() => {
                 const el = feed.current;
                 if (el) {
