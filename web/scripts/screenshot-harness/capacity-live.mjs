@@ -140,7 +140,7 @@ async function escapeOnReopen(p, review) {
   assert(restored && trace.returns === 1, 'restore Review focus once');
 }
 
-async function exercise(width, locale, theme, crossing) {
+async function exercise(width, locale, theme, crossing, enter) {
   const tag = [width, locale === 'en' ? 'en' : 'zh', theme].join('-');
   const ctx = await browser.newContext({
     viewport: { width, height: width === 390 ? 844 : 900 }, serviceWorkers: 'block',
@@ -257,6 +257,116 @@ async function exercise(width, locale, theme, crossing) {
       dialog: !!document.querySelector('[role=dialog]'),
     }));
     const withheld = { editor: false, actions: false, dialog: false };
+    // Observe a single trusted Enter gesture, including browser default
+    // actions after focus moves. Never record field contents or headers.
+    const checkEnter = async (start, snapshot) => {
+      const previous = crossing ? 1 : 0;
+      const counts = () => [clientPuts, writes.length - start];
+      const direct = enter === 'workers' || enter === 'cap';
+      const from = direct ? enter : enter === 'review' ? 'review' : enter === 'apply' ? 'workers-plus' : 'keep';
+      const to = enter === 'review' ? 'keep' : enter === 'apply' ? 'apply' : 'workers';
+      const repeat = !direct && enter !== 'released';
+      const expected = crossing ? newer : why;
+      response = method => method === 'PUT' ? rejected(422, 'unexpected') : ok(snapshot);
+      if (from !== 'keep') await id(from).focus();
+      await p.waitForSelector('#capacity-' + from + ':focus');
+      assert.deepEqual(counts(), [previous, previous]);
+      await p.evaluate(() => {
+        window.enterTrace = [];
+        for (const type of ['keydown', 'focusin', 'click', 'submit', 'keyup']) {
+          window.addEventListener(type, e => window.enterTrace.push({
+            type, id: e.target.id, trusted: e.isTrusted, repeat: e.repeat,
+            focused: document.activeElement.id, submitter: e.submitter?.id, ms: Math.round(performance.now()),
+          }), true);
+        }
+      });
+      await p.keyboard.down('Enter');
+      if (repeat) {
+        if (enter === 'apply') await apply.focus();
+        await p.waitForSelector('#capacity-' + to + ':focus');
+        await p.waitForTimeout(460);
+        assert.deepEqual(counts(), [previous, previous]);
+        assert.equal(await apply.isEnabled(), snapshot !== pending && enter !== 'review');
+        await p.keyboard.down('Enter');
+      }
+      await p.keyboard.up('Enter');
+      const released = counts();
+      await p.waitForTimeout(200);
+      const events = await p.evaluate(() => window.enterTrace);
+      console.log(tag, crossing ?? 'draft', enter, JSON.stringify({ events, released, settled: counts() }));
+      const keys = events.filter(e => e.type === 'keydown' || e.type === 'keyup');
+      assert(events.every(e => e.trusted));
+      assert.deepEqual(keys.map(e => e.type), repeat ? ['keydown', 'keydown', 'keyup'] : ['keydown', 'keyup']);
+      assert(!keys[0].repeat && keys[0].id === 'capacity-' + from && keys[0].focused === keys[0].id);
+      if (repeat) {
+        assert(keys[1].repeat && keys[1].id === 'capacity-' + to && keys[1].focused === keys[1].id);
+        assert(events.slice(1, events.indexOf(keys[1])).some(e => e.type === 'focusin' && e.id === keys[1].id));
+      }
+      assert.deepEqual([released, counts()], [[previous, previous], [previous, previous]], 'Enter must not send');
+      assert.deepEqual(events.filter(e => e.type === 'click' || e.type === 'submit').map(e => e.id),
+        direct ? [] : ['capacity-' + from]);
+      if (enter === 'review') {
+        assert(await id('draft-reason').textContent() === expected);
+        await p.keyboard.press('Escape');
+        await p.waitForSelector('#capacity-review:focus');
+      } else if (from === 'keep') await p.waitForSelector('#capacity-workers:focus');
+      await valid(9, 15, expected);
+      assert.equal(await id('ack').count(), 0);
+      if (snapshot === pending || enter === 'review') {
+        assert(await apply.isDisabled());
+        if (snapshot === pending) {
+          for (const name of ['activate', 'replace']) assert.equal(await id(name).getAttribute('aria-pressed'), 'false');
+        }
+        return;
+      }
+      assert(await apply.isEnabled());
+      const result = { ...applied(9, 15), revision: 'sha256:' + 'c'.repeat(64) };
+      const methods = [];
+      response = method => { methods.push(method); return ok(result); };
+      const read = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
+      await apply.press('Enter');
+      assert(!!(await read).headers().authorization);
+      await id('outcome').filter({ hasText: locale === 'en' ? 'Applied and saved' : '已生效并保存' }).waitFor();
+      await valid(9, 15);
+      assert(await apply.isDisabled());
+      assert.deepEqual(methods, ['PUT', 'GET']);
+      assert.deepEqual(counts(), [previous + 1, previous + 1]);
+      assert.deepEqual(writes.at(-1), { body: { ...pair(9, 15), apply_live: true,
+        expected_active: snapshot.active, expected_saved: snapshot.next_start },
+        ifMatch: '"' + snapshot.revision + '"', authorized: true, reasonMatches: !crossing, laterReason: !!crossing });
+      console.log(tag, enter, 'deliberate keyboard Apply', methods, counts(), '9/15 confirmed');
+    };
+    if (enter && !crossing) {
+      const snapshot = enter === 'pending' ? pending : initial;
+      const start = writes.length;
+      await show(snapshot);
+      await valid(6, 13);
+      await workers.fill(enter === 'apply' ? '8' : '9');
+      await cap.fill('15');
+      await reason.fill(why);
+      await reason.press('Enter');
+      assert(await reason.inputValue() === why + '\n');
+      await reason.press('Backspace');
+      if (snapshot === pending) {
+        await id('replace').click();
+        await id('ack').check();
+      }
+      assert(await apply.isEnabled());
+      if (['held', 'pending', 'review'].includes(enter)) {
+        let warned = false;
+        p.once('dialog', d => { warned = d.type() === 'beforeunload'; return d.accept(); });
+        const read = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
+        await p.reload();
+        assert(warned && !!(await read).headers().authorization);
+        await wait('review');
+        await valid(9, 15, why);
+        assert(await apply.isDisabled());
+        if (enter !== 'review') await id('review').click();
+      }
+      await checkEnter(start, snapshot);
+      note('draft-Enter-' + enter);
+      return;
+    }
     // Use a fresh context for each sent write. Observe the wire before
     // renewing through metrics, then separate B's reads from A's review.
     if (crossing) {
@@ -369,6 +479,11 @@ async function exercise(width, locale, theme, crossing) {
         assert.deepEqual(await p.locator('.capacity-compare tbody td').allTextContents(),
           ['9', crossing === 'uncertain' ? '6' : '8', '8', '15', '13', '13']);
         assert(await id('draft-reason').textContent() === newer);
+        if (enter) {
+          await checkEnter(start, applied(8, 13));
+          note('F3-sent-loss-Enter-' + enter);
+          return;
+        }
         await id('keep').click();
         await valid(9, 15, newer);
         assert.equal(await id('ack').count(), 0);
@@ -1458,6 +1573,8 @@ try {
   for (const width of [390, 1440]) for (const locale of ['en', 'zh-CN']) for (const theme of ['light', 'dark']) {
     if (process.env.CAPTURE && process.env.CAPTURE !== [width, locale, theme].join('-')) continue;
     for (const crossing of ['uncertain', 'loss', 'late']) await exercise(width, locale, theme, crossing);
+    for (const enter of ['held', 'pending', 'review', 'workers', 'cap', 'apply']) await exercise(width, locale, theme, null, enter);
+    for (const enter of ['released', 'held']) await exercise(width, locale, theme, 'loss', enter);
     await exercise(width, locale, theme);
   }
   assert.deepEqual(faults, []);

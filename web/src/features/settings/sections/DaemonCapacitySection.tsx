@@ -540,7 +540,17 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
             { cap: String(safety), effective: String(effective), reason: snapshot.effective_admission_reason })}
         </p>
       )}
-      <form noValidate onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <form noValidate onSubmit={event => { event.preventDefault(); void submit(); }}
+        onKeyDown={event => {
+          // Keep returns focus to Tasks. Enter there implicitly clicks Apply,
+          // with the same submitter as a deliberate activation.
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          const target = event.target;
+          if (target instanceof HTMLInputElement
+            || (event.repeat && target instanceof HTMLButtonElement && target.type === 'submit')) {
+            event.preventDefault();
+          }
+        }}>
         {pending && !hold && (
           <div id="capacity-pending" className="bg-attention-soft mt-3.5 flex items-start gap-2.25 rounded-md">
             <Info className="mt-0.5 size-4.25 shrink-0" aria-hidden />
@@ -666,6 +676,8 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
       <Dialog open={dialog && canReview} onOpenChange={setDialog}>
         <DialogContent className={`capacity-compare wrap-anywhere motion-reduce:animate-none ${DIALOG_FOCUS_RING}`} closeLabel={t('common.close')}
           onKeyDown={event => {
+            // Holding Enter on Review must not choose the newly focused action.
+            if (event.key === 'Enter' && event.repeat) event.preventDefault();
             // Keep can receive focus before Radix registers the top layer.
             // Once ready, Radix already prevents Escape during capture.
             if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing

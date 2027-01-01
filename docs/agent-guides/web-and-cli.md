@@ -3625,6 +3625,10 @@ Panel behavior follows below.
   **Tasks at once** and **Total sessions** are always visible to the local
   editor. Both steppers and direct entry change only a draft. A nonblank reason
   of at most 1,000 code points and an explicit **Apply changes** are required.
+  Enter in either limit field never applies the draft. Holding Enter across
+  focus changes cannot choose a comparison action or activate Apply.
+  **Keep my draft** returns focus to **Tasks at once**. Release Enter and
+  activate Apply separately when ready. Enter in the reason adds a new line.
   Cancel sends nothing. The browser neither increases the total implicitly
   nor restarts the service. Running work can finish when a limit is lowered.
 
@@ -3733,6 +3737,9 @@ Panel behavior follows below.
   failed reads and fresh comparison, with and without an open leave prompt.
   It also changes owner during a sent PUT, checks the navigation hold across
   lost, uncertain and late replies, and verifies release after review.
+  It tracks keyboard focus and both browser and HTTP request counts through
+  Enter repeat and release after reload and reply loss, then checks a
+  separate keyboard Apply and confirmed readback.
   It checks the full safe integer in each field without horizontal
   scrolling. When usage is unavailable the
   refresh action sits beside the explanation.
