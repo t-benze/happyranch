@@ -23,3 +23,16 @@
     gap: calc(1.5 * var(--spacing));
   }
 }
+
+/* Keep the title and actions visible when the setup body needs to scroll. */
+.discussion-setup {
+  color-scheme: light;
+  width: calc(100% - 8 * var(--spacing));
+  max-height: calc(100dvh - 8 * var(--spacing));
+  box-shadow: var(--shadow-pasture-lg);
+}
+:root[data-theme="dark"] .discussion-setup { color-scheme: dark; }
+.discussion-setup fieldset > label:hover { background-color: var(--color-surface-sunken); }
+.discussion-setup fieldset > label + label { margin-top: calc(1.5 * var(--spacing)); }
+.discussion-setup summary::-webkit-details-marker { display: none; }
+.discussion-setup summary:focus-visible { outline-offset: calc(0.75 * var(--spacing)); }

@@ -6164,10 +6164,11 @@ and properties mounted. On a phone, Thread details scrolls the properties into
 view and Back to conversation returns focus to the original composer. If
 the composer cannot take focus during a pending send or while attachments
 are frozen, focus returns to the Thread details button in the conversation.
-Place `SubThreads` after Participants, before the remaining properties. There
-is no launch or stop action. Each row opens a separate discussion. Hide and
-Escape return focus to that row even if it moved. If a focused or open row
-disappears, focus returns to the section heading. The list and properties
+Place `SubThreads` after Participants and before Linked Tasks. Without a
+verified `setup` source the launch control is absent. Each row opens a
+separate discussion. Hide and Escape return focus to that row even if
+it moved. If a focused or open row disappears, focus returns to the
+section heading. The list and properties
 scroll only as needed to reveal focus, preserving the conversation's position.
 A reader at the end follows new replies. A reader who scrolled up
 keeps that position on reopening the same discussion.
@@ -6180,6 +6181,30 @@ The section drops removed rows and their reading positions. The source must
 withhold denied or unverified rows, reject late responses and unmount the
 section on a scope change. A version orders updates to a present row only.
 It cannot establish access or authorize a return.
+
+The optional private launcher opens a blank question and unchecked
+invitees. Only a sole eligible lead is preselected. Choose a lead by
+permanent ID to review the permitted text and select from the invitees
+shared with that lead. Changing the lead clears the selection and preview
+but keeps the question. An incomplete review, invalid question or empty
+audience keeps Start disabled. The presentation issues no Start or Stop
+command.
+
+The producer owns the cutoff at opening, continuous access and immediate
+withdrawal. Supply immutable verified inputs. Bind each preparation and
+each selected read before delivering its result. A read must have one
+issuer, linked pages, ordered speakers and text, correct UTF-8 byte
+offsets and an explicit end. The projection checks completeness only.
+Never fill gaps from it or the main transcript. New main messages can
+trigger a notice without changing the open review.
+
+An opening consumes its prepared input. When none is available, the next
+click requests a fresh one. Dismissal retires pending callbacks and keeps
+an already verified unused offer in the same scope. Remove setup on loss
+and unmount the section on scope change, even if the IDs return unchanged.
+Reauthorize the neighboring discussions separately. Closing setup returns
+focus to its launcher or, if removed, to the section heading. The parent
+must restore focus to a visible control if it removes the whole section.
 
 Only the inner transcript follows messages and reply activity. It opens at
 the latest message even as a restored draft grows. Scrolling up pauses

@@ -1,5 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, LockKeyhole, Plus, X } from 'lucide-react';
 
 import { Avatar } from '@/design-system/primitives/Avatar';
 import { Button } from '@/design-system/primitives/Button';
@@ -114,7 +114,11 @@ type Views = readonly Discussion[] | 'loading' | 'error' | 'unavailable' | 'deni
  * for one uninterrupted scope. It must drop unverified rows, reject late
  * returns and unmount the section on scope change, even for the same child.
  */
-export function SubThreads({ views, subject }: { views: Views; subject: string }) {
+export function SubThreads({ views, subject, setup }: {
+  views: Views;
+  subject: string;
+  setup?: { source: SetupSource; latest: number };
+}) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const restore = useCallback(() => {
@@ -126,7 +130,7 @@ export function SubThreads({ views, subject }: { views: Views; subject: string }
       <h3 ref={heading} tabIndex={-1} className={'text-eyebrow text-text-secondary mb-2 uppercase ' + focusRing}>
         {t('threads.view.section')}{rows.length > 0 && <span className="font-medium"> ({rows.length})</span>}
       </h3>
-      {/* The sole launch position is reserved here for the authorized owner. */}
+      {setup && <SetupLauncher source={setup.source} latest={setup.latest} restore={restore} />}
       {views === 'loading' && <p role="status" className="text-body-sm text-text-muted">{t('threads.view.loading')}</p>}
       {views === 'error' && <p role="alert" className="text-body-sm text-feedback-danger">{t('threads.view.error')}</p>}
       {views === 'unavailable' && <p className="text-body-sm text-text-muted">{t('threads.view.unavailable')}</p>}
@@ -374,5 +378,312 @@ function Turn({ ordinal, author, body, label, issues }: {
         </div>
       </article>
     </div>
+  );
+}
+
+// Private presentation of already verified, immutable inputs. The owner
+// removes setup on loss and unmounts SubThreads on a scope change. Receivers
+// are local to a single preparation or selection, never wire credentials.
+type Receive<T> = (value: T | null) => boolean;
+type Row = [seq: number, speaker: string, text: string];
+type Part = { seq: number; speaker: string; offset: number; text: string };
+type Page = { rows: readonly Part[]; next: string | null; end: boolean };
+type Issuer = { readonly lead: Lead; readonly opened: number };
+type Pages = readonly (readonly [issuer: Issuer, cursor: string | null, page: Page])[];
+type Invitee = { readonly id: string; readonly name: string; readonly team: string };
+type Lead = {
+  readonly id: string;
+  readonly name: string;
+  readonly initials: string;
+  readonly common: readonly Invitee[];
+  readonly projection: { readonly cutoff: number; readonly rows: readonly (readonly [number, string, string])[] };
+  // Bind before delivery, including when a new issuer replaces an old one.
+  readonly observe: (begin: (issuer: Issuer) => Receive<Pages>) => () => void;
+};
+type Opening = readonly Lead[];
+
+export interface SetupSource {
+  readonly subscribe: (prepare: () => Receive<Opening>) => () => void;
+  readonly fresh: (receive: Receive<Opening>) => void;
+}
+
+const bytes = (value: string) => new TextEncoder().encode(value).length;
+const identifier = (value: string) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const scalar = (text: string) => !/[\uD800-\uDFFF]/u.test(text);
+
+function validOpening(leads: Opening) {
+  if (!Array.isArray(leads as unknown)) return false;
+  return leads.length <= 128 && new Set(leads.map(l => l.id)).size === leads.length &&
+    leads.every(({ id, name, common, projection }) =>
+      identifier(id) && id !== 'founder' && name.trim() && common.length <= 128 &&
+      common.every(person => identifier(person.id) && person.name.trim()) &&
+      new Set(['founder', id, ...common.map(person => person.id)]).size === 2 + common.length &&
+      projection.cutoff === leads[0].projection.cutoff && Number.isInteger(projection.cutoff) &&
+      projection.cutoff >= 1 && projection.cutoff <= 4096 && projection.rows.length <= projection.cutoff);
+}
+
+// The projection is a comparison only. Render exclusively from a complete,
+// ordered set of Pager results attributed to this selection's own issuer.
+function assemble(review: Issuer, pages: Pages) {
+  const { cutoff, rows: original } = review.lead.projection;
+  if (!Number.isFinite(review.opened)) return null;
+  const elapsed = performance.now() - review.opened;
+  if (!(elapsed >= 0 && elapsed < 300000) || !pages.length || pages.length > 128) return null;
+  const rows: Row[] = [];
+  let cursor: string | null = null, body = 0, wire = 0, offset = 0;
+  const seen = new Set<string>();
+  for (const [index, [issuer, at, page]] of pages.entries()) {
+    if (issuer !== review || at !== cursor || !page || !Array.isArray(page.rows)) return null;
+    const size = bytes(JSON.stringify(page));
+    wire += size;
+    if (size > 65536 || wire > 8388608 ||
+        page.rows.length > 200 || page.end !== (index === pages.length - 1) ||
+        (page.end ? page.next !== null : !page.rows.length || typeof page.next !== 'string' ||
+          page.next.length !== 32 || seen.has(page.next))) return null;
+    cursor = page.next;
+    if (cursor) seen.add(cursor);
+    for (const part of page.rows) {
+      if (!part) return null;
+      const { seq, speaker, text } = part;
+      if (!Number.isInteger(part.offset) || !identifier(speaker) || !Number.isInteger(seq) || seq < 1 || seq > cutoff ||
+          typeof text !== 'string' || !text || !scalar(text)) return null;
+      const last = rows.at(-1);
+      if (last && seq === last[0]) {
+        if (speaker !== last[1] || part.offset !== offset) return null;
+        last[2] += text;
+      } else {
+        if (part.offset !== 0 || (last && seq < last[0])) return null;
+        rows.push([seq, speaker, text]);
+        offset = 0;
+      }
+      const n = bytes(text);
+      offset += n;
+      body += n;
+      if (offset > 98304 || body > 1048576) return null;
+    }
+  }
+  // Compare to supplied whole projection. Never render from it on failure.
+  return performance.now() - review.opened < 300000 && rows.length === original.length &&
+    rows.every(([n, who, text], i) => n === original[i][0] && who === original[i][1] && text === original[i][2])
+    ? rows : null;
+}
+
+function SetupLauncher({ source, latest, restore }: {
+  source: SetupSource; latest: number; restore: () => void;
+}) {
+  const { t } = useTranslation();
+  const launch = useRef<HTMLButtonElement>(null);
+  const queued = useRef<Opening | null>(null);
+  const preparing = useRef<Receive<Opening> | null>(null);
+  const waiting = useRef<Receive<Opening> | null>(null);
+  const [current, show] = useState<{ owner: SetupSource; leads: Opening } | null>(null);
+  if (current && current.owner !== source) show(null);
+
+  useLayoutEffect(() => {
+    const button = launch.current;
+    let live = true;
+    const disconnect = source.subscribe(() => {
+      if (!live) return () => false;
+      queued.current = null;
+      const receive: Receive<Opening> = leads => {
+        if (preparing.current !== receive) return false;
+        preparing.current = null;
+        if (!leads || !validOpening(leads)) return false;
+        queued.current = leads;
+        return true;
+      };
+      preparing.current = receive;
+      return receive;
+    });
+    return () => {
+      live = false;
+      preparing.current = waiting.current = queued.current = null;
+      disconnect();
+      if (button && button === document.activeElement) restore();
+    };
+  }, [source, restore]);
+
+  function open() {
+    const leads = queued.current;
+    preparing.current = waiting.current = queued.current = null;
+    if (leads) {
+      show({ owner: source, leads });
+      return;
+    }
+    // A consumed slot is different from a verified list with no leads.
+    const receive: Receive<Opening> = fresh => {
+      if (waiting.current !== receive) return false;
+      waiting.current = null;
+      if (!fresh || !validOpening(fresh)) return false;
+      show({ owner: source, leads: fresh });
+      return true;
+    };
+    waiting.current = receive;
+    source.fresh(receive);
+  }
+
+  function dismiss() {
+    preparing.current = null;
+    show(null);
+  }
+
+  const title = t('threads.setup.title');
+  return (
+    <Dialog open={!!current} onOpenChange={value => { if (!value) dismiss(); }}>
+      <button ref={launch} type="button" aria-haspopup="dialog" onClick={open}
+        onBlur={() => { waiting.current = null; }}
+        className={'border-border-strong bg-surface-raised text-accent-text hover:bg-accent-soft flex min-h-11 w-full items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-caption leading-5 font-semibold md:min-h-8.5 ' + focusRing}>
+        <Plus size={15} strokeWidth={1.8} aria-hidden="true" />{title}
+      </button>
+      {current && <SetupForm options={current.leads} latest={latest} title={title} restore={() => {
+        if (launch.current?.isConnected) focusDiscussion(launch.current);
+        else if (document.activeElement === document.body) restore();
+      }} />}
+    </Dialog>
+  );
+}
+
+function SetupForm({ options, latest, title, restore }: {
+  options: Opening; latest: number; title: string; restore: () => void;
+}) {
+  const { t } = useTranslation();
+  const choice = useRef<HTMLSelectElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const [selected, select] = useState<Lead | null>(options.length === 1 ? options[0] : null);
+  const [question, edit] = useState('');
+  const [invited, invite] = useState<string[]>([]);
+  const [rows, preview] = useState<Row[] | null>(null);
+  const issued = useRef(new WeakSet<Issuer>());
+
+  useLayoutEffect(() => {
+    if (!selected) return;
+    let live = true;
+    let pending: Receive<Pages> | null = null;
+    const disconnect = selected.observe(issuer => {
+      if (!live) return () => false;
+      preview(null);
+      pending = null;
+      if (issuer.lead !== selected || issued.current.has(issuer)) return () => false;
+      issued.current.add(issuer);
+      const receive: Receive<Pages> = pages => {
+        if (pending !== receive) return false;
+        pending = null;
+        const result = pages && assemble(issuer, pages);
+        preview(result);
+        return result !== null;
+      };
+      pending = receive;
+      return receive;
+    });
+    return () => {
+      live = false;
+      pending = null;
+      disconnect();
+    };
+  }, [selected]);
+
+  function bind(lead: Lead | null) {
+    preview(null);
+    invite([]);
+    select(lead);
+  }
+
+  const shared = selected?.common ?? options[0]?.common.filter(person =>
+    options.every(l => l.common.some(other => other.id === person.id))) ?? [];
+  const through = rows && selected?.projection.cutoff;
+  const choose = t('threads.setup.chooseLead');
+  const valid = !!question.trim() && scalar(question) && bytes(question) <= 98304;
+  const validation = !options.length || !shared.length ? ''
+    : !valid ? t('threads.setup.enterQuestion')
+    : !selected ? choose
+    : !invited.length ? t('threads.setup.chooseInvitee') : '';
+  const label = 'text-body-sm mb-1.25 block font-semibold leading-5';
+  const field = 'border-border-strong bg-surface-raised text-text-primary focus:outline-accent-text block w-full rounded-sm border px-2.5 py-2 leading-5.5 focus:outline-2 focus:outline-offset-2';
+  const note = 'text-text-secondary mt-1.75 text-caption leading-4.5';
+  const action = 'min-h-11 gap-1.5! px-2.5! py-1.5! md:min-h-9.5 md:px-3.5! md:py-2!';
+  return (
+    <DialogPortal>
+      <DialogOverlay className="motion-reduce:animate-none" />
+      <DialogSurface aria-modal="true" aria-describedby={undefined}
+        className="discussion-setup bg-surface-overlay text-text-primary border-border-default text-body fixed inset-0 z-50 m-auto flex h-fit max-w-lg flex-col overflow-hidden rounded-lg border font-sans wrap-anywhere"
+        onOpenAutoFocus={e => { e.preventDefault(); (choice.current ?? fieldRef.current)?.focus({ preventScroll: true }); }}
+        onCloseAutoFocus={e => { e.preventDefault(); restore(); }}
+        onKeyDown={e => e.stopPropagation()}>
+        <header className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2 pb-2 pl-4 md:pt-4 md:pr-3 md:pb-2.5 md:pl-6">
+          <DialogTitle className="font-sans text-base leading-6 font-semibold tracking-normal">{title}</DialogTitle>
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" aria-label={t('common.close')} className="size-9 min-h-9.5 gap-1.5! p-1.5!">
+              <X className="size-4.25!" strokeWidth={1.8} aria-hidden="true" />
+            </Button>
+          </DialogClose>
+        </header>
+        <section className="min-h-0 overflow-auto overscroll-contain px-4 pb-3.5 md:px-6 md:pb-5">
+          {options.length === 0 ? (
+            <p className={note + ' first:mt-0'}>{t('threads.setup.noLead')}</p>
+          ) : options.length === 1 ? (
+            <div className="text-body-sm text-text-secondary flex items-center gap-1.5 leading-5.5">
+              <Avatar size="sm" className="size-6! text-2xs!" initials={options[0].initials} />
+              <b className="text-text-primary font-semibold">{options[0].name}</b>{t('threads.setup.leads')}
+            </div>
+          ) : <>
+            <label className={label} htmlFor="main-lead">{t('threads.setup.lead')}</label>
+            <select id="main-lead" ref={choice} required className={field} value={selected?.id ?? ''}
+              onChange={e => bind(options.find(l => l.id === e.target.value) ?? null)}>
+              <option value="">{choose}</option>
+              {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </>}
+          <label className={label + ' mt-4'} htmlFor="setup-question">{t('threads.setup.question')}</label>
+          <textarea ref={fieldRef} id="setup-question" rows={2} required aria-invalid={!valid} value={question} onChange={e => edit(e.target.value)}
+            className={field + ' max-h-52.5 min-h-15.5 resize-y text-base md:text-body'} />
+          <fieldset className="mt-3.5 min-w-0">
+            <legend className={label}>{t('threads.setup.invite')}</legend>
+            {shared.map(({ id, name, team }) =>
+              <label key={id} className="border-border-default text-body-sm flex min-h-11 cursor-pointer items-center gap-2.5 rounded-sm border px-2.5 py-1.5 leading-5 md:min-h-9.5">
+                <input type="checkbox" className="accent-accent-default size-4 shrink-0 cursor-pointer" value={id}
+                  checked={invited.includes(id)} disabled={!selected}
+                  onChange={e => invite(e.target.checked ? [...invited, id] : invited.filter(x => x !== id))} />
+                <span className="text-caption font-mono leading-4.5 font-medium">{name}</span>
+                <small className="text-caption text-text-secondary ml-auto leading-5">{team}</small>
+              </label>)}
+            {!shared.length && <p className={note}>{t('threads.setup.noInvitees')}</p>}
+          </fieldset>
+          <p className={note}>{t('threads.setup.audience')}</p>
+          {rows && through && <div className="bg-surface-sunken border-border-default mt-4 rounded-md border px-3.5 py-3">
+            <details className="group">
+              <summary className={'text-accent-text text-body-sm flex cursor-pointer list-none items-center gap-1.5 leading-5 font-semibold ' + focusRing}>
+                <LockKeyhole size={14} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+                {t('threads.setup.through', { through, count: rows.length })}
+                <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0 group-open:rotate-180" />
+              </summary>
+              <ol tabIndex={0} aria-label={t('threads.setup.shared')} className={'text-body-sm mt-2.5 max-h-39 overflow-auto overscroll-contain leading-5 select-text ' + focusRing}>
+                {rows.map(([n, who, text]) => <li key={n} className="border-t-border-default border-t py-1.5 wrap-anywhere">
+                  <b className="text-text-secondary block font-mono text-overline leading-4 font-medium">#{n} · {who}</b>
+                  <span className="block whitespace-pre-wrap select-text">{text}</span>
+                </li>)}
+              </ol>
+            </details>
+            <p className={note}>{t('threads.setup.scope')}</p>
+          </div>}
+          {through != null && <p role="status" className="text-accent-text mt-1.75 text-caption leading-4.5 font-medium empty:mt-0">
+            {latest > through ? t('threads.setup.arrival', { latest }) : ''}
+          </p>}
+        </section>
+        <footer className="shrink-0 px-4 pb-4 md:px-6 md:pb-5.5">
+          <div role="alert" className={validation ? 'text-body-sm text-danger mb-2 font-medium' : undefined}>
+            {validation}
+          </div>
+          <div className="flex flex-wrap justify-end gap-1 md:gap-2">
+            <DialogClose asChild>
+              <Button type="button" variant="ghost" className={action}>{t('common.cancel')}</Button>
+            </DialogClose>
+            <Button type="button" className={action}
+              disabled={!rows || !valid || !invited.length || !invited.every(id => selected?.common.some(person => person.id === id))}>
+              {t('threads.setup.start')}
+            </Button>
+          </div>
+        </footer>
+      </DialogSurface>
+    </DialogPortal>
   );
 }
