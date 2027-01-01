@@ -7,7 +7,7 @@ description: Add, remove, or update a repository in your AgentDef configuration 
 
 `agent` is your permanent agent ID.
 
-Manage the repositories cloned into your `repos/` directory. You can **add** a new repo, **remove** an existing one, or **update** the URL of an existing repo (which deletes the old clone and re-clones from the new URL).
+Manage the repository entries in your agent definition. Update and remove recover a configured key whose checkout is missing.
 
 Repository keys must fully match `[a-z0-9-]{1,32}` (ASCII lowercase letters, digits and hyphens). Invalid keys, including `Foo`, return HTTP 422 before any workspace lookup, configuration write, clone or pull. Use the stored lowercase key; names are never silently normalized.
 
@@ -57,41 +57,20 @@ Repository keys must fully match `[a-z0-9-]{1,32}` (ASCII lowercase letters, dig
 ## What happens
 
 - **add**: writes the entry to your `org/agents/<name>.md` frontmatter (`AgentDef.repos`), clones the repo into `repos/<name>/` (or `git pull --ff-only` if a clone already exists), and refreshes executor workspace metadata.
-- **remove**: deletes the entry from your `org/agents/<name>.md` frontmatter, removes the `repos/<name>/` directory, and refreshes executor workspace metadata.
-- **update**: updates the URL in your `org/agents/<name>.md` frontmatter, deletes the old clone, re-clones from the new URL, and refreshes executor workspace metadata.
+- **remove** drops only the saved key. Omit the URL. It runs no Git.
+- **update** changes only the saved URL and publishes one fresh private clone
+  exclusively. If `repos/` was missing, the complete parent is published at once.
 
-**Warning:** remove/update deletes the whole clone, including task worktrees
-inside it and all local branches. The daemon refuses before changing the
-frontmatter while any linked worktree is dirty or has commits not reachable from
-any remote-tracking ref. Push/finish or clean up worktrees first. Missing/prunable
-worktrees, missing/unreadable/cyclic Git metadata in an existing clone, and
-failed/timed-out Git checks also refuse; no force override exists. Submodule
-edits count as dirty even when local/global Git configuration hides them.
+Both require a missing checkout, even for older assignments. Never move aside,
+delete, pull over or reuse an arrival. An empty non-repository folder blocks
+recovery just as a clean clone does.
 
-When clone/pull returns a failure on add/update, HTTP 502 follows the save
-and metadata refresh. An exception during cloning can leave the saved entry
-without refreshed metadata. Inspect the saved URL and clone first. Repeating
-**add** for a saved key returns 409. If the URL is correct, restore access and
-ask the operator to run `init-agent` and check each key. For a wrong URL after
-a 502 from a failed clone, use these steps:
-
-1. Inspect the saved entry and `repos/<name>/`. Check that the leftover folder
-   has no `.git` and contains nothing you need (normally it is empty).
-2. From your workspace, remove only that leftover folder with
-   `rmdir repos/<name>` (substitute the stored repo key). `rmdir` refuses a
-   non-empty folder; inspect and preserve its contents if it refuses.
-3. Write the payload shown above with `"action": "update"`, the same `agent`
-   and `repo_name`, and the correct `url`, then invoke:
-
-   ```bash
-   happyranch manage-repo --org {ORG_SLUG} --from-file /absolute/workspace/output/<task_id>/manage-repo.json
-   ```
-
-While the leftover folder exists without `.git`, **update** and **remove** return
-409 `cannot verify linked worktrees`. Once it is gone, the worktree check passes;
-**update** saves the corrected URL and clones the repo. To abandon the saved
-entry instead, **remove** also works after deleting that leftover folder, using
-the remove payload shown above and the same command form.
+Pause direct edits to the agent definition through actual finish including
+drain after disconnect. Operators and outside tools must avoid moving,
+replacing or redirecting the workspace and generated files for both commands.
+Update also requires existing `repos/` and private staging to stay in place.
+These conditions are unenforced. Edits can be lost and writes redirected.
+Normal repository work may continue. Missing paths may appear.
 
 Session spawn stops new refresh commands at 18 seconds and running Git at
 20 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
@@ -108,14 +87,19 @@ ref or switch or reset the primary. Stop and report missing prerequisites.
 
 - `422`: invalid repo key, invalid request fields, or missing URL on add/update.
 - `404`: workspace not found, agent not found, or repo not found on remove/update.
-- `409`: duplicate repo on add, or remove/update refused by the linked-worktree
-  safety check. The refusal lists offending paths and reasons; frontmatter and
-  clone remain unchanged. A failed-clone folder without `.git` also blocks
-  update/remove; follow the recovery steps above. Existing writer/admission
-  conflicts can also return 409.
-- `502`: the frontmatter entry WAS saved but clone/pull failed. The CLI displays
-  the failure and exits non-zero; this is not a successful repository change.
+- `409` can mean duplicate add while configured or a writer conflict.
+  For update/remove, presence or uncertain absence at the final pre-save check
+  leaves settings unchanged and skips refresh. A later arrival can coexist
+  with the save even before replacement. Detected conflicts fail even after
+  safe refresh. Read the detail for a saved URL, dropped key or uncertainty.
+- `502` reports a saved entry after clone/pull returned failure and refresh
+  completed. Other errors can leave an incomplete refresh or an inserted
+  checkout whose identity could not be verified. Delivered HTTP errors exit 1.
 
-Do not automatically retry this mutation on transport errors, 5xx, or other
-failures. After an ambiguous or failed result, inspect canonical state in your
-`org/agents/<name>.md` frontmatter and `repos/<name>/.git` before acting again.
+After failure or lost delivery, inspect `org/agents/<agent-id>.md` and the
+literal `repos/<name>` path read-only. Check links and origin before acting.
+Never assume rollback or retry automatically. With verified absence, seek
+separate authorization to correct a saved URL with update or abandon the key
+with remove. Private residue alone does not block recovery. Preserve it.
+For a correct URL after access is restored, the operator can inspect and
+use `init-agent` to repair setup, checking each key.

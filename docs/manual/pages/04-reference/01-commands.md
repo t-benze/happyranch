@@ -526,12 +526,28 @@ happyranch manage-repo --org <slug> remove --agent <name> --repo-name docs
 happyranch manage-repo --org <slug> update --agent <name> --repo-name docs --url https://github.com/user/docs-v2.git
 ```
 
-An add can save the repository entry before Git fails. HTTP 502 reports
-that the entry was saved and workspace metadata refreshed. An exception
-can leave the saved entry without that refresh. Inspect both the definition
-and the clone before taking action. If the URL is correct and access was
-temporarily unavailable, restore access and use the [setup checks](#checking-repository-setup)
-with `init-agent`. Repeating a saved add returns 409.
+Use update or remove only for a configured key with a missing checkout.
+Remove drops just that entry without Git. Update saves the new URL and
+publishes a fresh clone exclusively. Neither command disposes of existing
+files. Even a clean clone or empty folder blocks recovery.
+
+Until either command finishes, including after disconnect, pause direct edits
+to the agent definition. Operators and outside tools must avoid moving,
+replacing or redirecting the workspace and generated files. For update this
+also applies to existing `repos/` and private staging. Neither condition is
+enforced. Edits can be lost and writes redirected. Normal repo work may
+continue and missing paths can appear.
+
+Presence or uncertainty at the final pre-save check gives 409 with no settings
+change. A later arrival stays untouched but a save may already be in progress.
+Read the error for a saved URL, dropped key or partial refresh. A returned
+clone/pull failure on add or update with successful refresh gives 502.
+After failure or disconnect inspect `org/agents/<agent-id>.md` and the actual
+`repos/<name>` path read-only. Avoid automatic retries and assumptions of
+rollback. Duplicate add refuses only while configured. With verified absence
+a separately authorized update or remove can recover the saved entry.
+Preserve remnants. For a correct URL after access is restored, use the
+[setup checks](#checking-repository-setup) with `init-agent`.
 
 ## Enrolling new agents
 

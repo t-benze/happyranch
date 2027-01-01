@@ -1862,6 +1862,11 @@ class PersistentWorkspaceSetup:
 
     def ensure(self, workspace: Path, agent_name: str) -> list[str]:
         """Create persistent files and return detected cloned repo names."""
+        self.ensure_files(workspace, agent_name)
+        return self.detect_repo_names(workspace)
+
+    def ensure_files(self, workspace: Path, agent_name: str) -> None:
+        """Refresh persistent files without traversing repository destinations."""
         workspace.mkdir(parents=True, exist_ok=True)
 
         # Migrate legacy recent_tasks.md → task_history.md in place so no
@@ -1904,8 +1909,6 @@ class PersistentWorkspaceSetup:
                 # Brand-new workspace: create memory/ on the new layout.
                 memory_dir.mkdir(parents=True, exist_ok=True)
                 MemoryStore(memory_dir).regenerate_index()
-
-        return self.detect_repo_names(workspace)
 
     @staticmethod
     def detect_repo_names(workspace: Path) -> list[str]:

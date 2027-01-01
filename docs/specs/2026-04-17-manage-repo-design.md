@@ -10,28 +10,40 @@ work. `agent.yaml` and a per-workspace git-pull hook are not used.
 | Action | Effect | `url` required? |
 | --- | --- | --- |
 | `add` | Save the entry, clone into `repos/<name>/` or fast-forward-pull an existing clone | yes |
-| `remove` | Check linked worktrees, delete the entry and the whole clone | no |
-| `update` | Check linked worktrees, save the URL, delete the whole old clone and re-clone | yes |
+| `remove` | Drop only the configured entry when its checkout is absent. Run no Git. | no |
+| `update` | Change only the configured URL when its checkout is absent. Publish one fresh clone. | yes |
 
-Remove/update deletes task worktrees inside the clone and every local branch.
-Before the canonical frontmatter write, existing clones are inspected with
-`git worktree list --porcelain -z`, excluding the primary. Every linked worktree
-must have empty `git status --porcelain --untracked-files=all --ignore-submodules=none` and
-`git rev-list HEAD --not --remotes` results. Detached HEAD uses the same commit
-reachability rule. Missing/prunable entries or any failed/timed-out Git check
-refuse with HTTP 409, naming paths and reasons; config and clone stay untouched.
-An absent clone directory needs no preservation check; an existing clone with
-missing, unreadable or cyclic Git metadata refuses. Explicit status options
-override local/global submodule-ignore and untracked-display configuration.
-There is no force override. All probes share 30 seconds, each subprocess at most
-5 seconds. Probes run outside the teams lock, inside read-only writer validation;
-the writer is drained before cancellation can release it. This is a sampled
-preflight, not a filesystem race fence against concurrent same-user edits.
+## Preservation and timing
 
-Remote-tracking refs are the local preservation evidence; this check does not
-fetch or prove the current remote state. The primary worktree and local branches
-not checked out in a linked worktree are outside this veto. Push/finish work or
-clean up linked worktrees before retrying deliberately.
+Both actions protect existing and new assignments alike. Any entry at
+`repos/<name>` blocks recovery, including a clean checkout, an empty folder,
+a file or a broken link. No worktree scan can authorize disposal. This protects
+primary changes, unused branches and linked worktrees regardless of reachability.
+
+Supported writers serialize validation, save, physical work, cancellation drain
+and reconciliation. The teams lock and profile checks still guard the canonical
+write. Check the literal workspace, parent and destination early and again inside
+the canonical fence immediately before creating the temporary definition.
+Presence, redirection or uncertainty at that last check means HTTP 409 with the
+path, reason and inspection guidance. No temporary definition, save or refresh
+takes place. The existing writer audit and fence reconciliation still apply.
+
+An absence check reserves nothing. Even before replacement a later arrival can
+coexist with the save. Never adopt, pull into, displace, overwrite or remove it.
+Update clones privately on the destination filesystem, checks the binding and
+origin, then makes one atomic exclusive claim. With an identified real parent
+the claim is for the key alone. With no parent the claim publishes the complete
+`repos/` tree containing that clone. Even an empty racing parent wins against
+a later claim. There is no nested or replacing fallback. Verify parent, clone
+identity and origin before reporting delivery. Keep ambiguous private work.
+
+Until actual finish, including drain after a disconnect, operators must pause
+direct definition edits for either command. Operators and outside tools must
+also avoid moving, replacing or redirecting the workspace and generated files
+for both commands, plus existing `repos/` and private staging for update only.
+Neither condition is enforced. Edits may be lost and writes redirected.
+Normal repository work may continue. Neither a missing parent nor the checkout
+has to remain absent.
 
 ## Daemon route
 
@@ -52,16 +64,22 @@ Success is `200 {"ok": true}`. Errors use a JSON `detail` field:
 | Workspace or agent missing | 404 |
 | Remove/update of an unconfigured repo | 404 |
 | Duplicate add | 409 |
-| Unsafe/unverifiable linked worktree, or existing writer/admission conflict | 409 |
-| Clone or pull returns `False` after save and metadata refresh completes | 502 |
+| Occupied or uncertain path, detected delivery conflict or existing writer/admission conflict | 409 |
+| Clone or pull returns `False` after save and metadata refresh completes without conflict | 502 |
 
-A nonzero `git pull --ff-only` exit returns `False` from `clone_repo`, with stderr
-logged. A failed clone/pull marks the existing native disposition uncertain.
-The frontmatter remains saved; workspace reconciliation finishes under
-`_finish_consumer_write` before the HTTP 502 propagates. Its detail explicitly
-says the frontmatter entry WAS saved but clone/pull failed. The CLI prints that
-failure and exits 1. An exception escaping the clone step after save skips
-that refresh and the defined 502 response.
+A detected late conflict prevents success even after a safe refresh. Reload and
+validate the current assignment for provisioning and generation. Stop obsolete
+or unsafe work on detection. Refresh history, memory, the instruction pair and
+applicable provider settings when safe and reachable, without scanning an
+arrival. A missing agent still gives 404 on reload. A clone may be unpublished
+or already inserted but unverified. Check the detail for the saved URL or
+dropped key, completed work and partial or uncertain effects.
+
+Add retains `git pull --ff-only` on the existing checkout's configured upstream,
+which may differ from the submitted URL. A returned clone or pull failure marks
+the writer uncertain. HTTP 502 reports that the entry was saved and refresh
+completed. An earlier error or escaping exception can leave partial effects
+without this response. Delivered HTTP errors exit 1 without a CLI success line.
 
 Init marks a returned `False` uncertain, emits `repo_failed` with the key
 and continues. Successful workspace bootstrap and marker validation can
@@ -76,25 +94,14 @@ Both failures retain the agent. Repair with `init-agent` after inspection.
 Clean writers settle. Partial or exceptional effects leave the original
 writer unknown, even after a separate successful repair.
 
-After failed/ambiguous transport or a failure response, inspect canonical
-frontmatter and `repos/<name>/.git` before acting again. Never automatically
-retry the mutation. Re-add returns 409 because the entry is already saved.
-After a 502 from a failed clone, recover from a bad URL as follows:
-
-1. Check that the leftover `repos/<name>/` folder has no `.git` and contains
-   nothing you need (normally it is empty).
-2. From the agent workspace, remove only that leftover folder with
-   `rmdir repos/<name>` (substitute the stored repo key). This refuses a
-   non-empty folder; inspect and preserve its contents if it refuses.
-3. Use a CLI/skill payload with `action` set to `update`, the same
-   `agent` and `repo_name`, and the correct `url`, then run the single-line
-   `happyranch manage-repo --org {ORG_SLUG} --from-file /absolute/workspace/output/<task_id>/manage-repo.json`.
-
-While that folder exists without `.git`, update and remove return 409
-`cannot verify linked worktrees`. Once the folder is gone, the worktree check
-passes, update saves the corrected URL and the clone runs. Remove also works
-after deleting the leftover folder, if the intent is to remove the saved entry;
-use the same command form with a remove payload.
+After failure or missing delivery, inspect the current definition and the
+literal workspace path read-only, including links, actual checkout origin and
+any private residue. Never infer rollback or retry automatically. Duplicate
+add returns 409 only while the key remains configured. With independently
+verified absence a separately authorized update may correct a saved URL or
+remove may abandon that entry. Private residue alone does not block recovery.
+An empty remnant is distinct from a clone but still blocks either command.
+Neither result authorizes disposal.
 
 ## CLI and skill
 
@@ -125,21 +132,17 @@ They are implementation context, not additional repo-mutation steps.
 
 ## Verification
 
-`python -B -m unittest scripts.test_manage_repo -v` drives the actual handler via
-in-process HTTP, real disposable Git repos and the CLI error path. It covers
-both remove/update refusals before config writes (dirty/untracked, local-only
-commits including detached HEAD, configured hidden submodule edits, missing
-worktree/Git metadata, cyclic/dangling metadata and Git failures), clean pushed
-worktrees, failed pull returns, and failed clone/pull HTTP/CLI results. Writer
-and metadata bootstrap are isolated test dependencies; the real drained-write
-helper and canonical file writes execute. No live daemon or retired units run.
+`python -B -m unittest scripts.test_manage_repo -v` exercises disposable Git
+repositories and the handler. The recovery cases also drive the real CLI and
+authenticated in-process API with the profile coordinator, generated files
+and SQLite audit. Controlled races cover the save boundary, both exclusive
+claims, competing arrivals, cancellation and terminal acknowledgement. Point
+observations cannot prove continuous exclusion or actual network delivery.
 
 The [active enrollment check](../operations/local-ci.md#active-agent-enrollment-thr-423)
-also exercises init, enrollment, repair and add with real writer admission,
-workspace generation and independent SQLite reads.
+covers init, enrollment, repair and add.
 
 ## Out of scope
 
-Batch operations, force deletion, remote fetch during preservation checks,
-protection of primary-worktree changes or unused local branches, and changes to
-active enrollment success responses.
+Batch operations, checkout disposal, automatic retry, launch behavior and
+changes to active enrollment success responses.

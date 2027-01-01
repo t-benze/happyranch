@@ -4904,38 +4904,34 @@ existing nonzero exit and error output.
 
 ### Repository mutation verification
 
-Repo remove/update deletes the whole clone and its local branches/task worktrees.
-Before saving frontmatter, linked worktrees must be clean and their HEAD commits
-reachable from a remote-tracking ref; missing/prunable entries and failed or
-expired Git probes return 409 with paths/reasons, leaving config and clone intact.
-An existing clone with missing, unreadable or cyclic Git metadata also refuses;
-an absent clone directory can proceed. Submodule edits count as dirty despite
-local/global ignore settings.
-When add/update clone or pull returns `False`, the route returns 502 after
-saving frontmatter and refreshing metadata. The CLI displays the saved-state
-warning and exits 1. An exception escaping the clone step can leave the
-saved entry without a metadata refresh or that warning.
-Inspect `org/agents/<agent-id>.md` and `repos/<name>/.git` after a failed or
-ambiguous result. Re-add returns 409 because the entry is already saved; there
-is no automatic mutation retry. After a 502 from a failed clone:
+For old and new assignments, update and remove require a configured key
+and a genuinely missing checkout. Remove drops only that key without Git.
+Update saves the URL and clones once privately. It publishes exclusively,
+claiming the entire prepared parent if `repos/` was missing. Even an empty
+outside winner stays untouched. Add retains its existing clone or fast-forward
+behavior on the checkout's own upstream.
 
-1. Check that the leftover `repos/<name>/` folder has no `.git` and contains
-   nothing you need (normally it is empty).
-2. From the agent workspace, remove only that leftover folder with
-   `rmdir repos/<name>` (substitute the stored repo key). This refuses a
-   non-empty folder; inspect and preserve its contents if it refuses.
-3. Write the manage-repo JSON payload with `action` set to `update`, your
-   permanent `agent` ID, the same `repo_name` and the correct `url`, then invoke:
+Pause direct agent definition edits through actual finish, including drain
+after a disconnect. Operators and outside tools must keep the workspace and
+generated paths in place without replacement or redirection on both commands.
+Update also requires this for existing `repos/` and private staging. These
+conditions are unenforced. Edits may be lost and writes redirected. Ordinary
+repo work may continue and missing paths can appear.
 
-   ```bash
-   happyranch manage-repo --org {ORG_SLUG} --from-file /absolute/workspace/output/<task_id>/manage-repo.json
-   ```
+Presence (even clean or empty), redirection or uncertainty at the final check
+immediately before saving gives 409 with no settings change or refresh. A later
+arrival can coexist with the save even before file replacement. Detected
+conflicts still fail after a safe fresh refresh. A checkout may be inserted
+but unverified. A returned clone/pull failure with completed refresh gives
+a saved-entry 502. Earlier errors and exceptions can leave partial results.
+Delivered HTTP errors exit 1 without success.
 
-While the leftover folder exists without `.git`, update and remove return 409
-`cannot verify linked worktrees`. Once it is gone, the worktree check passes,
-update saves the corrected URL and the clone runs. Remove also works after
-deleting that leftover folder: use the same command with `action` set to
-`remove` and the same `agent` and `repo_name` to remove the saved entry instead.
+After failure or disconnect inspect `org/agents/<agent-id>.md` and the actual
+`repos/<name>` path read-only, including links and origin. Never assume rollback
+or retry automatically. Duplicate add refuses only while configured. With
+verified absence, a separately authorized update can correct a bad URL or
+remove can abandon the entry. Isolated staging residue alone does not block
+recovery. Preserve all arrivals and remnants, including empty folders.
 
 Run focused in-process HTTP/CLI checks with real disposable Git clones:
 
@@ -4943,9 +4939,9 @@ Run focused in-process HTTP/CLI checks with real disposable Git clones:
 python -B -m unittest scripts.test_manage_repo -v
 ```
 
-This standalone selection covers repo preservation, failed pull/clone receipts,
-and CLI failure exits. It does not launch a daemon or collect the retired Python
-unit suite. Retained skill-platform coverage uses explicit file selectors:
+The standalone selection includes authenticated CLI delivery, preservation,
+exclusive publication, refresh and writer settlement. It starts no daemon
+and does not collect the retired Python unit suite. Retained skill-platform coverage uses explicit file selectors:
 
 ```bash
 uv run --frozen pytest tests/test_skill_cutover_completeness.py tests/test_system_contract_materialization.py tests/test_thr070_skill_freshness.py -v --tb=short

@@ -12,7 +12,7 @@ import re
 import shutil
 import tempfile
 import time
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -63,9 +63,10 @@ from runtime.models import (
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import load_org_config
-from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, validate_repo_key
+from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, render_agent_text, validate_repo_key
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.orchestrator.context_builder import ContextBuilder
+from runtime.orchestrator.repo_recovery import RecoveryConflict, RepoRecovery
 from runtime.orchestrator.agent_setup import provision_active_agent
 from runtime.orchestrator.workspace_adapters import (
     bash_allow_prefixes_for_agent,
@@ -651,133 +652,91 @@ async def manage_repo(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     paths = OrgPaths(root=org.root)
     workspace = paths.workspaces_dir / agent_name
-    if not workspace.exists():
+    if not workspace.exists() and (body.action == RepoAction.add or not workspace.is_symlink()):
         raise HTTPException(status_code=404, detail=f"workspace {agent_name!r} not found")
 
     if body.action in (RepoAction.add, RepoAction.update) and not body.url:
         raise HTTPException(status_code=422, detail=f"url required for {body.action!r}")
 
     await admit_async(org.root, body.repo_name, body.url)
-    def check_linked_worktrees() -> None:
-        import subprocess
-        import time
+    recovery: RepoRecovery | None = None
+    initial = None
+    source = None
+    active_path = paths.agents_dir / f"{agent_name}.md"
+    key = body.repo_name
+    inspection = (f"Inspect org/agents/{agent_name}.md and {workspace / 'repos' / key} "
+                  "read-only before any further action")
 
-        repo_dir = workspace / "repos" / body.repo_name
-        deadline = time.monotonic() + 30
+    def refuse(reason: str) -> HTTPException:
+        return HTTPException(409, f"repo {key!r}: {reason}. Settings unchanged by this request. {inspection}.")
 
-        def git_at(path: Path, *args: str) -> str:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("worktree check budget exhausted")
-            result = subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(path), *args], capture_output=True,
-                text=True, timeout=min(5, remaining), check=True,
-            )
-            if time.monotonic() >= deadline:
-                raise TimeoutError("worktree check budget exhausted")
-            return result.stdout
-
-        problems: list[str] = []
+    def validate_absence() -> RepoRecovery:
         try:
-            try:
-                repo_dir.lstat()
-            except FileNotFoundError:
-                return  # No clone directory remains to protect.
-            # Existing clones with missing/unreadable/cyclic metadata cannot
-            # establish safety. Path.exists() would hide these lookup errors.
-            (repo_dir / ".git").stat()
-            records = git_at(repo_dir, "worktree", "list", "--porcelain", "-z").split("\0\0")
-            entries = [record.split("\0") for record in records if record]
-            if not entries or entries[0][0] != f"worktree {repo_dir.resolve()}":
-                raise ValueError("missing or unexpected primary worktree entry")
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=f"{repo_dir}: cannot verify linked worktrees ({type(exc).__name__})",
-            ) from exc
-        for entry in entries[1:]:
-            if not entry[0].startswith("worktree "):
-                problems.append(f"{repo_dir}: malformed linked worktree entry")
-                continue
-            linked = Path(entry[0].removeprefix("worktree "))
-            if not linked.is_dir() or any(field.startswith("prunable") for field in entry):
-                problems.append(f"{linked}: missing or prunable worktree; cannot verify safety")
-                continue
-            for args, reason in (
-                (("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"),
-                 "uncommitted or untracked changes"),
-                (("rev-list", "HEAD", "--not", "--remotes"), "commits not reachable from any remote-tracking ref"),
-            ):
-                try:
-                    if git_at(linked, *args).strip():
-                        problems.append(f"{linked}: {reason}")
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    problems.append(f"{linked}: git {args[0]} check failed ({type(exc).__name__})")
-        if problems:
-            raise HTTPException(status_code=409, detail="Cannot delete clone: " + "; ".join(problems))
+            return RepoRecovery(workspace, key)
+        except RecoveryConflict as exc:
+            raise refuse(str(exc)) from exc
+        except OSError as exc:
+            raise refuse("cannot establish checkout absence") from exc
 
     async with _consumer_writer_interval(
         org, publisher="manage_repo", consumer=agent_name, preserve=True,
     ) as authority_change:
-        # Read-only Git probes run before canonical writes, outside teams_lock.
-        # The ordinary validation below still checks a fresh canonical definition.
-        if body.action in (RepoAction.remove, RepoAction.update):
+        if body.action != RepoAction.add:
             with authority_change.validation():
-                current = prompt_loader.load_agent(paths, agent_name)
-                if current is not None and body.repo_name in current.repos:
-                    await _finish_consumer_write(asyncio.to_thread(check_linked_worktrees))
+                initial = prompt_loader.load_agent_with_revision(paths, agent_name)
+                if initial is not None and key in initial[0].repos:
+                    source = active_path.stat()
+                    recovery = await _finish_consumer_write(asyncio.to_thread(validate_absence))
         async with org.teams_lock:
             with authority_change.validation():
                 ctx = ContextBuilder(org.settings, paths, slug=org.slug)
-                agent_def = prompt_loader.load_agent(paths, agent_name)
-                if agent_def is None:
+                loaded = prompt_loader.load_agent_with_revision(paths, agent_name)
+                if loaded is None:
                     raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-
-                # THR-095: persist repos to org/agents/<name>.md frontmatter ONLY
-                # (single source of truth).  agent.yaml is no longer the repo store.
-                from runtime.orchestrator.agent_def import render_agent_text
+                agent_def, revision = loaded
                 new_repos = dict(agent_def.repos)
-
                 if body.action == RepoAction.add:
-                    if body.repo_name in new_repos:
-                        raise HTTPException(status_code=409, detail=f"repo {body.repo_name!r} already exists")
-                    new_repos[body.repo_name] = body.url
-                elif body.action == RepoAction.remove:
-                    if body.repo_name not in new_repos:
-                        raise HTTPException(status_code=404, detail=f"repo {body.repo_name!r} not found")
-                    del new_repos[body.repo_name]
-                elif body.action == RepoAction.update:
-                    if body.repo_name not in new_repos:
-                        raise HTTPException(status_code=404, detail=f"repo {body.repo_name!r} not found")
-                    new_repos[body.repo_name] = body.url
+                    if key in new_repos:
+                        raise HTTPException(status_code=409, detail=f"repo {key!r} already exists")
+                    new_repos[key] = body.url
+                else:
+                    if key not in new_repos:
+                        raise HTTPException(status_code=404, detail=f"repo {key!r} not found")
+                    if recovery is None or initial != loaded:
+                        raise refuse("agent definition changed during validation")
+                    if body.action == RepoAction.remove:
+                        del new_repos[key]
+                    else:
+                        new_repos[key] = body.url
 
                 admit(org.root, new_repos)
                 agent_definition(org.root, agent_def)
-                # Atomic write the updated .md
-                updated = AgentDef(
-                    name=agent_def.name,
-                    team=agent_def.team,
-                    role=agent_def.role,
-                    executor=agent_def.executor,
-                    allow_rules=agent_def.allow_rules,
-                    repos=new_repos,
-                    enrolled_by=agent_def.enrolled_by,
-                    enrolled_at_task=agent_def.enrolled_at_task,
-                    enrolled_at=agent_def.enrolled_at,
-                    system_prompt=agent_def.system_prompt,
-                    description=agent_def.description,
-                    model=agent_def.model,
-                    reasoning_effort=agent_def.reasoning_effort,
-                    model_provider=agent_def.model_provider,
-                )
+                rendered = render_agent_text(replace(agent_def, repos=new_repos))
+
+            def check_revision() -> None:
+                if (prompt_loader.agent_revision(paths, agent_name) != revision
+                        or not os.path.samestat(source, active_path.stat())):
+                    raise refuse("agent definition changed before save")
+
             with authority_change.canonical_change():
-                active_path = paths.agents_dir / f"{agent_name}.md"
+                if recovery is not None:
+                    check_revision()
+                    # The coordinator and profile checks can take time. This is the
+                    # last physical lookup before the first file effect, not a lease.
+                    try:
+                        recovery.check_path()
+                    except RecoveryConflict as exc:
+                        raise refuse(str(exc)) from exc
+                    except OSError as exc:
+                        raise refuse("cannot establish checkout absence") from exc
                 fd, tmp = tempfile.mkstemp(
                     prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
                 )
                 try:
                     with os.fdopen(fd, "w") as fh:
-                        fh.write(render_agent_text(updated))
+                        fh.write(rendered)
+                    if recovery is not None:
+                        check_revision()
                     os.replace(tmp, active_path)
                 except Exception:
                     try:
@@ -786,50 +745,79 @@ async def manage_repo(
                         pass
                     raise
 
-        async def finish_write() -> dict:
-            # Keep reconciliation inside the drained writer even on clone failure.
-            clone_failed = False
-            if body.action == RepoAction.add:
-                cloned = await asyncio.to_thread(ctx.clone_repo, workspace, body.repo_name, body.url)
-                if not cloned:
-                    authority_change.native_disposition.uncertain = True
-                    clone_failed = True
-            elif body.action == RepoAction.remove:
-                repo_dir = workspace / "repos" / body.repo_name
-                if repo_dir.exists():
-                    shutil.rmtree(repo_dir)
-            elif body.action == RepoAction.update:
-                repo_dir = workspace / "repos" / body.repo_name
-                if repo_dir.exists():
-                    shutil.rmtree(repo_dir)
-                cloned = await asyncio.to_thread(ctx.clone_repo, workspace, body.repo_name, body.url)
-                if not cloned:
-                    authority_change.native_disposition.uncertain = True
-                    clone_failed = True
-
-            # clone_repo can yield to the event loop.  Bootstrap from a fresh
-            # canonical snapshot afterwards so an accepted whole-definition update
-            # is not overwritten in workspace inputs (and a removed agent is not
-            # resurrected).  This capture does not serialize workspace generation
-            # against arbitrary later writes or external same-UID/multiprocess edits.
+        def current() -> AgentDef:
             fresh = prompt_loader.load_agent(paths, agent_name)
             if fresh is None:
                 raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
             agent_definition(org.root, fresh)
-            await asyncio.to_thread(
-                ctx.ensure_workspace_ready, workspace, agent_name, fresh.system_prompt,
-                provider=fresh.executor,
-            )
-            if clone_failed:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"repo {body.repo_name!r}: frontmatter entry WAS saved but "
-                           "clone/pull failed; inspect canonical config and repos/<name>/.git "
-                           "before acting again",
+            return fresh
+
+        async def finish_write() -> dict:
+            if body.action == RepoAction.add:
+                cloned = await asyncio.to_thread(ctx.clone_repo, workspace, key, body.url)
+                if not cloned:
+                    authority_change.native_disposition.uncertain = True
+                fresh = current()
+                await asyncio.to_thread(
+                    ctx.ensure_workspace_ready, workspace, agent_name, fresh.system_prompt,
+                    provider=fresh.executor,
                 )
-            return {"ok": True}
+                if not cloned:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"repo {key!r}: frontmatter entry WAS saved but "
+                               "clone/pull failed; inspect canonical config and repos/<name>/.git "
+                               "before acting again",
+                    )
+                return {"ok": True}
+
+            assert recovery is not None
+            saved = ("frontmatter entry WAS saved with the requested URL"
+                     if body.action == RepoAction.update else "entry was dropped from frontmatter")
+
+            def failure(reason: str, status: int = 409) -> HTTPException:
+                authority_change.native_disposition.uncertain = True
+                return HTTPException(status, f"repo {key!r}: {saved}. {reason}. "
+                                     f"{recovery.delivery}. {recovery.refresh}. {inspection}.")
+
+            def bound() -> AgentDef:
+                fresh = current()
+                if (fresh.repos.get(key) != new_repos.get(key)
+                        or fresh.team != agent_def.team or fresh.role != agent_def.role
+                        or fresh.enrolled_at != agent_def.enrolled_at):
+                    raise failure("repository assignment changed after save")
+                return fresh
+
+            cloned = True
+            with ExitStack() as pins:
+                try:
+                    if body.action == RepoAction.update:
+                        try:
+                            cloned = await asyncio.to_thread(recovery.provision, pins, body.url, bound)
+                        except RecoveryConflict as exc:
+                            recovery.problem = str(exc)
+                        if not cloned or recovery.problem:
+                            authority_change.native_disposition.uncertain = True
+                    recovery.observe()
+                    refreshed = await asyncio.to_thread(recovery.refresh_inputs, ctx, bound)
+                    if bound() != refreshed:
+                        raise RecoveryConflict("definition changed after refresh, generated files may be stale")
+                    recovery.observe()
+                except RecoveryConflict as exc:
+                    reason = f"{recovery.problem}. {exc}" if recovery.problem else str(exc)
+                    raise failure(reason) from exc
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        raise failure(str(exc.detail), 404) from exc
+                    raise
+                if recovery.problem:
+                    raise failure(recovery.problem)
+                if not cloned:
+                    raise failure("clone/pull failed", 502)
+                return {"ok": True}
 
         return await _finish_consumer_write(finish_write())
+
 
 def _publish_active_agent(org: OrgState, paths: OrgPaths, agent: AgentDef,
                           authority_change: Any, *, display_name: str | None = None) -> None:

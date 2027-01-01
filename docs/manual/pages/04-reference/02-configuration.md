@@ -52,7 +52,7 @@ repos:
 
 `executor` is a registered executor profile name. Built-in profiles are `claude`, `codex`, `opencode`, and `pi`; a custom profile is valid only when its explicit `command_adapter_id: custom-adapter:<id>` binding resolves to a registered, conformance-passed, founder-approved adapter. If omitted, `executor` defaults to `claude`.
 
-Repos are cloned into the agent's workspace (`repos/<name>/`) by `happyranch init-agent`, active creation/enrollment, and `manage-repo add/update`. Session launch attempts a best-effort fast-forward of existing clones. It leaves missing clones for explicit provisioning.
+Explicit init, active creation/enrollment and `manage-repo add` provision repositories. With a configured key and verified absence, update saves a corrected URL and publishes a fresh clone exclusively. Remove drops only the key without Git. Session launch attempts a best-effort fast-forward of existing clones. It leaves missing clones for explicit provisioning.
 
 A ready workspace or successful refresh does not verify source. For requested source, agents check the authorized key, literal and effective origin, and full ref or exact pin as described in `make-worktree`. They use verified full commit IDs, recheck current tips and report missing prerequisites. File reads need no checkout. Edits require a guarded worktree.
 
@@ -266,6 +266,6 @@ Each agent runs in its own persistent workspace inside the org directory. After 
 - `.agents/skills/` (Codex/opencode/Pi) — shared skills tree
 - `opencode.json` (opencode only) — `permission.bash` map
 - Pi has no HappyRanch-managed sandbox or permission file; use external containment for Pi-backed agents when command/tool restriction matters.
-- `repos/<name>/` — clones of the repositories declared in `org/agents/<name>.md` frontmatter (`AgentDef.repos`); provisioned by init/enrollment/manage-repo, eligible for best-effort refresh at session spawn
+- `repos/<name>/` holds a checkout for a key in `AgentDef.repos`. Even an empty folder or uncertain absence at the final pre-save check blocks update and remove with 409. An arrival after that check stays untouched and the entry may change. Inspect both states read-only after failure. See [Managing repos](01-commands.md#managing-repos) for the required pause on direct edits and path changes through completion.
 - `memory/` — agent-written insights from past tasks, one file per entry (`MEM-NNN-<slug>.md`) with YAML frontmatter. A regenerated `_index.md` is inlined into the bootstrap doc. Write via `happyranch memory add --from-file <path>`; read via `happyranch memory list|get|search`; promote durable cross-agent rules to the shared KB via `happyranch memory promote <MEM-NNN> --kb-slug <slug>`. Workspaces created before this layout existed continue to use a flat `learnings.md`; the founder runs a one-shot migration task to switch a workspace over.
 - `task_history.md` — rolling per-agent task history
