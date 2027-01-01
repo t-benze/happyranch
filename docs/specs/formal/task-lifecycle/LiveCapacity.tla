@@ -1,6 +1,6 @@
 --------------------------- MODULE LiveCapacity ---------------------------
 EXTENDS Naturals, FiniteSets
-CONSTANTS SplitPublish, SkipGrantCheck, DropOnRefusal, StallOnHeld, DropRetryIdentity
+CONSTANTS SplitPublish, SkipGrantCheck, DropOnRefusal, StallOnHeld, DropRetryIdentity, DropRetryWake
 
 \* Five running tasks and five other leases remain. Three more tasks can
 \* dequeue, wait, run and spend one retry. Either whole pair fits only six.
@@ -22,25 +22,29 @@ Init ==
     /\ worker = "idle"
     /\ held = {}
 
+\* A parked pump still owns its warmed runner.
+Wake == worker' = IF worker = "parked" THEN "ready" ELSE worker
+
 \* Two different holds may arrive after their respective dequeues.
 ChangeHold ==
     /\ ~stopped
     /\ \E i \in {"b", "c"} : held' = IF i \in held THEN held \ {i} ELSE held \cup {i}
-    /\ UNCHANGED <<pair, target, stage, phase, spent, stopped, worker>>
+    /\ Wake /\ UNCHANGED <<pair, target, stage, phase, spent, stopped>>
 
 Publish ==
     /\ stage = "saving" /\ ~stopped
     /\ pair' = IF SplitPublish THEN <<8, 13>> ELSE target
     /\ stage' = IF SplitPublish THEN "mixed" ELSE "saved"
-    /\ UNCHANGED <<target, phase, spent, stopped, worker, held>>
+    /\ Wake /\ UNCHANGED <<target, phase, spent, stopped, held>>
 
 Complete ==
     /\ stage = "mixed" /\ pair' = target /\ stage' = "saved"
-    /\ UNCHANGED <<target, phase, spent, stopped, worker, held>>
+    /\ Wake /\ UNCHANGED <<target, phase, spent, stopped, held>>
 
 Move(i, dest) ==
     /\ phase' = [phase EXCEPT ![i] = dest]
-    /\ UNCHANGED <<pair, target, stage, stopped, worker, held>>
+    /\ IF dest = "done" THEN Wake ELSE UNCHANGED worker
+    /\ UNCHANGED <<pair, target, stage, stopped, held>>
 
 \* Scale six speculative positions to one, with one possible replacement.
 \* B before C before A. A may be rediscovered. A third handoff cannot
@@ -57,7 +61,7 @@ Speculate == Cardinality(Ahead) < 1 + (IF WaitingHeld # {} /\ HostRoom THEN 1 EL
 Recognized(i) == i \notin spent \/ ~DropRetryIdentity
 Handoff(i) == ~StallOnHeld /\ HostRoom /\ Ahead = WaitingHeld /\ Recognized(i)
 Room(i) ==
-    /\ ~stopped /\ phase[i] = "queued" /\ ~Covered(i) /\ First(i)
+    /\ ~stopped /\ worker # "parked" /\ phase[i] \in {"queued", "due"} /\ ~Covered(i) /\ First(i)
     /\ Cardinality(Busy) + 5 < pair[1]
     /\ Speculate \/ Handoff(i)
 
@@ -92,11 +96,31 @@ Reenter(i) ==
     /\ ~stopped /\ phase[i] = "sleep"
     /\ Move(i, "wait") /\ UNCHANGED spent
 
-\* Interruption during backoff, followed by discovery when due. Keep the
-\* same owner and spent budget. Only the last delivery can rejoin the tail.
+\* Interruption during backoff. Only the last delivery can rejoin the
+\* tail, either due or early. Both retain the same owner and spent budget.
 Rediscover ==
     /\ ~stopped /\ phase["a"] = "sleep"
-    /\ Move("a", "queued") /\ UNCHANGED spent
+    /\ (Move("a", "queued") \/ Move("a", "early")) /\ UNCHANGED spent
+
+\* Successful warmup and an inconclusive read in the confirmed-only turn.
+ReadEarly ==
+    /\ ~stopped /\ phase["a"] = "early" /\ worker # "parked"
+    /\ WaitingHeld = {"b", "c"} /\ HostRoom /\ Cardinality(Busy) + 5 < pair[1]
+    /\ worker' = "parked"
+    /\ UNCHANGED <<pair, target, stage, phase, spent, stopped, held>>
+
+\* Time alone does not wake the pump. "due" is still pending, awaiting
+\* rediscovery. With an awake pump the next selection can already see it.
+Deadline ==
+    /\ ~stopped /\ phase["a"] = "early"
+    /\ Move("a", IF worker = "parked" THEN "due" ELSE "queued")
+    /\ UNCHANGED spent
+
+NotifyPending ==
+    /\ ~stopped /\ phase["a"] = "due"
+    /\ phase' = [phase EXCEPT !["a"] = "queued"]
+    /\ IF DropRetryWake THEN UNCHANGED worker ELSE Wake
+    /\ UNCHANGED <<pair, target, stage, spent, stopped, held>>
 
 Retire(i) ==
     /\ phase[i] \notin {"done", "unknown"}
@@ -106,7 +130,8 @@ Stop ==
     /\ ~stopped /\ stopped' = TRUE
     /\ UNCHANGED <<pair, target, stage, phase, spent, worker, held>>
 
-Next == Rediscover \/ ChangeHold \/ Publish \/ Complete \/ Stop \/
+Next == Rediscover \/ ReadEarly \/ Deadline \/ NotifyPending \/
+    ChangeHold \/ Publish \/ Complete \/ Stop \/
     (\E i \in Ids : Start(i) \/ Dequeue(i) \/ Uncertain(i) \/ Grant(i) \/ Failed429(i) \/ Reenter(i) \/ Retire(i))
 Spec == Init /\ [][Next]_vars
 NoSeventhGrant == Cardinality(Running) <= 1

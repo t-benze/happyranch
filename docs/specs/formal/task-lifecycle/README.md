@@ -19,8 +19,8 @@ retry against either direction of the 6/13 and 8/11 change. `Publish` is the
 admission condition update after saving. `Dequeue` and `Grant` read that pair.
 `Failed429` releases the lease while retaining worker ownership.
 
-The pump has one idle, ready or refused startup state. A refused start
-leaves the original item queued. An uncertain submission stays busy and
+The pump can be idle, ready, refused at startup or parked with a warmed
+runner. A refused start leaves the original item queued. An uncertain submission stays busy and
 owned. The queue order is `b`, `c`, `a`. Independent holds can arrive
 before or after either of the first two dequeues. At 8/11 there are
 three task places and one free host place. Scaling six speculative
@@ -32,23 +32,31 @@ dequeue and grant. `NoScopedStall` checks that eligible startup or
 dequeue is enabled with actual room and covered predecessors.
 
 After a failed attempt, `Rediscover` can return the last owner to the
-queue when due, retaining its spent budget. In that state the confirmed
-turn requires recognition of the original delivery. In a scratch copy of
-`capacity-current.cfg`, setting only `DropRetryIdentity = TRUE` violates
-`NoScopedStall` after rediscovery at 8/11 with both predecessors held
-(11,384 distinct states, depth 12, exit 12).
+queue early or when due, retaining its spent budget. At 8/11 with both
+predecessors waiting under holds, `ReadEarly` models successful warmup
+and a read before eligibility. The pump parks with the runner. `Deadline`
+changes eligibility without waking it. `NotifyPending` models discovery
+of the same pending delivery after the deadline. It wakes the pump for
+another selection. The model abstracts speculation on early deliveries.
+
+In separate scratch copies of `capacity-current.cfg`, setting only
+`DropRetryWake = TRUE` leaves the pump parked after `NotifyPending`
+and violates `NoScopedStall` (22,373 distinct states, depth 15, exit 12).
+Setting only `DropRetryIdentity = TRUE` violates the same invariant
+after already-due rediscovery (11,812 distinct, depth 12, exit 12).
 
 The model checks step availability for three IDs and one confirmed turn.
 It abstracts the owner check. The retained retry cases in
 `scripts/test_daemon_capacity.py` exercise the queued metadata, journal,
-executable entry and retirement. Scope freshness, wake delivery, cancellation
-timing, cleanup, disk and audit also require execution evidence.
+early read, sweep, direct and resume wakes, executable entry and retirement.
+Scope freshness, wake delivery, cancellation timing, cleanup, disk and
+audit also require execution evidence.
 
-Pinned TLC 2.19 checked `capacity-current.cfg` with exit 0, 165,066
-generated states, 35,904 distinct and depth 26. With only the confirmed
+Pinned TLC 2.19 checked `capacity-current.cfg` with exit 0, 199,772
+generated states, 42,368 distinct and depth 26. With only the confirmed
 turn disabled, `capacity-stall.cfg` reached two held waits and a queued
 `a` at 8/11 (`NoScopedStall`, 1,682 distinct, depth 7, exit 12).
-`capacity-split.cfg` (2,663 distinct) and `capacity-skip.cfg` (2,821
+`capacity-split.cfg` (2,666 distinct) and `capacity-skip.cfg` (2,828
 distinct) exited 12 at depth 8 with a seventh grant when publication
 splits or the task check at grant is omitted. In a scratch copy of the
 current config, setting `DropOnRefusal = TRUE` violated `KeepPending`

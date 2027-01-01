@@ -123,6 +123,17 @@ owner under the writer. Lookup cannot adopt, settle or change the journal.
 Sequential logical keys, passive owners, recovery and callback consumption
 retain their existing dispatch paths.
 
+A retry can be pending before `not_before`. Time passing alone does
+not wake a parked pump. When a bounded producer rediscovers a pending
+key, including on a periodic sweep or direct resume, the queue still
+returns false without invoking the publisher. It coalesces notifications
+into at most one outstanding rediscovery callback on the pump's loop.
+The event stays set across an in-flight read until the next selection.
+The first pass covers deliveries queued before startup. A reservation
+alone and a stopped queue produce no signal. The wake supplies no
+publication receipt, generation acknowledgment or authority to launch.
+The original tuple, position and count survive until removal.
+
 Selection checks the current coverage, available preparation mode, pair
 and queue item again at removal. Only the selected item ends pending
 suppression. If the identity cannot be established within a narrow scope,

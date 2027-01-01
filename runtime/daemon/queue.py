@@ -192,6 +192,7 @@ class TaskQueue:
         )
         self._worker_tasks: list[asyncio.Task] = []
         self._ready = asyncio.Event()
+        self._rediscovery_scheduled = False
         self._workers: AdmissionController | None = None
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
@@ -335,12 +336,31 @@ class TaskQueue:
                     "task queue is stopping; refusing %s/%s", slug, task_id,
                 )
                 return False
-            if self._pending_counts[key] or key in self._admission_reservations:
+            if self._pending_counts[key]:
+                # The original delivery may now be due. Refuse the duplicate
+                # as before, but let the pump re-read eligibility. Before
+                # startup the pump's first pass already covers pending work.
+                if self._worker_tasks and not self._rediscovery_scheduled:
+                    loop = self._worker_tasks[0].get_loop()
+                    try:
+                        loop.call_soon_threadsafe(self._notify_rediscovery)
+                    except RuntimeError:
+                        logger.exception("task pump rediscovery wake failed")
+                    else:
+                        self._rediscovery_scheduled = True
+                return False
+            if key in self._admission_reservations:
                 return False
             self._admission_reservations.add(key)
             if track_put:
                 self._native_publication_puts[key] = False
             return True
+
+    def _notify_rediscovery(self) -> None:
+        with self._admission_lock:
+            self._rediscovery_scheduled = False
+            if not self._stopping and self._pending_counts:
+                self._ready.set()
 
     def _release_bounded_enqueue(self, key: tuple[str, str]) -> None:
         with self._admission_lock:

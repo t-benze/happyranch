@@ -987,16 +987,20 @@ def retain_retry(org: Any, key: str, agent: str, *, delay: float = 0) -> tuple:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count", [6, 7])
+@pytest.mark.parametrize("case", [6, 7, "sweep", "direct", "resume"])
 async def test_retained_retry_progress(
-    count: int, retry_org: Any, env: Any, monkeypatch: pytest.MonkeyPatch,
+    case: int | str, retry_org: Any, env: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A due original Y must execute and retire before any relief at 8/4."""
     from collections import Counter
+    from contextlib import nullcontext
+    from datetime import datetime, timezone
     import subprocess
     import sys
 
     from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+    from runtime.daemon.routes.tasks import pause_task, resume_task
+    from runtime.models import TaskPauseControlRequest
     from runtime.orchestrator import run_step, task_pause
     from runtime.orchestrator.executors import ExecutorResult
     from runtime.orchestrator.host_supervisor import AdmissionRequest, AdmissionScope
@@ -1005,19 +1009,34 @@ async def test_retained_retry_progress(
     org, dispatcher = retry_org
     queue, admission, gate = org.orchestrator._queue, env.controller, env.accountant
     queue.bind_loop(asyncio.get_running_loop())
+    delayed = isinstance(case, str)
+    count = case if isinstance(case, int) else 7
     ids = [f"X{i}" for i in range(count)]
-    owners = {key: retain_retry(org, key, "y" if key == "Y" else "x") for key in ids + ["Y"]}
+    owners = {}
+    for key in ids + ["Y"]:
+        agent = "y" if key == "Y" else "x"
+        if delayed:
+            # Six speculative starts, then one replacement. Each X crosses
+            # its own deadline in native preparation, before adoption.
+            delay = {"X6": 3.5, "Y": 5}.get(key, 2.5)
+            owners[key] = retain_retry(org, key, agent, delay=delay)
+        else:
+            owners[key] = retain_retry(org, key, agent)
     task_pause.restore_pause_preparations(org.orchestrator)
     for key in owners:
         assert await task_pause.discover_root_pause_work(org, queue, key, 0)
     assert list(queue._queue._queue) == [("A", key, owners[key][3]) for key in owners]
     refused, entered, retired, arrivals, taken = [], [], [], [], []
     take = admission.take_task
+    y_retired = asyncio.Event()
+    confirmed = []
 
     def pop(fn: Any) -> Any:
         item = take(fn)
         if item:
             taken.append(item[1])
+            if admission._confirmed_task is item:
+                confirmed.append(item[1])
         return item
 
     publish, acquire, retire = TaskCleanupPublisher.publish, admission.acquire, admission.retire_task
@@ -1036,6 +1055,8 @@ async def test_retained_retry_progress(
     def finish(item: tuple) -> None:
         retire(item)
         retired.append(item[1])
+        if item[1] == "Y":
+            y_retired.set()
 
     def launch(orch: Any, key: str, metadata: dict) -> None:
         inv = task_pause.current_invocation()
@@ -1069,6 +1090,46 @@ async def test_retained_retry_progress(
     monkeypatch.setattr(run_step, "_run_step_body", launch)
     monkeypatch.setattr(admission, "retire_task", finish)
     monkeypatch.setattr(admission, "take_task", pop)
+    if delayed:
+        parked = asyncio.Event()
+        reads, publications = [], []
+        original = queue._queue._queue[-1]
+        scope, prepare = dispatcher.task_dispatch_scope, dispatcher.worker_started
+        wait, enqueue = queue._ready.wait, queue.enqueue_if_absent
+
+        def remaining(key: str) -> float:
+            due = datetime.fromisoformat(owners[key][2]["not_before"])
+            return (due - datetime.now(timezone.utc)).total_seconds()
+
+        def lookup(slug: str, key: str, metadata: dict, *, attachment: Any) -> Any:
+            result = scope(slug, key, metadata, attachment=attachment)
+            reads.append((key, result, remaining(key)))
+            return result
+
+        def start(slug: str, key: str, *, attachment: Any) -> object:
+            if key != "Y":
+                time.sleep(max(0, remaining(key)) + .01)
+            return prepare(slug, key, attachment=attachment)
+
+        async def waiting() -> bool:
+            if reads and reads[-1][0] == "Y" and not queue._ready.is_set():
+                parked.set()
+            return await wait()
+
+        def publish_again(slug: str, key: str, **kwargs: Any) -> bool:
+            result = enqueue(slug, key, **kwargs)
+            if key == "Y":
+                publications.append(result)
+            return result
+
+        def tickets() -> list:
+            with admission._cv:
+                return [(t.request.logical_id, t.ticket, t.enqueued_at) for t in admission._queue]
+
+        monkeypatch.setattr(dispatcher, "task_dispatch_scope", lookup)
+        monkeypatch.setattr(dispatcher, "worker_started", start)
+        monkeypatch.setattr(queue._ready, "wait", waiting)
+        monkeypatch.setattr(queue, "enqueue_if_absent", publish_again)
     record = env.record()
     others = [acquire(AdmissionRequest("B", "thread", f"R{i}", "codex", agent_id="r"), 1)
               for i in range(3)]
@@ -1084,15 +1145,47 @@ async def test_retained_retry_progress(
         assert refused == [("publish_pending", True, False)] * 4
         assert cause.scope == AdmissionScope("agent", "A", "x") and cause.reason == "cleanup_pending"
         queue.start_workers(dispatcher, n=8, admission=admission)
+        if delayed:
+            await asyncio.wait_for(parked.wait(), 7)
+            assert [key for key, _, _ in reads] == ids + ["Y"]
+            assert all(result is None and left > 0 for _, result, left in reads)
+            assert admission.task_candidates() == (frozenset({cause.scope}), True)
+            held = tickets()
+            assert sorted(t[0] for t in held) == ids and taken == ids
+            if case == "resume":
+                org.db_lock = asyncio.Lock()
+                org.sessions = SimpleNamespace(_pause_capture_guard=lambda _: nullcontext())
+                assert (await pause_task("Y", TaskPauseControlRequest(expected_generation=0), org))["changed"]
+            await asyncio.sleep(max(0, remaining("Y")) + .01)
+            assert remaining("Y") <= 0 and not queue._ready.is_set() and len(reads) == 8
+            assert queue._pending_counts == {("A", "Y"): 1} and queue._queue._queue[0] is original
+            assert not entered and not retired and not admission.released_total()
+            assert admission.capacity()["usage"] == dict(busy_tasks=7, task_sessions=0, total_sessions=3)
         try:
+            # Arm the retirement observer before triggering. Adoption may
+            # already have finished by the time the publisher returns.
             async with asyncio.timeout(4):
-                while "Y" not in retired:
-                    await asyncio.sleep(.003)
+                if case == "sweep":
+                    await task_pause.discover_pause_work(org, queue)
+                elif case == "direct":
+                    assert await task_pause.discover_root_pause_work(org, queue, "Y", 0)
+                elif case == "resume":
+                    assert (await resume_task("Y", TaskPauseControlRequest(expected_generation=1), org))["changed"]
+                await y_retired.wait()
         except TimeoutError:
             # Capture the failure before teardown releases blocked host waits.
             pytest.fail(f"Y did not retire before relief: {entered=} {retired=} {taken=} "
-                        f"pending={queue._pending_counts} usage={admission.capacity()['usage']}")
+                        f"pending={queue._pending_counts} usage={admission.capacity()['usage']} "
+                        f"rediscovery={(reads, publications) if delayed else None}")
         assert entered == retired == ["Y"]
+        if delayed:
+            assert publications == [False] and confirmed == ["Y"]
+            assert len(reads) == 9 and reads[-1][:2] == ("Y", ("y", "Y")) and reads[-1][2] <= 0
+            assert held == tickets()
+            if case == "resume":
+                with org.db._lock:
+                    row = org.db._task_pause_store.row_uncommitted("Y")
+                    assert not row["held"] and row["generation"] == row["release_pending_generation"] == 2
         assert gate.cause_snapshot(record.record_id) == cause
         assert admission.active_count() == 3 and admission.released_total() == 1
         pending = [item[1] for item in queue._queue._queue]
@@ -1119,6 +1212,82 @@ async def test_retained_retry_progress(
     assert sorted(entered) == sorted(retired) == sorted(arrivals) == sorted(owners)
     assert not queue.pending_slugs() and not org._native_task_users and not queue._native_work
     assert not admission.ownerships_snapshot() and admission.admitted_total() == admission.released_total() == count + 4
+
+
+@pytest.mark.asyncio
+async def test_pending_rediscovery_during_read(
+    retry_org: Any, env: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A burst during a held lookup should cause one more pass, then park."""
+    from scripts.test_scoped_admission import request
+    from runtime.orchestrator.host_supervisor import AdmissionScope
+
+    org, dispatcher = retry_org
+    queue, admission = org.orchestrator._queue, env.controller
+    loop = asyncio.get_running_loop()
+    record = env.record()
+    env.accountant.note_measurement_failure(
+        "measurement_unhealthy", cause_id="hold", scope=AdmissionScope("agent", "A", "x"),
+        owner=record.owner, revision=record, coverage=env.inspect(record.target), request=request(),
+    )
+    assert not env.accountant.evaluate(request()).admit
+    _, _, _, metadata = retain_retry(org, "X", "x")
+    queue.enqueue("A", "X", metadata=metadata)
+    original = queue._queue._queue[0]
+    reading, parked, release = asyncio.Event(), asyncio.Event(), threading.Event()
+    reads, signals = [], []
+    lookup, wait, signal = dispatcher.task_dispatch_scope, queue._ready.wait, queue._ready.set
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        result = lookup(*args, **kwargs)
+        reads.append(result)
+        if len(reads) == 1:
+            loop.call_soon_threadsafe(reading.set)
+            assert release.wait(5)
+        return result
+
+    def wake() -> None:
+        signals.append(asyncio.get_running_loop())
+        signal()
+
+    async def waiting() -> bool:
+        if not queue._ready.is_set():
+            parked.set()
+        return await wait()
+
+    async def reserved_only() -> str:
+        assert not queue.enqueue_if_absent("A", "reserved")
+        await asyncio.sleep(0)  # Flush any loop submission from the duplicate.
+        assert not signals and not queue._ready.is_set()
+        return "refused"
+
+    monkeypatch.setattr(dispatcher, "task_dispatch_scope", observe)
+    monkeypatch.setattr(queue._ready, "wait", waiting)
+    queue.start_workers(dispatcher, n=8, admission=admission)
+    try:
+        await asyncio.wait_for(reading.wait(), 3)
+        monkeypatch.setattr(queue._ready, "set", wake)
+        assert not await queue._enqueue_if_absent_native("A", "reserved", publisher=reserved_only)
+        for _ in range(32):
+            assert not queue.enqueue_if_absent("A", "X", metadata={"authority_v2_generation": "other"})
+            assert not await queue._enqueue_if_absent_native("A", "X", publisher=reserved_only)
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(parked.wait(), 3)
+        assert reads == [("x", "X"), ("x", "X")] and signals == [loop]
+        assert queue._queue._queue[0] is original and original == ("A", "X", metadata)
+        assert queue._pending_counts == {("A", "X"): 1} and not queue._admission_reservations
+        assert not queue._native_publication_puts and not admission.admitted_total()
+        assert not queue.enqueue_if_absent("A", "X")
+        queue.close_admission()
+        assert not queue.enqueue_if_absent("A", "X")
+    finally:
+        release.set()
+        queue.close_admission()
+        admission.shutdown()
+        await queue.stop()
+    assert signals == [loop] and len(reads) == 2
+    assert not org._native_task_users and not queue._native_work and not admission.ownerships_snapshot()
 
 
 @pytest.mark.asyncio

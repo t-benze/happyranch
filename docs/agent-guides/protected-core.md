@@ -31,8 +31,11 @@ resolve ordinary dispatch identity on a native runner while retaining the
 org attachment. For an admitted retry the queued metadata must pass the
 same original-owner check as dispatch, without adopting the invocation.
 An unavailable identity neither blocks the whole org nor
-licenses a confirmed turn. Already waiting workers remain busy. The
-supervisor checks the actual request against all covering causes at grant
+licenses a confirmed turn. Rediscovery of a pending delivery can wake
+the pump for another read even when duplicate insertion is refused.
+A reservation alone supplies no wake or insertion receipt.
+Already waiting workers remain busy. The supervisor checks the actual
+request against all covering causes at grant
 and grants the oldest eligible ticket while preserving other tickets
 and their age. Cause changes wake both queues. See the [preparation
 bound](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314).
