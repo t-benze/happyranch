@@ -93,7 +93,7 @@ function Impact({ result, preview }: { result: ReturnType<typeof forecast>; prev
         <>
           {limited ? <strong>{t('settings.capacity.limited', { count: fit })}</strong>
             : render('settings.capacity.ready', { fit: <strong>{t('settings.capacity.fit', { count: fit })}</strong> })}
-          {gap}{t('settings.capacity.others', { others, count: limit })}
+          {gap}{t(limited ? 'settings.capacity.occupied' : 'settings.capacity.others', { others, count: limit })}
           {limited && suggested !== null && <>{gap}{t('settings.capacity.suggest', { count: workers, needed: suggested })}</>}
           {limited && releases !== null && <>{gap}{t('settings.capacity.wait', { count: releases })}</>}
         </>
@@ -109,6 +109,7 @@ function LimitRow({ field, text, active, change, error }: {
   const label = t(labelKeys[field]);
   const id = 'capacity-' + field;
   const parsed = parseCapacityText(text);
+  const fit = text.length > 12 ? 'full' : text.length > 10 ? 'compact' : text.length > 8 ? 'medium' : undefined;
   const step = (delta: number) => (
     <Button id={id + (delta > 0 ? '-plus' : '-minus')} type="button" variant="ghost" className={FOCUS_RING}
       aria-label={t(delta > 0 ? 'settings.capacity.increase' : 'settings.capacity.decrease', { field: label })}
@@ -130,7 +131,7 @@ function LimitRow({ field, text, active, change, error }: {
           {t(field === 'workers' ? 'settings.capacity.workersHelp' : 'settings.capacity.capHelp')}
         </p>
       </div>
-      <div className="capacity-stepper" data-long={text.length > 8 || String(active).length > 8}>
+      <div className="capacity-stepper" data-fit={fit}>
         {step(-1)}
         <Input id={id} type="text" autoComplete="off" inputMode="numeric" value={text} className={FOCUS_RING}
           aria-invalid={!!error} aria-describedby={`${id}-help ${id}-active capacity-effect`}
@@ -445,6 +446,9 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
   const pairLabel = (values: CapacityPair) => t('settings.capacity.pair', {
     workersLabel, capLabel, workers: String(values.queue_workers), cap: String(values.host_global_session_cap),
   });
+  const pendingPair = (values: CapacityPair) => t('settings.capacity.pendingPair', {
+    workers: String(values.queue_workers), cap: String(values.host_global_session_cap),
+  });
   const raw = snapshot.persisted_yaml;
   const absent = raw.queue_workers === null || raw.host_global_session_cap === null;
   const missing = t('settings.capacity.notSetInFile');
@@ -456,7 +460,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
   );
   const savedValues = (
     <>
-      <p id="capacity-saved">{t(absent ? 'settings.capacity.resolved' : 'settings.capacity.saved')} · {pairLabel(snapshot.next_start)}</p>
+      <p id="capacity-saved">{t(absent ? 'settings.capacity.resolved' : 'settings.capacity.saved')} · {pending && !hold ? pendingPair(snapshot.next_start) : pairLabel(snapshot.next_start)}</p>
       {fileValues}
     </>
   );
@@ -469,7 +473,15 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
   const showImpact = !blocked && !busy && !hold && !!pair;
   const impact = showImpact ? forecast(snapshot, pair) : null;
   const attention = !expired && impact && impact.fit < impact.workers && !impact.hostDrain && !impact.taskDrain;
-  const impactTone = attention ? 'bg-attention-soft' : showImpact && (!impact || expired)
+  const checkUsage = showImpact && (!impact || expired);
+  const refresh = (
+    <Button type="button" id="capacity-refresh" variant={checkUsage ? 'link' : 'ghost'}
+      className={checkUsage ? LINK : FOCUS_RING} disabled={query.isFetching} onClick={() => void query.refetch()}>
+      {!checkUsage && <RotateCcw aria-hidden />}
+      {t(checkUsage ? 'settings.capacity.refreshUsage' : 'settings.capacity.refresh')}
+    </Button>
+  );
+  const impactTone = attention ? 'bg-attention-soft' : checkUsage
     ? 'bg-info-soft' : 'bg-surface-sunken text-text-secondary';
   const action = t('settings.capacity.save');
   const safety = snapshot.safety_cap;
@@ -533,20 +545,23 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
       )}
       <form noValidate onSubmit={event => { event.preventDefault(); void submit(); }}>
         {pending && !hold && (
-          <div id="capacity-pending" className="bg-attention-soft mt-3.5 rounded-md p-3">
-            <strong>{t('settings.capacity.pending')}</strong>
-            <p>{t('settings.capacity.active')} · {pairLabel(snapshot.active)}</p>
-            {savedValues}
-            <p>{t('settings.capacity.pendingHint')}</p>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="link" className={LINK} id="capacity-activate" aria-pressed={choice === 'activate'}
-                disabled={busy || blocked} onClick={() => {
-                  edit({ workers: String(snapshot.next_start.queue_workers), cap: String(snapshot.next_start.host_global_session_cap) });
-                  setChoice('activate');
-                }}>{t('settings.capacity.activate')}</Button>
-              <Button type="button" variant="link" className={LINK} id="capacity-replace" aria-pressed={choice === 'replace'}
-                disabled={busy || blocked || !pair || samePair(pair, snapshot.next_start)}
-                onClick={() => { setChoice('replace'); setAck(false); }}>{t('settings.capacity.replace')}</Button>
+          <div id="capacity-pending" className="bg-attention-soft mt-3.5 flex items-start gap-2.25 rounded-md">
+            <Info className="mt-0.5 size-4.25 shrink-0" aria-hidden />
+            <div className="min-w-0">
+              <strong>{t('settings.capacity.pending')}</strong>
+              <p className="mt-1">{t('settings.capacity.active')} · {pendingPair(snapshot.active)}</p>
+              {savedValues}
+              <p className="mt-1">{t('settings.capacity.pendingHint')}</p>
+              <div className="flex flex-wrap gap-x-3">
+                <Button type="button" variant="link" className={LINK} id="capacity-activate" aria-pressed={choice === 'activate'}
+                  disabled={busy || blocked} onClick={() => {
+                    edit({ workers: String(snapshot.next_start.queue_workers), cap: String(snapshot.next_start.host_global_session_cap) });
+                    setChoice('activate');
+                  }}>{t('settings.capacity.activate')}</Button>
+                <Button type="button" variant="link" className={LINK} id="capacity-replace" aria-pressed={choice === 'replace'}
+                  disabled={busy || blocked || !pair || samePair(pair, snapshot.next_start)}
+                  onClick={() => { setChoice('replace'); setAck(false); }}>{t('settings.capacity.replace')}</Button>
+              </div>
             </div>
           </div>
         )}
@@ -561,6 +576,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
               {!pair ? <p id={errors.workers ? 'capacity-workers-error' : 'capacity-cap-error'} role="alert" className="text-danger font-semibold">{errors.workers} {errors.cap}</p>
                 : showImpact && !expired ? <Impact result={impact} preview={preview} />
                 : t('settings.capacity.unavailable')}
+              {checkUsage && <> {refresh}</>}
             </div>
           </div>
         </div>
@@ -598,10 +614,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
           </div>
         )}
         <div className="capacity-actions">
-          <Button type="button" id="capacity-refresh" variant="ghost" className={FOCUS_RING}
-            disabled={query.isFetching} onClick={() => void query.refetch()}>
-            <RotateCcw aria-hidden />{t('settings.capacity.refresh')}
-          </Button>
+          {!checkUsage && refresh}
           {editing && <Button type="button" id="capacity-cancel" variant="outline" className={FOCUS_RING}
             disabled={busy || !!hold} onClick={cancel}>{t('settings.capacity.discard')}</Button>}
           <Button id="capacity-apply" type="submit" disabled={!canApply} className={`${PRIMARY_TONE} ${FOCUS_RING}`}>{action}</Button>

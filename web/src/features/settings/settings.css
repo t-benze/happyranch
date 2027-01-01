@@ -91,9 +91,20 @@
   line-height: 1.35;
 }
 .capacity-stepper button { @apply text-accent-text w-9.75 shrink-0 p-0 text-sm; line-height: 1.35; }
-/* Reserve the wider column for the entire edit of a long active value. */
-.capacity-stepper[data-long=true] { @apply w-65; }
-.capacity-stepper[data-long=true] input { @apply text-base; line-height: 1.35; }
+/* Fit all 16 supported digits without moving either button or the other row. */
+@container (width > 500px) {
+  .capacity-stepper[data-fit] input { @apply px-0 text-sm; }
+  .capacity-stepper[data-fit="compact"] input { @apply text-xs; }
+  .capacity-stepper[data-fit="full"] input { @apply text-overline tracking-tighter; }
+}
+#capacity-pending { @apply flex-nowrap px-3.5 pt-3 pb-1.75; }
+#capacity-pending button, #capacity-effect button {
+  @apply min-h-9.5 px-0 py-0 text-left whitespace-normal;
+  font-size: inherit;
+  line-height: 1.35;
+}
+#capacity-effect button { @apply -my-1.5 min-h-10 align-middle; }
+#capacity-reason-help, .capacity-editor label span { line-height: inherit; }
 .capacity-stepper button:hover:enabled { @apply bg-accent-soft; }
 .capacity-stepper :focus-visible { @apply bg-surface-raised relative z-10; }
 .capacity-stepper:has([aria-invalid=true]) { @apply border-danger; }
@@ -109,8 +120,11 @@
   .capacity-row { @apply mx-3.75 flex-col items-stretch gap-2.25 py-3.25; }
   .capacity-label { @apply justify-between gap-x-1.5; }
   .capacity-row p { font-size: var(--text-body-sm); }
-  .capacity-stepper, .capacity-stepper[data-long=true] { @apply min-h-11 w-full; }
-  .capacity-stepper[data-long=true] input { @apply text-sm; line-height: 1.35; }
+  .capacity-stepper { @apply min-h-11 w-full; }
+  .capacity-stepper[data-fit] input { font-size: var(--text-sm); }
+  #capacity-pending { @apply px-2.5 pt-2.5 pb-1.25; font-size: var(--text-body-sm); }
+  /* The two English choices stack. Keep the full button hit areas. */
+  #capacity-pending:lang(en) { @apply pb-0; }
   .capacity-label { @apply flex-wrap; }
   .capacity-stepper button { @apply w-11; }
   .capacity-editor #capacity-effect { @apply px-3.75; }

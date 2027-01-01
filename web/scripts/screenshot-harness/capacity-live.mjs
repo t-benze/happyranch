@@ -114,7 +114,8 @@ async function exercise(width, locale, theme) {
   const shot = async label => {
     await p.mouse.move(2, 3);
     await p.evaluate(() => document.fonts.ready);
-    await p.waitForTimeout(110);
+    // Measure settled feedback colors, including pointer departure.
+    await p.waitForTimeout(300);
     const name = tag + '-' + label;
     const bounds = await p.evaluate(() => {
       const scope = document.querySelector('[role=dialog]') ?? document.querySelector('#settings-pane');
@@ -136,7 +137,7 @@ async function exercise(width, locale, theme) {
     assert.deepEqual(bounds, [], name + ' clipping');
     shots[name] = await p.evaluate(() => {
       const metrics = {};
-      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
+      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-pending,#capacity-refresh,#capacity-reason-help,#capacity-receipt,#capacity-file,.capacity-actions,#capacity-activate,#capacity-replace,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
         const r = el.getBoundingClientRect(), css = getComputedStyle(el);
         const row = el.closest('.capacity-row')?.querySelector('input')?.id;
         const key = el.id || [row, el.tagName, el.className].filter(Boolean).join('.');
@@ -622,6 +623,51 @@ async function exercise(width, locale, theme) {
     assert.equal(writes.length, clickCount + 1);
     await shot('after-confirmation');
     note('F1-stationary-8-13-to-10-15');
+
+    // A short active value must not mask a width change in the draft.
+    for (const [field, index] of [['workers', 0], ['cap', 3]]) {
+      for (const delta of [-1, 1]) {
+        await cleanStart();
+        await p.evaluate(() => document.fonts.ready);
+        await valid(6, 13);
+        const puts = [clientPuts, writes.length];
+        const boxes = await rects();
+        assert.equal(boxes.length, 6);
+        const input = id(field);
+        const from = delta < 0 ? 100000000 : 99999999;
+        await input.selectText();
+        const typing = [];
+        for (const digit of String(from)) {
+          await input.press(digit);
+          typing.push(await rects());
+        }
+        assert.equal(await input.inputValue(), String(from));
+        assert(await input.evaluate(e => e === document.activeElement && e.selectionStart === e.value.length
+          && e.selectionEnd === e.value.length));
+        const readable = e => e.scrollWidth <= e.clientWidth && e.scrollLeft === 0;
+        assert(await input.evaluate(readable));
+        await input.blur();
+        const entered = await rects();
+        const [x, y, w, h] = entered[index + (delta > 0 ? 2 : 0)];
+        const steps = [];
+        for (let i = 0; i < 2; i++) {
+          await p.touchscreen.tap(x + w / 2, y + h / 2);
+          steps.push({ value: await input.inputValue(), boxes: await rects() });
+          if (!i) await p.waitForTimeout(80);
+        }
+        const key = 'F1-F11-' + field + (delta > 0 ? '-up' : '-down');
+        assert.deepEqual(steps.map(step => step.value), [String(from + delta), String(from + 2 * delta)], key);
+        for (const actual of [...typing, entered, ...steps.map(step => step.boxes)]) assert.deepEqual(actual, boxes, key);
+        assert.deepEqual([clientPuts, writes.length], puts);
+        await input.fill(String(Number.MAX_SAFE_INTEGER));
+        assert.deepEqual(await rects(), boxes, key);
+        assert(await input.evaluate(readable), key + ' visible max draft');
+        await shot(key);
+        await id('cancel').click();
+        await valid(6, 13);
+        assert.deepEqual([clientPuts, writes.length], puts);
+      }
+    }
 
     for (const variant of ['matched', 'newer', 'unrelated']) {
       const ordinary = variant === 'newer';

@@ -3705,7 +3705,12 @@ Panel behavior follows below.
 
   `web/scripts/screenshot-harness/capacity-live.mjs` exercises the built client
   with private synthetic responses in both languages and themes at 390×844
-  and 1440×900. `capacity-states.mjs` retains the receipt, visibility, contrast,
+  and 1440×900. From active 6/13 it checks both rows through the eight-to-nine
+  digit transition in both directions. All six controls stay in place during
+  entry and two taps at one point. It also checks the full safe integer in
+  each field without horizontal scrolling. When usage is unavailable the
+  refresh action sits beside the explanation.
+  `capacity-states.mjs` retains the receipt, visibility, contrast,
   keyboard, dialog and operation inventory gates at both desktop widths.
   Keyboard checks cover the steppers, pending acknowledgment, Check and
   review, separate manual Apply, Stay and confirmed departure. Filtered runs
