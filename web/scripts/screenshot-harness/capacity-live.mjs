@@ -910,6 +910,54 @@ async function exercise(width, locale, theme) {
       assert.deepEqual([clientPuts, writes.length], puts);
       note('F3-renewal-' + label);
     }
+
+    // F3: a new exit still needs a visible decision while access is
+    // withdrawn, even if the private leave dialog disappeared mid-decision.
+    for (const leaveOpen of [false, true]) {
+      await cleanStart(pending);
+      const here = p.url();
+      const puts = [clientPuts, writes.length];
+      await workers.fill('9');
+      await cap.fill('15');
+      await reason.fill(why);
+      await id('replace').click();
+      await id('ack').check();
+      assert(await apply.isEnabled());
+      if (leaveOpen) {
+        await generalLink.click();
+        await p.locator('[role=dialog][data-owner-gate=prompt]').waitFor();
+      }
+      assert.deepEqual(await renew(false), withheld);
+      response = () => rejected(503, 'unavailable');
+      const failed = p.waitForResponse(r => r.url().endsWith('/daemon-capacity') && r.status() === 503);
+      await id('refresh').click();
+      await (await failed).finished();
+      await p.waitForSelector('#capacity-refresh:enabled');
+      assert.deepEqual(await privateView(), withheld);
+      assert.equal(await p.locator('[data-owner-gate]').count(), 0);
+      const prompt = p.locator('[role=alertdialog][data-owner-gate=prompt]');
+      for (const keyboard of [true, false]) {
+        if (keyboard) await generalLink.press('Enter');
+        else await generalLink.click();
+        await prompt.locator('[data-owner-gate-default]:focus').waitFor();
+        assert.equal(p.url(), here);
+        assert(!(await prompt.innerText()).includes(why));
+        if (keyboard) await p.keyboard.press('Escape');
+        else await prompt.locator('[data-owner-gate-default]').click();
+        await prompt.waitFor({ state: 'detached' });
+        assert.deepEqual(await privateView(), withheld);
+      }
+      response = () => ok(pending);
+      await id('refresh').click();
+      await wait('review');
+      await valid(9, 15, why);
+      assert.equal(p.url(), here);
+      assert.equal(await p.locator('[data-owner-gate],#capacity-ack,#capacity-replace,#capacity-activate').count(), 0);
+      assert(await apply.isDisabled() && await id('cancel').isDisabled());
+      assert.deepEqual([clientPuts, writes.length], puts);
+      note('F3-withdrawal-' + (leaveOpen ? 'private-exit' : 'control'));
+    }
+
     await cleanStart();
     await workers.fill('8');
     await reason.fill(why);

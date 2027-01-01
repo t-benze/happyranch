@@ -136,4 +136,22 @@
   .settings-wrap:has(.capacity-heading) { @apply h-full; container-type: size; }
   .settings-pane:has(.capacity-heading) { min-height: calc(100cqh + 4.5 * var(--spacing)); }
 }
-.capacity-compare[role="dialog"] { @apply bg-surface-raised max-w-114 gap-3.5 p-4.25 sm:p-5.5; }
+.capacity-compare[role="dialog"] {
+  @apply bg-surface-raised max-w-114 gap-3 p-5.5 text-sm leading-normal shadow-none;
+  width: calc(100% - 7 * var(--spacing));
+}
+.capacity-compare > button[aria-label] { @apply top-1.5 right-1.5 grid size-10 place-items-center; }
+/* The primitive's text-base and button spacing utilities survive class merging. */
+.capacity-compare h2 { @apply leading-tight; font-size: var(--text-h1); }
+.capacity-compare th { @apply px-1 py-2 font-medium first:pl-0; }
+.capacity-compare td { @apply px-1 py-2 font-semibold; }
+.capacity-compare-actions button { @apply min-h-10 px-3 text-sm whitespace-normal; line-height: 1.35; }
+.capacity-compare #capacity-keep:hover { @apply border-border-default bg-surface-canvas text-accent-text; }
+.capacity-compare #capacity-replace-draft {
+  color: color-mix(in oklch, var(--color-danger) 70%, var(--color-text-primary));
+}
+.capacity-compare #capacity-replace-draft:hover { @apply inset-ring-1 inset-ring-current; }
+@media (width <= 480px) {
+  .capacity-compare[role="dialog"] { @apply p-4.25; }
+  .capacity-compare-actions button { @apply flex-auto; }
+}

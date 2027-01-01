@@ -255,7 +255,9 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
     page: 'settings.capacity', org, dirty, draft: { draft, choice, ack },
     ownNavigationGuard: !restriction, onDiscard: () => cancel(),
   });
-  const blocker = useOwnNavigationBlocker(owner.id);
+  // Withdrawal hides the private prompt but keeps this owner and its ticket.
+  // Cancel that exit so a later attempt can reach the shared guard.
+  const blocker = useOwnNavigationBlocker(owner.id, !!restriction);
   const storage = recoveryOwner(owner.record, context);
   const restored = useRef(false);
   const seen = useRef(observation);
@@ -646,12 +648,12 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
             event.preventDefault();
             (reviewButton.current ?? document.getElementById('capacity-workers'))?.focus();
           }}>
-          <DialogHeader>
-            <DialogTitle className="font-display text-h1 font-medium">{reviewLabel}</DialogTitle>
+          <DialogHeader className="pr-8">
+            <DialogTitle className="font-display font-medium">{reviewLabel}</DialogTitle>
           </DialogHeader>
-          <table className="w-full table-fixed text-center text-sm tabular-nums">
-            <thead className="text-text-secondary">
-              <tr><th className="w-1/3 text-left">{t('settings.capacity.limit')}</th><th>{t('settings.capacity.draft')}</th>
+          <table className="mt-0.5 w-full table-fixed text-center tabular-nums">
+            <thead className="text-text-secondary text-body-sm leading-normal">
+              <tr><th className="w-3/8 text-left">{t('settings.capacity.limit')}</th><th>{t('settings.capacity.draft')}</th>
                 <th>{t('settings.capacity.active')}</th><th>{t(absent ? 'settings.capacity.resolved' : 'settings.capacity.saved')}</th>
                 {absent && <th>{t('settings.capacity.file')}</th>}</tr>
             </thead>
@@ -659,21 +661,22 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
               {(['workers', 'cap'] as const).map(field => {
                 const key = field === 'workers' ? 'queue_workers' : 'host_global_session_cap';
                 return <tr key={field} className="border-border-default border-y">
-                  <th className="py-2 text-left">{t(labelKeys[field])}</th>
+                  <th className="text-left">{t(labelKeys[field])}</th>
                   <td>{draft[field]}</td><td>{snapshot.active[key]}</td><td>{snapshot.next_start[key]}</td>
                   {absent && <td>{raw[key] ?? missing}</td>}
                 </tr>;
               })}
             </tbody>
           </table>
-          <div className="border-border-default border-b pb-3 text-sm">
+          <div className="border-border-default border-b pb-3">
             <p className="font-medium">{t('settings.capacity.draftReason')}</p>
-            <p id="capacity-draft-reason" className="text-text-secondary max-h-28 overflow-auto whitespace-pre-wrap">{draft.reason}</p>
+            <p id="capacity-draft-reason" className="text-text-secondary mt-0.75 max-h-28 overflow-auto whitespace-pre-wrap">{draft.reason}</p>
           </div>
-          <DialogDescription>{t('settings.capacity.reviewHelp')}</DialogDescription>
-          <DialogFooter className="flex-row gap-2">
-            <Button id="capacity-keep" variant="outline" className={`min-h-10 flex-1 px-3 whitespace-normal ${FOCUS_RING}`} onClick={() => resolve(true)}>{t('settings.capacity.keep')}</Button>
-            <Button id="capacity-replace-draft" variant="destructiveOutline" className={`bg-danger-soft text-foreground min-h-10 flex-1 px-3 whitespace-normal ${FOCUS_RING}`}
+          <DialogDescription className="text-text-primary leading-normal">{t('settings.capacity.reviewHelp')}</DialogDescription>
+          <DialogFooter className="capacity-compare-actions mt-0.5">
+            <Button id="capacity-keep" variant="outline" className={`bg-surface-raised ${FOCUS_RING}`}
+              onClick={() => resolve(true)}>{t('settings.capacity.keep')}</Button>
+            <Button id="capacity-replace-draft" variant="destructiveOutline" className={`bg-danger-soft border-0 ${FOCUS_RING}`}
               onClick={() => resolve(false)}>{t('settings.capacity.replaceDraft')}</Button>
           </DialogFooter>
         </DialogContent>

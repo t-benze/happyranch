@@ -3676,8 +3676,11 @@ Panel behavior follows below.
   refresh retains the last usable values with their original receipt only
   for the same verified editing context. It blocks Apply and offers retry.
   A 401 observed by the shared client, including on an unrelated metrics
-  read, immediately withdraws the previous editor and its dialogs. The
-  signal contains no request or response data. No read begun before that
+  read, immediately withdraws the previous editor and its dialogs. Withdrawal
+  cancels an open leave decision without navigating or discarding the draft.
+  A new attempt to leave while access is unavailable goes through the shared
+  warning or hold, even if the next Capacity read fails. The 401 signal
+  contains no request or response data. No read begun before that
   refusal can restore the editor. Require a new usable Capacity read and
   match the owner before showing a retained draft. Restore no consent.
   A different verified context cannot adopt the old draft.
@@ -3722,8 +3725,9 @@ Panel behavior follows below.
   entry and two taps at one point. This includes both signs after audit,
   validation and write failures, storage loss and recovery at the scroll
   limit. The fixture exercises an unrelated metrics 401 through bootstrap,
-  failed reads and fresh comparison. It also checks the full safe integer in
-  each field without horizontal scrolling. When usage is unavailable the
+  failed reads and fresh comparison, with and without an open leave prompt.
+  It also checks the full safe integer in each field without horizontal
+  scrolling. When usage is unavailable the
   refresh action sits beside the explanation.
   `capacity-states.mjs` retains the receipt, visibility, contrast,
   keyboard, dialog and operation inventory gates at both desktop widths.
