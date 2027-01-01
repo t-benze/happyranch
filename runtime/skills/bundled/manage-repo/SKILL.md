@@ -60,6 +60,8 @@ Repository keys must fully match `[a-z0-9-]{1,32}` (ASCII lowercase letters, dig
 - **remove** drops only the saved key. Omit the URL. It runs no Git.
 - **update** changes only the saved URL and publishes one fresh private clone
   exclusively. If `repos/` was missing, the complete parent is published at once.
+  A populated source needs a checkout at the upstream tip before publication.
+  An empty remote is valid. Update checks the effective origin again in place.
 
 Both require a missing checkout, even for older assignments. Never move aside,
 delete, pull over or reuse an arrival. An empty non-repository folder blocks
@@ -92,6 +94,9 @@ ref or switch or reset the primary. Stop and report missing prerequisites.
   leaves settings unchanged and skips refresh. A later arrival can coexist
   with the save even before replacement. Detected conflicts fail even after
   safe refresh. Read the detail for a saved URL, dropped key or uncertainty.
+  An incomplete checkout may remain private. An inserted clone can fail final
+  origin verification. Check for regular `AGENTS.md` and the relative
+  `CLAUDE.md -> AGENTS.md` link even when provider settings look current.
 - `502` reports a saved entry after clone/pull returned failure and refresh
   completed. Other errors can leave an incomplete refresh or an inserted
   checkout whose identity could not be verified. Delivered HTTP errors exit 1.

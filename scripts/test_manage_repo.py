@@ -266,6 +266,137 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
                         self.assertEqual((self.path / "file").read_text(), "new payload")
 
+    async def test_final_origin(self) -> None:
+        for parent, file, cut in product((True, False), (True, False),
+                                         ("rewrite", "invalid", "before", "after", "work")):
+            with self.subTest(parent=parent, file=file, cut=cut):
+                async with self.recovery(parent):
+                    alternate = self.root / "other"
+                    displaced = self.root / "displaced"
+                    include = self.root / "final.inc"
+                    config = self.root / "global"
+                    if cut in ("rewrite", "invalid"):
+                        config.write_text(f'[includeIf "gitdir:{self.path}/.git"]\n path = {include}\n')
+                        include.write_text(f'[url "{alternate}"]\n insteadOf = {self.new}\n'
+                                           if cut == "rewrite" else "[broken\n")
+                        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+                    run = subprocess.run
+                    origins, inserted = [], []
+
+                    def substitute() -> None:
+                        self.path.rename(displaced)
+                        shutil.copytree(displaced, self.path, symlinks=True)
+                        other = self.path / ".git/config"
+                        other.write_text(other.read_text().replace(str(self.new), str(alternate)))
+                        (self.path / "file").write_text("competitor")
+
+                    def probe(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                        if "get-url" not in argv:
+                            return run(argv, **kwargs)
+                        final = self.path.exists()
+                        if final:
+                            self.saved("update")
+                            inserted.append(self.path.stat().st_ino)
+                            if cut == "before":
+                                self.outsider(substitute)
+                            elif cut == "work":
+                                self.outsider(lambda: (self.path / "file").write_text("unsaved edit"))
+                        result = run(argv, **kwargs)
+                        origins.append((final, result.returncode, result.stdout.strip()))
+                        if final and cut == "after":
+                            self.outsider(substitute)
+                        return result
+
+                    with patch.object(subprocess, "run", probe):
+                        response = await self.cli("update", file, 200 if cut == "work" else 409)
+                    self.saved("update")
+                    self.refreshed()
+                    self.assertEqual(len([c for c in self.calls if "clone" in c]), 1)
+                    self.assertFalse(any("fetch" in c or "pull" in c or str(self.path) in c for c in self.calls))
+                    self.assertEqual(len(origins), 2, origins)
+                    stage, final = origins
+                    self.assertEqual(stage, (False, 0, os.fsencode(self.new)))
+                    if cut == "invalid":
+                        self.assertTrue(final[0])
+                        self.assertNotEqual(final[1], 0)
+                    else:
+                        self.assertEqual(final, (True, 0, os.fsencode(alternate if cut == "rewrite" else self.new)))
+                    original = displaced if cut in ("before", "after") else self.path
+                    self.assertEqual(inserted, [original.stat().st_ino])
+                    self.assertIn(f"url = {self.new}", (original / ".git/config").read_text())
+                    self.assertEqual((original / "file").read_text(), "unsaved edit" if cut == "work" else "new payload")
+                    if original == displaced:
+                        self.assertNotEqual(self.path.stat().st_ino, inserted[0])
+                        self.assertIn(f"url = {alternate}", (self.path / ".git/config").read_text())
+                        self.assertEqual((self.path / "file").read_text(), "competitor")
+                    if cut == "work":
+                        self.assertFalse(self.terminal("settled").uncertain)
+                    else:
+                        for text in ("WAS saved", "inserted but unverified", "refresh completed", "read-only"):
+                            self.assertIn(text, response.text)
+                        self.assertTrue(self.terminal("unknown").uncertain)
+
+    async def test_private_checkout(self) -> None:
+        for parent, file, kind in product((True, False), (True, False), ("stale", "empty", "trunk", "missing")):
+            with self.subTest(parent=parent, file=file, kind=kind):
+                async with self.recovery(parent):
+                    if kind == "stale":
+                        git(self.new, "symbolic-ref", "HEAD", "refs/heads/gone")
+                    elif kind == "empty":
+                        self.new = self.root / "empty.git"
+                        git(self.root, "init", "--bare", "-b", "main", str(self.new))
+                    elif kind == "trunk":
+                        git(self.new, "branch", "-m", "trunk")
+                    self.calls.clear()
+                    run, stages = subprocess.run, []
+
+                    def clone(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                        result = run(argv, **kwargs)
+                        if "clone" in argv:
+                            self.saved("update")
+                            self.assertEqual(result.returncode, 0)
+                            private = Path(argv[-1])
+                            stages.append((private, private.stat().st_ino))
+                            if kind == "missing":
+                                self.outsider(lambda: (private / "file").rename(self.root / "displaced"))
+                        return result
+
+                    incomplete = kind in ("stale", "missing")
+                    with patch.object(subprocess, "run", clone), \
+                            patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
+                        response = await self.cli("update", file, 409 if incomplete else 200)
+                    self.saved("update")
+                    self.refreshed()
+                    (private, inode), = stages
+                    actual = private if incomplete else self.path
+                    self.assertEqual(actual.stat().st_ino, inode)
+                    self.assertEqual(git(actual, "remote", "get-url", "origin"), str(self.new))
+                    if incomplete:
+                        publish.assert_not_called()
+                        self.assertFalse(self.path.exists())
+                        self.assertEqual(self.parent.exists(), parent)
+                        self.assertEqual(git(private, "rev-parse", "origin/main"), self.tip)
+                        self.assertFalse((private / "file").exists())
+                        if kind == "stale":
+                            self.assertEqual(git(private, "for-each-ref", "refs/heads"), "")
+                        else:
+                            self.assertEqual((self.root / "displaced").read_text(), "new payload")
+                        for text in ("WAS saved", "checkout incomplete", "no publication attempted",
+                                     "refresh completed", "read-only"):
+                            self.assertIn(text, response.text)
+                        self.assertTrue(self.terminal("unknown").uncertain)
+                    else:
+                        publish.assert_called_once()
+                        self.assertFalse(self.terminal("settled").uncertain)
+                        if kind == "empty":
+                            self.assertEqual(git(actual, "for-each-ref"), "")
+                            self.assertEqual(list(actual.iterdir()), [actual / ".git"])
+                        else:
+                            self.assertEqual(git(actual, "branch", "--show-current"), "trunk")
+                            self.assertEqual(git(actual, "rev-parse", "--abbrev-ref", "@{u}"), "origin/trunk")
+                            self.assertEqual(git(actual, "rev-parse", "HEAD"), self.tip)
+                            self.assertEqual((actual / "file").read_text(), "new payload")
+
     async def test_occupied_delivery(self):
         for action, file in product(("remove", "update"), (True, False)):
             with self.subTest(action=action, file=file):
@@ -1065,6 +1196,140 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(outputs[fault].is_symlink())
                     if action == "remove":
                         self.assertEqual(self.calls, [])
+
+    async def test_instruction_delivery(self) -> None:
+        for action, file, cut in product(("remove", "update"), (True, False),
+                                         ("generated", "opening", "link", "first")):
+            with self.subTest(action=action, file=file, cut=cut):
+                async with self.recovery(parent=action == "remove"):
+                    link = self.workspace / "CLAUDE.md"
+                    moved = self.root / "displaced"
+                    self.pair.rename(self.root / "stale")
+                    write, opened = ContextBuilder.write_claude_md, Path.open
+                    events = []
+
+                    def instructions(ctx: ContextBuilder, *args: object, **kwargs: object) -> None:
+                        write(ctx, *args, **kwargs)
+                        self.assertIn("Original prompt", self.pair.read_text())
+                        self.assertEqual(os.readlink(link), "AGENTS.md")
+                        events.append("generated")
+                        if cut == "generated":
+                            self.outsider(lambda: self.pair.rename(moved))
+                        elif cut == "link":
+                            self.outsider(lambda: link.rename(moved))
+                            link.write_text("AGENTS.md")
+
+                    def opening(path: Path, *args: object, **kwargs: object) -> object:
+                        if path == self.settings and ("w" in args or kwargs.get("mode") == "w"):
+                            if cut == "opening":
+                                self.outsider(lambda: self.pair.rename(moved))
+                                self.assertFalse(self.pair.exists())
+                            events.append("settings")
+                        return opened(path, *args, **kwargs)
+
+                    with patch.object(ContextBuilder, "write_claude_md", instructions), patch.object(Path, "open", opening):
+                        response = await self.cli(action, file, 200 if cut == "first" else 409)
+                    self.saved(action)
+                    if action == "remove":
+                        self.assertEqual(self.calls, [])
+                    else:
+                        self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
+                    if cut == "first":
+                        self.refreshed()
+                        self.assertFalse(self.terminal("settled").uncertain)
+                        continue
+                    self.assertTrue(self.terminal("unknown").uncertain)
+                    for text in ("WAS saved" if action == "update" else "dropped", "instructions incomplete",
+                                 "read-only"):
+                        self.assertIn(text, response.text)
+                    self.assertNotIn("instructions refreshed", response.text)
+                    if cut == "opening":
+                        self.assertEqual(events, ["generated", "settings"])
+                        self.assertIn("Bash(echo:*)", json.loads(self.settings.read_text())["permissions"]["allow"])
+                    else:
+                        self.assertEqual(events, ["generated"])
+                        self.assertEqual(self.settings.read_text(), "stale")
+                    if cut == "link":
+                        self.assertEqual(os.readlink(moved), "AGENTS.md")
+                        self.assertFalse(link.is_symlink())
+                        self.assertEqual(link.read_text(), "AGENTS.md")
+                    else:
+                        self.assertFalse(self.pair.exists())
+                        self.assertEqual(os.readlink(link), "AGENTS.md")
+                        self.assertIn("Original prompt", moved.read_text())
+
+    async def test_memory_layouts(self) -> None:
+        for action, layout in product(("remove", "update"),
+                                      ("archive", "flat", "structured", "nested", "shared", "redirect")):
+            for file in ((True, False) if layout == "archive" else (True,)):
+                with self.subTest(action=action, layout=layout, file=file):
+                    async with self.recovery():
+                        memory = self.workspace / "memory"
+                        legacy = self.workspace / "learnings"
+                        flat = self.workspace / "learnings.md"
+                        history = self.workspace / "recent_tasks.md"
+                        history.write_text("retained history")
+                        index = memory / "_index.md"
+                        outside = self.root / "outside"
+                        outside.write_text("unknown work")
+                        if layout == "archive":
+                            self.peer.update({f"peer-{i}": str(self.root / str(i)) for i in range(250)})
+                            self.before = replace(self.before, repos={**self.before.repos, **self.peer})
+                            self.canonical.write_text(render_agent_text(self.before))
+                            self.before = parse_agent_file(self.canonical)
+                            index.write_text("old index")
+                            (memory / "MEM-001-note.md").write_text(
+                                "---\nid: MEM-001\nslug: note\ntitle: Current note\ntopic: tests\n---\nBody\n")
+                        elif layout == "flat":
+                            memory.rename(self.root / "retained")
+                            flat.write_text("old flat notes")
+                        elif layout in ("structured", "nested"):
+                            memory.rename(legacy)
+                        elif layout == "shared":
+                            index.hardlink_to(outside)
+                        else:
+                            (memory / "LRN-001-old.md").symlink_to(outside)
+                        if layout in ("archive", "nested"):
+                            old = (memory if layout == "archive" else legacy) / "archive/old.txt"
+                            old.parent.mkdir()
+                            old.write_text("keep")
+                            prior = old.stat()
+                        safe = layout in ("archive", "flat", "structured")
+                        response = await self.cli(action, file, 200 if safe else 409)
+                        self.saved(action)
+                        self.assertEqual(self.terminal("settled" if safe else "unknown").uncertain, not safe)
+                        self.assertEqual(outside.read_text(), "unknown work")
+                        if action == "remove":
+                            self.assertEqual(self.calls, [])
+                        else:
+                            self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
+                        if layout in ("archive", "nested"):
+                            self.assertTrue(os.path.samestat(old.stat(), prior))
+                            self.assertEqual(old.stat().st_mtime_ns, prior.st_mtime_ns)
+                            self.assertEqual(old.read_text(), "keep")
+                        if not safe:
+                            self.assertIn("WAS saved" if action == "update" else "dropped", response.text)
+                            self.assertIn("read-only", response.text)
+                            self.assertEqual(history.read_text(), "retained history")
+                            self.assertEqual(self.pair.read_text(), "stale")
+                            self.assertEqual(self.settings.read_text(), "stale")
+                            if layout == "nested":
+                                self.assertFalse(memory.exists())
+                                self.assertTrue((legacy / "lesson.md").is_file())
+                            continue
+                        self.refreshed()
+                        self.assertFalse(history.exists())
+                        self.assertEqual((self.workspace / "task_history.md").read_text(), "retained history")
+                        self.assertFalse(legacy.exists())
+                        if layout == "flat":
+                            self.assertEqual(flat.read_text(), "old flat notes")
+                            self.assertFalse(memory.exists())
+                        else:
+                            self.assertEqual((memory / "lesson.md").read_text(), "Synthetic retained memory.\n")
+                            self.assertIn("# Memory Index", index.read_text())
+                            if layout == "archive":
+                                self.assertIn("`MEM-001` — Current note", index.read_text())
+                                self.assertNotIn("old.txt", index.read_text())
 
     async def test_provider_and_capture(self):
         for action, provider in product(("update", "remove"), ("codex", "opencode", "pi", "edit")):

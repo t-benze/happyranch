@@ -30,12 +30,22 @@ takes place. The existing writer audit and fence reconciliation still apply.
 
 An absence check reserves nothing. Even before replacement a later arrival can
 coexist with the save. Never adopt, pull into, displace, overwrite or remove it.
-Update clones privately on the destination filesystem, checks the binding and
-origin, then makes one atomic exclusive claim. With an identified real parent
+Update clones privately on the destination filesystem and checks the binding
+and origin. A genuinely empty remote needs no commit. If the clone has refs,
+the checked-out commit must match its upstream and the tracked files must
+match that commit. A stale remote HEAD can leave no checkout even when Git
+exits zero. Leave that clone private and report the saved URL without guessing
+a branch.
+
+Update makes one atomic exclusive claim. With an identified real parent
 the claim is for the key alone. With no parent the claim publishes the complete
 `repos/` tree containing that clone. Even an empty racing parent wins against
-a later claim. There is no nested or replacing fallback. Verify parent, clone
-identity and origin before reporting delivery. Keep ambiguous private work.
+a later claim. There is no nested or replacing fallback. Path-dependent Git
+configuration can change the effective origin after insertion. Run a local
+read-only origin query from the pinned Git directory in its final location,
+checking the parent, clone and metadata identities before and after. A mismatch
+or failed check leaves the checkout inserted but unverified. Preserve all
+ambiguous work. These observations do not reserve the path.
 
 Until actual finish, including drain after a disconnect, operators must pause
 direct definition edits for either command. Operators and outside tools must
@@ -71,7 +81,14 @@ A detected late conflict prevents success even after a safe refresh. Reload and
 validate the current assignment for provisioning and generation. Stop obsolete
 or unsafe work on detection. Refresh history, memory, the instruction pair and
 applicable provider settings when safe and reachable, without scanning an
-arrival. A missing agent still gives 404 on reload. A clone may be unpublished
+arrival. Check the index and the entries used to regenerate it in an existing
+memory store. Leave unrelated archives alone. Before legacy migration check
+every source child because migration removes that directory. Permit first
+generation of instructions, then require regular `AGENTS.md` and the exact
+relative `CLAUDE.md -> AGENTS.md` link before provider settings and again
+afterwards. Report missing instructions even if settings were written.
+
+A missing agent still gives 404 on reload. A clone may be unpublished
 or already inserted but unverified. Check the detail for the saved URL or
 dropped key, completed work and partial or uncertain effects.
 

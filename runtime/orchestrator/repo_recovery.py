@@ -16,7 +16,7 @@ from runtime.orchestrator.context_builder import ContextBuilder
 from runtime.orchestrator.executor_registry import get_registry
 from runtime.orchestrator.workspace_adapters import (
     ClaudeWorkspaceAdapter, OpencodeWorkspaceAdapter, PersistentWorkspaceSetup,
-    _workspace_skills_transaction,
+    _workspace_skills_transaction, canonical_instruction_pair_ok,
 )
 
 
@@ -176,22 +176,41 @@ class RepoRecovery:
         self.delivery = "private clone finished, no publication attempted"
         check_source()
         with _filesystem("private clone metadata"):
-            self.git_id = _identity(clone / ".git")
+            git_fd, self.git_id = _pin(stack, clone / ".git")
             config = clone / ".git/config"
             self.config_id = _identity(config, directory=False)
-            if self.git_id is None or self.config_id is None:
+            if self.config_id is None:
                 raise RecoveryConflict("private Git metadata missing")
             self.config = config.read_bytes()
-        for args in (("config", "--local", "--get-all", "remote.origin.url"),
-                     ("remote", "get-url", "--all", "origin")):
+
+        def private_git(*args: str) -> bytes:
             check_source()
             try:
-                result = subprocess.run(["git", "-C", str(clone), *args],
-                                        capture_output=True, timeout=5)
-            except subprocess.TimeoutExpired as exc:
-                raise RecoveryConflict("private origin verification timed out") from exc
-            if result.returncode or result.stdout != os.fsencode(url) + b"\n":
-                raise RecoveryConflict("private clone origin mismatch")
+                result = subprocess.run(
+                    ["git", "--no-optional-locks", "-C", str(clone), *args],
+                    env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True, timeout=5,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise RecoveryConflict("cannot verify private clone") from exc
+            if result.returncode:
+                raise RecoveryConflict("cannot verify private clone")
+            return result.stdout
+
+        expected = os.fsencode(url) + b"\n"
+        origin = ("remote", "get-url", "--all", "origin")
+        if (private_git("config", "--local", "--get-all", "remote.origin.url") != expected
+                or private_git(*origin) != expected):
+            raise RecoveryConflict("private clone origin mismatch")
+
+        # A stale remote HEAD can leave remote refs but no checkout even
+        # though clone succeeded. Never guess which branch to materialize.
+        self.delivery = "private checkout incomplete, no publication attempted"
+        if private_git("for-each-ref", "--count=1", "--format=%(refname)"):
+            tips = private_git("rev-parse", "--revs-only", "HEAD^{commit}", "@{upstream}^{commit}").splitlines()
+            if len(tips) != 2 or tips[0] != tips[1]:
+                raise RecoveryConflict("private branch and upstream could not be verified")
+            private_git("-c", "core.fsmonitor=false", "diff", "--quiet", "--no-ext-diff",
+                        "--no-textconv", "--ignore-submodules=all", "HEAD", "--")
         check_source()
         self.delivery = "private clone finished, publication uncertain"
         try:
@@ -210,6 +229,23 @@ class RepoRecovery:
         self.clone_id = clone_id
         with _filesystem("published checkout"):
             self.check_path()
+            # includeIf.gitdir can change the effective URL after the move.
+            # Enter the pinned metadata directory, never rediscover a repo
+            # through the contested name. Git sees its physical location.
+            cwd = (f"/.vol/{self.git_id[0]}/{self.git_id[1]}" if sys.platform == "darwin"
+                   else f"/proc/self/fd/{git_fd}")
+            if not os.path.samestat(os.stat(cwd), os.fstat(git_fd)):
+                raise RecoveryConflict("published Git directory could not be verified")
+            try:
+                result = subprocess.run(
+                    ["git", "--git-dir=.", *origin], cwd=cwd, pass_fds=(git_fd,),
+                    capture_output=True, timeout=5,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RecoveryConflict("published origin verification timed out") from exc
+            self.check_path()
+            if result.returncode or result.stdout != expected:
+                raise RecoveryConflict("published effective origin could not be verified")
         current()
         self.delivery = "checkout published and verified"
         if mounted:
@@ -222,21 +258,43 @@ class RepoRecovery:
                 os.rmdir(stage.name, dir_fd=target_fd)
         return True
 
-    def _check_outputs(self) -> None:
+    def _check_outputs(self, *, require_pair: bool) -> None:
         self.check_workspace()
-        for name in ("task_history.md", "recent_tasks.md", "learnings.md", "AGENTS.md"):
+        try:
+            instructions = _identity(self.workspace / "AGENTS.md", directory=False)
+            if require_pair:
+                if instructions is None or not canonical_instruction_pair_ok(self.workspace):
+                    raise RecoveryConflict("required AGENTS.md and CLAUDE.md pair missing or invalid")
+            else:
+                link = self.workspace / "CLAUDE.md"
+                if link.is_symlink():
+                    if os.readlink(link) != "AGENTS.md":
+                        raise RecoveryConflict("CLAUDE.md redirected")
+                else:
+                    _identity(link, directory=False)
+        except (OSError, RecoveryConflict):
+            if require_pair:
+                self.refresh = "history and memory refreshed, instructions incomplete"
+            raise
+
+        for name in ("task_history.md", "recent_tasks.md"):
             _identity(self.workspace / name, directory=False)
-        link = self.workspace / "CLAUDE.md"
-        if link.is_symlink():
-            if os.readlink(link) != "AGENTS.md":
-                raise RecoveryConflict("CLAUDE.md redirected")
+        memory = self.workspace / "memory"
+        legacy = self.workspace / "learnings"
+        if _identity(memory) is not None:
+            # An established store indexes only these entries. Other work,
+            # including archive directories, is outside the refresh.
+            from runtime.infrastructure.learnings_store import MemoryStore
+
+            _identity(memory / "_index.md", directory=False)
+            for entry in MemoryStore(memory)._entry_paths():
+                _identity(entry, directory=False)
+        elif _identity(legacy) is not None:
+            # Migration copies regular files, then removes the entire source.
+            for entry in legacy.iterdir():
+                _identity(entry, directory=False)
         else:
-            _identity(link, directory=False)
-        for name in ("memory", "learnings"):
-            directory = self.workspace / name
-            if _identity(directory) is not None:
-                for entry in directory.iterdir():
-                    _identity(entry, directory=False)
+            _identity(self.workspace / "learnings.md", directory=False)
 
     def refresh_inputs(self, ctx: ContextBuilder, current: Callable[[], AgentDef]) -> AgentDef:
         """Use existing generators without following repos/ or probing an arrival."""
@@ -256,13 +314,13 @@ class RepoRecovery:
             directories = {}
             settings_id = None
 
-            def check() -> None:
+            def check(*, require_pair: bool = False) -> None:
                 nonlocal settings_id
                 self.observe()
                 if current() != agent:
                     raise RecoveryConflict("definition changed during refresh")
                 with _filesystem("workspace outputs"):
-                    self._check_outputs()
+                    self._check_outputs(require_pair=require_pair)
                     # Detect even a move to another real directory after open.
                     for directory in (self.workspace / "memory", settings.parent if settings else self.workspace):
                         identity = _identity(directory)
@@ -283,13 +341,13 @@ class RepoRecovery:
             self.refresh = "history and memory refreshed, instructions incomplete"
             writer = ctx.write_claude_md if isinstance(adapter, ClaudeWorkspaceAdapter) else ctx.write_agents_md
             writer(self.workspace, agent.name, agent.system_prompt)
-            check()
+            check(require_pair=True)
             self.refresh = "instructions refreshed, provider settings incomplete"
             if isinstance(adapter, ClaudeWorkspaceAdapter):
                 adapter.write_settings_json(self.workspace, agent_name=agent.name)
             elif isinstance(adapter, OpencodeWorkspaceAdapter):
                 adapter.write_opencode_json(self.workspace, agent_name=agent.name)
-            check()
+            check(require_pair=True)
             if settings is not None and settings_id is None:
                 raise RecoveryConflict("provider settings missing after refresh")
             self.refresh = "workspace refresh completed"

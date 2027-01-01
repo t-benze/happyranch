@@ -531,6 +531,11 @@ Remove drops just that entry without Git. Update saves the new URL and
 publishes a fresh clone exclusively. Neither command disposes of existing
 files. Even a clean clone or empty folder blocks recovery.
 
+An empty remote is valid. If a populated remote has no usable default
+checkout, update leaves the clone private. The saved URL can also differ
+from the effective Git origin at the final location. If verification fails
+after insertion, preserve the checkout for inspection.
+
 Until either command finishes, including after disconnect, pause direct edits
 to the agent definition. Operators and outside tools must avoid moving,
 replacing or redirecting the workspace and generated files. For update this
@@ -540,7 +545,9 @@ continue and missing paths can appear.
 
 Presence or uncertainty at the final pre-save check gives 409 with no settings
 change. A later arrival stays untouched but a save may already be in progress.
-Read the error for a saved URL, dropped key or partial refresh. A returned
+Read the error for a saved URL, dropped key or partial refresh. Check for
+regular `AGENTS.md` and the relative `CLAUDE.md -> AGENTS.md` link even if
+the provider settings are current. A returned
 clone/pull failure on add or update with successful refresh gives 502.
 After failure or disconnect inspect `org/agents/<agent-id>.md` and the actual
 `repos/<name>` path read-only. Avoid automatic retries and assumptions of

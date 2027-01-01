@@ -4906,7 +4906,9 @@ existing nonzero exit and error output.
 
 For old and new assignments, update and remove require a configured key
 and a genuinely missing checkout. Remove drops only that key without Git.
-Update saves the URL and clones once privately. It publishes exclusively,
+Update saves the URL and clones once privately. A populated source needs a
+checked-out branch at its upstream tip with the tracked files in place.
+An empty remote is valid. An incomplete checkout stays private. Update publishes exclusively,
 claiming the entire prepared parent if `repos/` was missing. Even an empty
 outside winner stays untouched. Add retains its existing clone or fast-forward
 behavior on the checkout's own upstream.
@@ -4922,7 +4924,12 @@ Presence (even clean or empty), redirection or uncertainty at the final check
 immediately before saving gives 409 with no settings change or refresh. A later
 arrival can coexist with the save even before file replacement. Detected
 conflicts still fail after a safe fresh refresh. A checkout may be inserted
-but unverified. A returned clone/pull failure with completed refresh gives
+but unverified if the local effective origin changes at the final path or
+cannot be checked on the published clone. Refresh leaves unrelated memory
+archives alone. It requires regular `AGENTS.md` and the raw relative
+`CLAUDE.md -> AGENTS.md` link after generation and after provider settings.
+Current settings alone cannot establish complete instructions.
+A returned clone/pull failure with completed refresh gives
 a saved-entry 502. Earlier errors and exceptions can leave partial results.
 Delivered HTTP errors exit 1 without success.
 
