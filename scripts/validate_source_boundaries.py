@@ -32,6 +32,60 @@ def expect(label: str, command: list[str], code: int, fragments: tuple[str, ...]
         print(output.strip())
 
 
+def validate_private_checkout(root: Path, command: list[str]) -> None:
+    relative = "runtime/orchestrator/repo_recovery.py"
+    source = """class RepoRecovery:
+    def provision(self):
+        clone_repo()
+        def verify_private_checkout():
+            if not private_git("for-each-ref", "--count=1", "--format=%(refname)"):
+                return
+            check_tips()
+            private_git("diff", "--quiet", "HEAD", "--")
+            check_source()
+            _check_index_flags(clone)
+        verify_private_checkout()
+        check_source()
+        self.delivery = "publication uncertain"
+        try:
+            if mounted:
+                _publish(stage_fd, key, target_fd, key)
+            else:
+                _publish(source_fd, stage.name, target_fd, "repos" if whole else key)
+        except OSError:
+            raise
+"""
+    verify = "        verify_private_checkout()\n"
+    for label, replacement in (
+        ("clone success only", ""),
+        ("matching tips and quiet diff only", '        check_tips()\n        private_git("diff", "--quiet")\n'),
+        ("mounted only", "        if mounted:\n    " + verify),
+        ("ordinary only", "        if not mounted:\n    " + verify),
+        ("ignored failure", "        try:\n    " + verify + "        except Exception:\n            pass\n"),
+    ):
+        write(root, relative, source.replace(verify, replacement))
+        expect(label, command, 1, (f"{relative}:", "REPO001: call verify_private_checkout()",
+                                    "check_source()", "before _publish"))
+    write(root, relative, source.replace(verify, "") + verify)
+    expect("verification after claim", command, 1, ("REPO001", "before _publish"))
+    write(root, relative, source.replace("            _check_index_flags(clone)\n", ""))
+    expect("incomplete verifier", command, 1, ("REPO001", "_check_index_flags(clone)"))
+    write(root, relative, source.replace("            check_tips()", "            return"))
+    expect("unreachable index check", command, 1, ("REPO001", "return early only for no refs"))
+    write(root, relative, source.replace(verify + "        check_source()\n", verify))
+    expect("missing source recheck", command, 1, ("REPO001", "check_source()"))
+    for branch in ("stage_fd", "source_fd"):
+        bad = source.replace(f"                _publish({branch}", "                mutate()\n"
+                             f"                _publish({branch}")
+        write(root, relative, bad)
+        expect(f"intervening work on {branch}", command, 1, ("REPO001", "before _publish"))
+    write(root, relative, source + "\ndef other():\n    clone_repo()\n    private_git('diff', '--quiet')\n")
+    write(root, "runtime/orchestrator/other.py", source.replace(verify, ""))
+    expect("verified claims and unrelated Git", command, 0)
+    (root / relative).unlink()
+    (root / "runtime/orchestrator/other.py").unlink()
+
+
 def validate_subthread_pump(root: Path, command: list[str]) -> None:
     relative = "runtime/daemon/subthread_exchange.py"
     pump = """class Prepared:
@@ -374,6 +428,7 @@ def main() -> int:
               "__import__('runtime.daemon.dynamic_unresolved')\n")
         write(root, "runtime/daemon/outside.py", "import runtime.daemon.outside\n")
         expect("other imports, outside layer and static limits", command, 0)
+        validate_private_checkout(root, command)
         validate_subthread_pump(root, command)
         expect("nonexistent source root", command[:-1] + [str(root / "missing")], 2,
                ("source root is not a directory",))

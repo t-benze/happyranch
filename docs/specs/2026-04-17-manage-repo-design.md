@@ -37,6 +37,23 @@ match that commit. A stale remote HEAD can leave no checkout even when Git
 exits zero. Leave that clone private and report the saved URL without guessing
 a branch.
 
+Even a quiet diff can omit tracked files. After checking the tip and diff,
+read the private index once with `git ls-files --cached -v -z`. Only ordinary
+`H` entries qualify. Reject skip-worktree, assume-unchanged and unknown tags,
+including when files happen to exist. Use NUL boundaries so arbitrary filename
+bytes cannot pose as flags. Recheck the assignment, destination, staging,
+clone and Git metadata identities before claiming either destination.
+
+One clone has a 120-second timeout. Up to six private local Git queries and
+one final origin query have five seconds each. The diff can visit the tracked
+tree. Index output scales with the total length of tracked names. Read it in
+64 KiB chunks with a 16 MiB total limit and at most 64 KiB of unfinished
+record between reads. An oversized, malformed, timed-out or failed index
+inspection leaves the saved URL and private clone in place. Report 409 after
+safe refresh and keep the writer uncertain. Never repair the index or fetch
+again. These are probe budgets. The writer can outlast the CLI timeout,
+including during process drain, refresh and reconciliation.
+
 Update makes one atomic exclusive claim. With an identified real parent
 the claim is for the key alone. With no parent the claim publishes the complete
 `repos/` tree containing that clone. Even an empty racing parent wins against
@@ -86,7 +103,11 @@ memory store. Leave unrelated archives alone. Before legacy migration check
 every source child because migration removes that directory. Permit first
 generation of instructions, then require regular `AGENTS.md` and the exact
 relative `CLAUDE.md -> AGENTS.md` link before provider settings and again
-afterwards. Report missing instructions even if settings were written.
+afterwards. If the pair fails, report incomplete instructions separately from
+provider progress. Settings may have been skipped, or the write may have
+returned with final verification incomplete. Neither establishes current
+contents. For providers without a settings writer the step is inapplicable.
+Retain any earlier checkout failure in the same detail.
 
 A missing agent still gives 404 on reload. A clone may be unpublished
 or already inserted but unverified. Check the detail for the saved URL or

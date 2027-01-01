@@ -217,6 +217,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(code, 1)
             self.assertIn(str(status), out)
             self.assertIn(response.text, out)
+            if status == 409:
+                self.assertEqual(out, f"Error (409): {response.text}\n")
             if status == 500:
                 self.assertIn("uncertain", out)
                 self.assertIn("read-only", out)
@@ -337,9 +339,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(self.terminal("unknown").uncertain)
 
     async def test_private_checkout(self) -> None:
-        for parent, file, kind in product((True, False), (True, False), ("stale", "empty", "trunk", "missing")):
+        kinds = ("stale", "empty", "trunk", "missing", "sparse", "ignoreStat")
+        for parent, file, kind in product((True, False), (True, False), kinds):
             with self.subTest(parent=parent, file=file, kind=kind):
                 async with self.recovery(parent):
+                    peer = self.parent / "peer/work"
+                    if parent:
+                        original = self.parent.stat(), peer.stat(), peer.read_bytes()
+                    displaced = self.root / "displaced"
                     if kind == "stale":
                         git(self.new, "symbolic-ref", "HEAD", "refs/heads/gone")
                     elif kind == "empty":
@@ -347,6 +354,17 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         git(self.root, "init", "--bare", "-b", "main", str(self.new))
                     elif kind == "trunk":
                         git(self.new, "branch", "-m", "trunk")
+                    elif kind in ("sparse", "ignoreStat"):
+                        config = self.root / "global"
+                        if kind == "sparse":
+                            template = self.root / "template"
+                            (template / "info").mkdir(parents=True)
+                            (template / "info/sparse-checkout").write_text("/unrelated\n")
+                            config.write_text("[core]\n sparseCheckout = true\n sparseCheckoutCone = false\n"
+                                              f'[init]\n templateDir = "{template}"\n')
+                        else:
+                            config.write_text("[core]\n ignoreStat = true\n")
+                        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
                     self.calls.clear()
                     run, stages = subprocess.run, []
 
@@ -354,36 +372,59 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         result = run(argv, **kwargs)
                         if "clone" in argv:
                             self.saved("update")
+                            self.live(self.dispositions[0].writer_id)
                             self.assertEqual(result.returncode, 0)
                             private = Path(argv[-1])
-                            stages.append((private, private.stat().st_ino))
-                            if kind == "missing":
-                                self.outsider(lambda: (private / "file").rename(self.root / "displaced"))
+                            stages.append((private, private.stat()))
+                            self.assertFalse(os.path.lexists(self.path))
+                            self.assertEqual(os.path.lexists(self.parent), parent)
+                            if kind in ("missing", "ignoreStat"):
+                                self.assertEqual((private / "file").read_text(), "new payload")
+                                self.outsider(lambda: (private / "file").rename(displaced))
+                            if kind in ("sparse", "ignoreStat"):
+                                self.assertFalse(os.path.lexists(private / "file"))
+                                self.assertEqual(git(private, "--no-optional-locks", "ls-files", "-v", "-z"),
+                                                 "S file\0" if kind == "sparse" else "h file\0")
+                                self.assertEqual(git(private, "rev-parse", "HEAD"), self.tip)
+                                self.assertEqual(git(private, "rev-parse", "@{upstream}"), self.tip)
+                                self.assertEqual(git(private, "show", "HEAD:file"), "new payload")
+                                git(private, "--no-optional-locks", "-c", "core.fsmonitor=false",
+                                    "diff", "--quiet", "HEAD", "--")
                         return result
 
-                    incomplete = kind in ("stale", "missing")
+                    incomplete = kind in ("stale", "missing", "sparse", "ignoreStat")
                     with patch.object(subprocess, "run", clone), \
                             patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
                         response = await self.cli("update", file, 409 if incomplete else 200)
                     self.saved("update")
                     self.refreshed()
-                    (private, inode), = stages
+                    (private, identity), = stages
                     actual = private if incomplete else self.path
-                    self.assertEqual(actual.stat().st_ino, inode)
+                    self.assertTrue(os.path.samestat(actual.stat(), identity))
                     self.assertEqual(git(actual, "remote", "get-url", "origin"), str(self.new))
+                    if parent:
+                        self.assertTrue(os.path.samestat(self.parent.stat(), original[0]))
+                        self.assertTrue(os.path.samestat(peer.stat(), original[1]))
+                        self.assertEqual(peer.read_bytes(), original[2])
                     if incomplete:
                         publish.assert_not_called()
-                        self.assertFalse(self.path.exists())
-                        self.assertEqual(self.parent.exists(), parent)
+                        self.assertFalse(os.path.lexists(self.path))
+                        self.assertEqual(os.path.lexists(self.parent), parent)
                         self.assertEqual(git(private, "rev-parse", "origin/main"), self.tip)
-                        self.assertFalse((private / "file").exists())
+                        self.assertFalse(os.path.lexists(private / "file"))
                         if kind == "stale":
                             self.assertEqual(git(private, "for-each-ref", "refs/heads"), "")
+                        elif kind == "sparse":
+                            self.assertFalse(os.path.lexists(displaced))
                         else:
-                            self.assertEqual((self.root / "displaced").read_text(), "new payload")
+                            self.assertEqual(displaced.read_text(), "new payload")
+                        if kind in ("sparse", "ignoreStat"):
+                            self.assertEqual(git(private, "ls-files", "-v", "-z"),
+                                             "S file\0" if kind == "sparse" else "h file\0")
+                            self.assertIn("index", response.json()["detail"])
                         for text in ("WAS saved", "checkout incomplete", "no publication attempted",
-                                     "refresh completed", "read-only"):
-                            self.assertIn(text, response.text)
+                                     "refresh completed", "org/agents/worker.md", str(self.path), "read-only"):
+                            self.assertIn(text, response.json()["detail"])
                         self.assertTrue(self.terminal("unknown").uncertain)
                     else:
                         publish.assert_called_once()
@@ -1198,14 +1239,24 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(self.calls, [])
 
     async def test_instruction_delivery(self) -> None:
-        for action, file, cut in product(("remove", "update"), (True, False),
-                                         ("generated", "opening", "link", "first")):
+        cuts = ("generated", "opening", "link", "first", "codex")
+        cases = list(product(("remove", "update"), (True, False), cuts))
+        cases.extend(("update", file, "combined") for file in (True, False))
+        for action, file, cut in cases:
             with self.subTest(action=action, file=file, cut=cut):
                 async with self.recovery(parent=action == "remove"):
+                    if cut == "combined":
+                        git(self.new, "symbolic-ref", "HEAD", "refs/heads/gone")
+                        self.calls.clear()
+                    if cut == "codex":
+                        self.canonical.write_text(render_agent_text(replace(self.before, executor="codex")))
+                        self.before = parse_agent_file(self.canonical)
                     link = self.workspace / "CLAUDE.md"
                     moved = self.root / "displaced"
                     self.pair.rename(self.root / "stale")
-                    write, opened = ContextBuilder.write_claude_md, Path.open
+                    renderer = "write_agents_md" if cut == "codex" else "write_claude_md"
+                    write, opened = getattr(ContextBuilder, renderer), Path.open
+                    settings = recovery.ClaudeWorkspaceAdapter.write_settings_json
                     events = []
 
                     def instructions(ctx: ContextBuilder, *args: object, **kwargs: object) -> None:
@@ -1213,7 +1264,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("Original prompt", self.pair.read_text())
                         self.assertEqual(os.readlink(link), "AGENTS.md")
                         events.append("generated")
-                        if cut == "generated":
+                        if cut in ("generated", "codex"):
                             self.outsider(lambda: self.pair.rename(moved))
                         elif cut == "link":
                             self.outsider(lambda: link.rename(moved))
@@ -1221,34 +1272,50 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
                     def opening(path: Path, *args: object, **kwargs: object) -> object:
                         if path == self.settings and ("w" in args or kwargs.get("mode") == "w"):
-                            if cut == "opening":
+                            if cut in ("opening", "combined"):
                                 self.outsider(lambda: self.pair.rename(moved))
                                 self.assertFalse(self.pair.exists())
                             events.append("settings")
                         return opened(path, *args, **kwargs)
 
-                    with patch.object(ContextBuilder, "write_claude_md", instructions), patch.object(Path, "open", opening):
+                    def deliver(adapter: recovery.ClaudeWorkspaceAdapter, *args: object, **kwargs: object) -> None:
+                        settings(adapter, *args, **kwargs)
+                        events.append("returned")
+
+                    with patch.object(ContextBuilder, renderer, instructions), patch.object(Path, "open", opening), \
+                            patch.object(recovery.ClaudeWorkspaceAdapter, "write_settings_json", deliver):
                         response = await self.cli(action, file, 200 if cut == "first" else 409)
                     self.saved(action)
                     if action == "remove":
                         self.assertEqual(self.calls, [])
+                    elif cut == "combined":
+                        self.assertFalse(os.path.lexists(self.parent))
+                        self.assertIn("private branch and upstream", response.text)
                     else:
                         self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
                     if cut == "first":
+                        self.assertEqual(events, ["generated", "settings", "returned"])
                         self.refreshed()
                         self.assertFalse(self.terminal("settled").uncertain)
                         continue
                     self.assertTrue(self.terminal("unknown").uncertain)
+                    detail = response.json()["detail"]
+                    checkout = "checkout published and verified" if action == "update" else "no checkout published"
+                    if cut == "combined":
+                        checkout = "private checkout incomplete, no publication attempted"
                     for text in ("WAS saved" if action == "update" else "dropped", "instructions incomplete",
-                                 "read-only"):
-                        self.assertIn(text, response.text)
-                    self.assertNotIn("instructions refreshed", response.text)
-                    if cut == "opening":
-                        self.assertEqual(events, ["generated", "settings"])
+                                 checkout, "AGENTS.md", "CLAUDE.md", "org/agents/worker.md", str(self.path), "read-only"):
+                        self.assertIn(text, detail)
+                    self.assertNotIn("instructions refreshed", detail)
+                    self.assertNotIn("settings verified", detail)
+                    if cut in ("opening", "combined"):
+                        self.assertEqual(events, ["generated", "settings", "returned"])
                         self.assertIn("Bash(echo:*)", json.loads(self.settings.read_text())["permissions"]["allow"])
+                        progress = "provider settings write returned, final verification incomplete"
                     else:
                         self.assertEqual(events, ["generated"])
                         self.assertEqual(self.settings.read_text(), "stale")
+                        progress = "provider settings not applicable" if cut == "codex" else "provider settings skipped"
                     if cut == "link":
                         self.assertEqual(os.readlink(moved), "AGENTS.md")
                         self.assertFalse(link.is_symlink())
@@ -1257,6 +1324,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(self.pair.exists())
                         self.assertEqual(os.readlink(link), "AGENTS.md")
                         self.assertIn("Original prompt", moved.read_text())
+                    self.assertIn(f"instructions incomplete, {progress}. Inspect", detail)
+                    self.assertEqual(detail.count("provider settings"), 1)
 
     async def test_memory_layouts(self) -> None:
         for action, layout in product(("remove", "update"),

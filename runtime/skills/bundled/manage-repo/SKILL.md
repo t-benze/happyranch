@@ -61,6 +61,8 @@ Repository keys must fully match `[a-z0-9-]{1,32}` (ASCII lowercase letters, dig
 - **update** changes only the saved URL and publishes one fresh private clone
   exclusively. If `repos/` was missing, the complete parent is published at once.
   A populated source needs a checkout at the upstream tip before publication.
+  Skip-worktree or assume-unchanged entries can hide missing files. These
+  entries or an inconclusive private index check prevent publication.
   An empty remote is valid. Update checks the effective origin again in place.
 
 Both require a missing checkout, even for older assignments. Never move aside,
@@ -97,6 +99,8 @@ ref or switch or reset the primary. Stop and report missing prerequisites.
   An incomplete checkout may remain private. An inserted clone can fail final
   origin verification. Check for regular `AGENTS.md` and the relative
   `CLAUDE.md -> AGENTS.md` link even when provider settings look current.
+  If the pair is incomplete, check whether the settings step was skipped,
+  returned without final verification or did not apply.
 - `502` reports a saved entry after clone/pull returned failure and refresh
   completed. Other errors can leave an incomplete refresh or an inserted
   checkout whose identity could not be verified. Delivered HTTP errors exit 1.

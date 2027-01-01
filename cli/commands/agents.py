@@ -536,12 +536,14 @@ def register(sub) -> None:
             "Update and remove require a configured key and a missing repos/<name>. "
             "Presence (even empty) or uncertainty at the final pre-save check gives 409 "
             "without changing settings. Update saves the URL, checks the private clone "
-            "and publishes exclusively. An empty remote is valid. An incomplete checkout "
-            "stays private. An inserted checkout can fail final origin verification. "
+            "and publishes exclusively. An empty remote is valid. Incomplete checkouts "
+            "and those with skip-worktree or assume-unchanged entries stay private. "
+            "An inserted checkout can fail final origin verification. "
             "Remove drops only the entry and runs no Git. A later arrival "
             "is preserved and the save may stand. After failure or disconnect inspect "
-            "org/agents/<agent-id>.md, the path and the generated instruction pair "
-            "read-only. Do not retry automatically."
+            "org/agents/<agent-id>.md, the path, generated instruction pair and applicable settings "
+            "read-only. A returned settings write can still lack final verification. "
+            "Do not retry automatically."
         ),
         epilog=(
             "Until either command finishes, even after disconnect, pause direct definition "

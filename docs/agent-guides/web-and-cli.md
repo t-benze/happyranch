@@ -4908,7 +4908,9 @@ For old and new assignments, update and remove require a configured key
 and a genuinely missing checkout. Remove drops only that key without Git.
 Update saves the URL and clones once privately. A populated source needs a
 checked-out branch at its upstream tip with the tracked files in place.
-An empty remote is valid. An incomplete checkout stays private. Update publishes exclusively,
+An empty remote is valid. An incomplete or unverifiable checkout stays private,
+including when skip-worktree or assume-unchanged flags can hide missing files
+from a quiet diff. Update publishes exclusively,
 claiming the entire prepared parent if `repos/` was missing. Even an empty
 outside winner stays untouched. Add retains its existing clone or fast-forward
 behavior on the checkout's own upstream.
@@ -4928,7 +4930,9 @@ but unverified if the local effective origin changes at the final path or
 cannot be checked on the published clone. Refresh leaves unrelated memory
 archives alone. It requires regular `AGENTS.md` and the raw relative
 `CLAUDE.md -> AGENTS.md` link after generation and after provider settings.
-Current settings alone cannot establish complete instructions.
+For an incomplete pair the detail distinguishes a skipped settings step,
+a returned write with final verification incomplete, and an inapplicable step.
+Inspect both outputs even when the settings look current.
 A returned clone/pull failure with completed refresh gives
 a saved-entry 502. Earlier errors and exceptions can leave partial results.
 Delivered HTTP errors exit 1 without success.

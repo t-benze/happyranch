@@ -5,10 +5,12 @@ from contextlib import ExitStack, contextmanager
 import ctypes
 import os
 from pathlib import Path
+import selectors
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Callable
 
 from runtime.orchestrator.agent_def import AgentDef
@@ -69,6 +71,46 @@ def _publish(source_dir: int, source: str, dest_dir: int, dest: str) -> None:
         raise OSError(ctypes.get_errno(), "exclusive insertion failed")
 
 
+def _check_index_flags(clone: Path) -> None:
+    """A quiet diff can skip paths marked skip-worktree or assume-unchanged."""
+    command = ["git", "--no-optional-locks", "-C", str(clone), "-c", "core.fsmonitor=false",
+               "ls-files", "--cached", "-v", "-z"]
+    deadline = time.monotonic() + 5
+    budget = 16 * 1024 * 1024
+    try:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}) as child:
+            try:
+                assert child.stdout is not None
+                with selectors.DefaultSelector() as ready:
+                    ready.register(child.stdout, selectors.EVENT_READ)
+                    pending = b""
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not ready.select(remaining):
+                            raise RecoveryConflict("private index inspection timed out")
+                        chunk = os.read(child.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        budget -= len(chunk)
+                        if budget < 0:
+                            raise RecoveryConflict("private index inspection limit exceeded")
+                        records = (pending + chunk).split(b"\0")
+                        pending = records.pop()
+                        # Only ordinary cached entries (uppercase H) are verifiable.
+                        if len(pending) > 65536 or any(
+                            not record.startswith(b"H ") or len(record) <= 2 for record in records
+                        ):
+                            raise RecoveryConflict("private index prevents full checkout verification")
+                if pending or child.wait(timeout=max(0, deadline - time.monotonic())):
+                    raise RecoveryConflict("cannot verify private index")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RecoveryConflict("cannot verify private index") from exc
+
+
 class RepoRecovery:
     """Track the first conflict separately from subsequent safe refresh work.
 
@@ -87,10 +129,16 @@ class RepoRecovery:
         self.check_workspace()
         self.parent_id = _identity(self.parent)
         self.clone_id: tuple[int, int] | None = None
+        self.git_id: tuple[int, int] | None = None
         self.problem = ""
         self.delivery = "no checkout published"
-        self.refresh = "refresh skipped"
+        self._refresh = "refresh skipped"
+        self._settings_progress = ""
         self.check_path()
+
+    @property
+    def refresh(self) -> str:
+        return ", ".join(filter(None, (self._refresh, self._settings_progress)))
 
     def check_workspace(self) -> None:
         if (_identity(self.workspace.parent) is None
@@ -111,10 +159,14 @@ class RepoRecovery:
             raise RecoveryConflict("checkout path present, even an empty directory blocks recovery")
         if _identity(self.path) != self.clone_id:
             raise RecoveryConflict("published checkout missing or replaced")
-        if (_identity(self.path / ".git") != self.git_id
-                or _identity(self.path / ".git/config", directory=False) != self.config_id
-                or (self.path / ".git/config").read_bytes() != self.config):
-            raise RecoveryConflict("published origin could not be verified")
+        self._check_metadata(self.path, "published")
+
+    def _check_metadata(self, clone: Path, location: str) -> None:
+        config = clone / ".git/config"
+        if (_identity(clone / ".git") != self.git_id
+                or _identity(config, directory=False) != self.config_id
+                or config.read_bytes() != self.config):
+            raise RecoveryConflict(f"{location} origin could not be verified")
 
     def observe(self) -> None:
         if self.problem:
@@ -164,6 +216,8 @@ class RepoRecovery:
                 self.check_path()
                 if _identity(stage) != stage_id or _identity(clone) != clone_id:
                     raise RecoveryConflict("private staging changed, writes may have been redirected")
+                if self.git_id is not None:
+                    self._check_metadata(clone, "private")
 
         check_source()
         self.delivery = "private clone incomplete, no publication attempted"
@@ -202,15 +256,21 @@ class RepoRecovery:
                 or private_git(*origin) != expected):
             raise RecoveryConflict("private clone origin mismatch")
 
-        # A stale remote HEAD can leave remote refs but no checkout even
-        # though clone succeeded. Never guess which branch to materialize.
-        self.delivery = "private checkout incomplete, no publication attempted"
-        if private_git("for-each-ref", "--count=1", "--format=%(refname)"):
+        def verify_private_checkout() -> None:
+            # A stale remote HEAD can leave refs but no checkout. Only a
+            # genuinely empty remote needs no branch or upstream.
+            if not private_git("for-each-ref", "--count=1", "--format=%(refname)"):
+                return
             tips = private_git("rev-parse", "--revs-only", "HEAD^{commit}", "@{upstream}^{commit}").splitlines()
             if len(tips) != 2 or tips[0] != tips[1]:
                 raise RecoveryConflict("private branch and upstream could not be verified")
             private_git("-c", "core.fsmonitor=false", "diff", "--quiet", "--no-ext-diff",
                         "--no-textconv", "--ignore-submodules=all", "HEAD", "--")
+            check_source()
+            _check_index_flags(clone)
+
+        self.delivery = "private checkout incomplete, no publication attempted"
+        verify_private_checkout()
         check_source()
         self.delivery = "private clone finished, publication uncertain"
         try:
@@ -274,7 +334,7 @@ class RepoRecovery:
                     _identity(link, directory=False)
         except (OSError, RecoveryConflict):
             if require_pair:
-                self.refresh = "history and memory refreshed, instructions incomplete"
+                self._refresh = "history and memory refreshed, instructions incomplete"
             raise
 
         for name in ("task_history.md", "recent_tasks.md"):
@@ -334,21 +394,26 @@ class RepoRecovery:
                             raise RecoveryConflict("settings changed, writes may have been redirected")
                         settings_id = actual
 
+            self._settings_progress = ("provider settings skipped" if settings is not None
+                                       else "provider settings not applicable")
             check()
-            self.refresh = "history and memory refresh incomplete"
+            self._refresh = "history and memory refresh incomplete"
             PersistentWorkspaceSetup(ctx._settings).ensure_files(self.workspace, agent.name)
             check()
-            self.refresh = "history and memory refreshed, instructions incomplete"
+            self._refresh = "history and memory refreshed, instructions incomplete"
             writer = ctx.write_claude_md if isinstance(adapter, ClaudeWorkspaceAdapter) else ctx.write_agents_md
             writer(self.workspace, agent.name, agent.system_prompt)
             check(require_pair=True)
-            self.refresh = "instructions refreshed, provider settings incomplete"
+            self._refresh = "instructions refreshed"
             if isinstance(adapter, ClaudeWorkspaceAdapter):
                 adapter.write_settings_json(self.workspace, agent_name=agent.name)
             elif isinstance(adapter, OpencodeWorkspaceAdapter):
                 adapter.write_opencode_json(self.workspace, agent_name=agent.name)
+            if settings is not None:
+                self._settings_progress = "provider settings write returned, final verification incomplete"
             check(require_pair=True)
             if settings is not None and settings_id is None:
                 raise RecoveryConflict("provider settings missing after refresh")
-            self.refresh = "workspace refresh completed"
+            self._settings_progress = ""
+            self._refresh = "workspace refresh completed"
             return agent

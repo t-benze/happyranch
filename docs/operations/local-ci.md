@@ -3389,6 +3389,19 @@ python scripts/validate_private_operator_endpoints.py
 scripts/local_ci.sh boundary-lint [--source-root <isolated-root>]
 ```
 
+`REPO001` checks direct `_publish` calls in `RepoRecovery.provision` in
+`runtime/orchestrator/repo_recovery.py`. Call `verify_private_checkout()`
+then `check_source()` before the delivery label and the two arms of the
+mounted-directory choice inside the publication `try`. The local verifier
+may return early only for the fixed no-refs check and must end with
+`_check_index_flags(clone)`. The synthetic CLI cases reject clone-only and
+quiet-diff-only publication, one-sided or late checks and intervening work.
+This AST rule recognizes the current statement shapes and names. It cannot
+follow aliases or dynamic calls, check the Git results, prove index coverage
+or establish which files reached disk. The focused
+[recovery cases](../specs/2026-04-17-manage-repo-design.md#verification)
+exercise the actual checkout separately.
+
 `PUMP001` checks the fixed page and fragment sites in
 `runtime/daemon/subthread_exchange.py`. Enter the page and write each
 fragment directly under `release`. Under the gate, follow a clear poll
