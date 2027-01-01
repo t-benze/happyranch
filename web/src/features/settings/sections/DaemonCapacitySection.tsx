@@ -601,7 +601,7 @@ function CapacityEditor({ read, org, query, deny }: {
           <DialogDescription>{t('settings.capacity.reviewHelp')}</DialogDescription>
           <DialogFooter className="flex-row gap-2">
             <Button id="capacity-keep" variant="outline" className={`min-h-10 flex-1 px-3 whitespace-normal ${FOCUS_RING}`} onClick={() => resolve(true)}>{t('settings.capacity.keep')}</Button>
-            <Button id="capacity-replace-draft" variant="destructiveOutline" className={`bg-danger-soft min-h-10 flex-1 px-3 whitespace-normal ${FOCUS_RING}`}
+            <Button id="capacity-replace-draft" variant="destructiveOutline" className={`bg-danger-soft text-foreground min-h-10 flex-1 px-3 whitespace-normal ${FOCUS_RING}`}
               onClick={() => resolve(false)}>{t('settings.capacity.replaceDraft')}</Button>
           </DialogFooter>
         </DialogContent>
