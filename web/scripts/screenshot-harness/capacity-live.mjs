@@ -137,12 +137,12 @@ async function exercise(width, locale, theme) {
     assert.deepEqual(bounds, [], name + ' clipping');
     shots[name] = await p.evaluate(() => {
       const metrics = {};
-      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-pending,#capacity-refresh,#capacity-reason-help,#capacity-receipt,#capacity-file,.capacity-actions,#capacity-activate,#capacity-replace,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
+      for (const el of document.querySelectorAll('#settings-heading,#settings-scope,#settings-pane form, .capacity-card,.capacity-row,.capacity-row label,.capacity-row p,.capacity-stepper,#capacity-effect,#capacity-apply,#capacity-cancel,#capacity-pending,#capacity-refresh,#capacity-reason-help,#capacity-receipt,#capacity-file,.capacity-actions,#capacity-activate,#capacity-replace,#capacity-reason,.capacity-stepper button,.capacity-stepper input')) {
         const r = el.getBoundingClientRect(), css = getComputedStyle(el);
         const row = el.closest('.capacity-row')?.querySelector('input')?.id;
         const key = el.id || [row, el.tagName, el.className].filter(Boolean).join('.');
         metrics[key] = { rect: [r.x, r.y, r.width, r.height],
-          ...Object.fromEntries('padding margin gap fontFamily fontSize fontWeight lineHeight color backgroundColor borderRadius boxShadow letterSpacing'.split(' ').map(k => [k, css[k]])) };
+          ...Object.fromEntries('padding margin gap fontFamily fontSize fontWeight lineHeight color backgroundColor borderRadius boxShadow letterSpacing borderTop borderBottom borderLeft borderRight outline outlineOffset transitionDuration'.split(' ').map(k => [k, css[k]])) };
       }
       return metrics;
     });
@@ -606,6 +606,196 @@ async function exercise(width, locale, theme) {
       await p.goto(route + '?fixture=' + crypto.randomUUID());
       await wait('workers');
     };
+    // F1/F7/F10: the second tap uses exactly the first coordinate. Check
+    // actual click targets as well as both values and all viewport boxes.
+    for (const [code, status] of [
+      ['audit_failed', 503], ['invalid_settings_candidate', 422], ['config_write_failed', 503],
+      ['quota', 0], ['quota-restored', 0],
+    ]) {
+      for (const [field, index, delta] of [
+        ['workers', 2, 1], ['workers', 0, -1], ['cap', 5, 1], ['cap', 3, -1],
+      ]) {
+        await cleanStart();
+        await p.evaluate(() => document.fonts.ready);
+        await workers.fill('8');
+        await reason.fill(why);
+        const alert = id('outcome').locator('[role=alert]');
+        if (status) {
+          response = () => rejected(status, code);
+          await apply.click();
+          await alert.waitFor();
+          assert((await alert.innerText()).trim());
+        } else {
+          await p.evaluate(() => {
+            const write = Storage.prototype.setItem;
+            window.restoreStorage = () => { Storage.prototype.setItem = write; };
+            Storage.prototype.setItem = function(key, value) {
+              if (key === 'happyranch.capacity.draft.v1') throw new DOMException('QuotaExceededError');
+              return write.call(this, key, value);
+            };
+          });
+        }
+        if (code === 'quota-restored') {
+          await workers.fill('7');
+          await workers.fill('8');
+          await alert.waitFor();
+          await p.evaluate(() => {
+            window.restoreStorage();
+            // A disappearing warning can clamp a scrolled viewport.
+            for (let el = document.querySelector('#capacity-panel'); el; el = el.parentElement) {
+              if (getComputedStyle(el).overflowY === 'auto') el.scrollTop = el.scrollHeight;
+            }
+          });
+        }
+        const key = 'fixed-' + code + '-' + field + (delta > 0 ? '-plus' : '-minus');
+        const puts = [clientPuts, writes.length];
+        await valid(8, 13, why);
+        const boxes = await rects();
+        assert.equal(boxes.length, 6);
+        const [x, y, w, h] = boxes[index];
+        const button = 'capacity-' + field + (delta > 0 ? '-plus' : '-minus');
+        const values = i => field === 'workers' ? [8 + i * delta, 13] : [8, 13 + i * delta];
+        await p.evaluate(() => {
+          window.presses = [];
+          document.addEventListener('click', e => {
+            window.presses.push([e.target.closest('button')?.id, e.timeStamp]);
+          }, true);
+        });
+        const steps = [];
+        for (const i of [1, 2]) {
+          await p.touchscreen.tap(x + w / 2, y + h / 2);
+          steps.push(await p.evaluate(() => ({
+            values: [...document.querySelectorAll('.capacity-stepper input')].map(e => e.value),
+            hit: window.presses.at(-1), warning: !!document.querySelector('#capacity-outcome [role=alert]'),
+          })));
+          steps.at(-1).boxes = await rects();
+          assert.deepEqual([clientPuts, writes.length], puts);
+          if (i === 1) await p.waitForTimeout(80);
+        }
+        console.log(tag, key, JSON.stringify({ boxes, steps }));
+        assert.deepEqual(steps.map(s => s.values), [values(1).map(String), values(2).map(String)], key);
+        assert.deepEqual(await p.evaluate(() => window.presses.map(hit => hit[0])), [button, button], key);
+        for (const step of steps) {
+          assert.deepEqual(step.boxes, boxes, key);
+          assert(step.warning, key);
+        }
+        if (index === 2) await shot(key);
+        await valid(...values(2), why);
+        if (field === 'workers' && delta === -1) {
+          // Back at 6/13. A reason alone cannot submit.
+          assert(await apply.isDisabled());
+          await id('workers-minus').click();
+          await valid(5, 13, why);
+        }
+        assert.deepEqual([clientPuts, writes.length], puts);
+        await send(applied(...values(field === 'workers' && delta === -1 ? 3 : 2)), null, initial);
+        assert.equal(clientPuts, puts[0] + 1);
+        assert(writes.at(-1).reasonMatches);
+        if (index !== 2) note(key);
+      }
+    }
+
+    // F3: a different request can renew the editing context with no
+    // Capacity request in flight. Exercise the real metrics retry, and
+    // hold both bootstrap and the following Capacity read independently.
+    const renew = async changedOwner => {
+      const retry = p.waitForResponse(r => r.url().endsWith('/metrics') && r.status() === 200);
+      const started = hold(), resume = hold();
+      await p.route('**/api/v1/metrics', r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+      await p.route('**/api/v1/auth/bootstrap', async r => {
+        started.resolve();
+        await resume.promise;
+        await r.fulfill({ json: { token: changedOwner ? crypto.randomUUID() : 'synthetic' } });
+      }, { times: 1 });
+      await p.evaluate(() => dispatchEvent(new Event('visibilitychange')));
+      await Promise.race([started.promise, p.waitForTimeout(2000).then(() => { throw new Error('missing bootstrap'); })]);
+      const during = await privateView();
+      resume.resolve();
+      await (await retry).finished();
+      return during;
+    };
+    const privateView = () => p.evaluate(() => ({
+      editor: !!document.querySelector('#capacity-workers,#capacity-reason,#capacity-draft-reason'),
+      actions: !!document.querySelector('#capacity-apply,#capacity-ack,#capacity-review,#capacity-check,#capacity-activate'),
+      dialog: !!document.querySelector('[role=dialog]'),
+    }));
+    const withheld = { editor: false, actions: false, dialog: false };
+    for (const changedOwner of [true, false]) {
+      await p.evaluate(() => sessionStorage.removeItem('happyranch.token'));
+      await cleanStart(pending);
+      await id('activate').click();
+      await reason.fill(why);
+      await id('ack').check();
+      assert(await apply.isEnabled());
+      const puts = [clientPuts, writes.length];
+      const label = changedOwner ? 'changed' : 'same';
+      const during = await renew(changedOwner);
+      const delay = hold(), issued = hold();
+      response = () => { issued.resolve(); return delay.promise; };
+      await id('refresh').click();
+      await Promise.race([issued.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing refresh'); })]);
+      const delayedView = await privateView();
+      delay.resolve(rejected(503, 'unavailable'));
+      await p.waitForSelector('#capacity-refresh:enabled');
+      const failedView = await privateView();
+      console.log(tag, label, { during, delayedView, failedView });
+      assert.deepEqual(failedView, withheld, label + ' failed read after metrics renewal');
+      assert.deepEqual(during, withheld, label + ' awaiting bootstrap');
+      assert.deepEqual(delayedView, withheld, label + ' awaiting fresh authority');
+      for (const reply of [ok({}), ok({ ...pending, usage: undefined }), forbidden]) {
+        response = () => reply;
+        const read = p.waitForResponse(r => r.url().endsWith('/daemon-capacity'));
+        await id('refresh').click();
+        await (await read).finished();
+        await p.waitForSelector('#capacity-refresh:enabled');
+        assert.deepEqual(await privateView(), withheld);
+      }
+      assert(await p.evaluate(() => !dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+      response = () => ok(pending);
+      await id('refresh').click();
+      await wait('workers');
+      assert(await apply.isDisabled());
+      assert.equal(await id('ack').count(), 0);
+      if (changedOwner) {
+        await valid(6, 13);
+        assert.equal(await reason.count() + await id('review').count(), 0);
+      } else {
+        await valid(8, 13, why);
+        await id('review').click();
+        await wait('keep');
+        assert.deepEqual(await renew(true), withheld, 'open comparison during renewal');
+        assert.deepEqual(await privateView(), withheld);
+        assert.deepEqual(await renew(false), withheld);
+        await id('refresh').click();
+        await id('review').click();
+        await id('keep').click();
+        await valid(8, 13, why);
+        assert(await apply.isDisabled());
+        assert.equal(await id('ack').count(), 0);
+      }
+      assert.deepEqual([clientPuts, writes.length], puts);
+      note('F3-renewal-' + label);
+    }
+    await cleanStart();
+    await workers.fill('8');
+    await reason.fill(why);
+    const prior = hold(), requestedPrior = hold();
+    const beforeRenewal = [clientPuts, writes.length];
+    response = () => { requestedPrior.resolve(); return prior.promise; };
+    await id('refresh').click();
+    await Promise.race([requestedPrior.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing earlier GET'); })]);
+    await renew(false);
+    prior.resolve(ok(initial));
+    await p.waitForSelector('#capacity-refresh:enabled');
+    assert.deepEqual(await privateView(), withheld, 'late GET issued before renewal');
+    response = () => ok(initial);
+    await id('refresh').click();
+    await wait('review');
+    await valid(8, 13, why);
+    assert(await apply.isDisabled());
+    assert.deepEqual([clientPuts, writes.length], beforeRenewal);
+    note('F3-renewal-late-same');
+
     await cleanStart();
     await workers.fill('8');
     await reason.fill(why);
@@ -620,6 +810,7 @@ async function exercise(width, locale, theme) {
       assert.deepEqual(await rects(), confirmed, 'F1 stationary after confirmation');
     }
     await valid(10, 15);
+    assert(!/Applied and saved|已生效并保存/.test(await id('outcome').innerText()));
     assert.equal(writes.length, clickCount + 1);
     await shot('after-confirmation');
     note('F1-stationary-8-13-to-10-15');

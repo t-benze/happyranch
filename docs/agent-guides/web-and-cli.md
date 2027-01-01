@@ -3673,8 +3673,16 @@ Panel behavior follows below.
   reads at write settlement. It records the exact mutation object before
   publishing a matching usable reply. Every successful read, including an
   identical response, has its own browser receipt. A failed or unusable
-  refresh retains the last usable values with their original receipt, blocks
-  Apply and offers retry. A successful PUT and separate authorized GET must
+  refresh retains the last usable values with their original receipt only
+  for the same verified editing context. It blocks Apply and offers retry.
+  A 401 observed by the shared client, including on an unrelated metrics
+  read, immediately withdraws the previous editor and its dialogs. The
+  signal contains no request or response data. No read begun before that
+  refusal can restore the editor. Require a new usable Capacity read and
+  match the owner before showing a retained draft. Restore no consent.
+  A different verified context cannot adopt the old draft.
+
+  A successful PUT and separate authorized GET must
   agree on the submitted active, persisted and resolved values and revision
   before confirmation. No automatic mutation retry, including after a 401.
   A conflict, lost result, partial publication or failed readback requires a
@@ -3699,7 +3707,11 @@ Panel behavior follows below.
   fresh consent. Explicit discard, replacement or verified resolution without
   newer edits clears recovery. A failed storage update attempts to remove
   the obsolete entry. Keep the latest draft in memory and warn before loss
-  when storage is unavailable. Stay preserves the draft and returns focus.
+  when storage is unavailable. The reload warning lasts for the dirty
+  draft even if a later storage attempt succeeds. Keep status, refusals
+  and warnings below both limit rows without scrolling on update. Edits
+  clear previous success. A refusal remains until retry or discard.
+  Stay preserves the draft and returns focus.
   The request includes a reason. The addressed organization's audit uses
   bearer attribution. Both initial and terminal logging can fail.
 
@@ -3707,7 +3719,10 @@ Panel behavior follows below.
   with private synthetic responses in both languages and themes at 390×844
   and 1440×900. From active 6/13 it checks both rows through the eight-to-nine
   digit transition in both directions. All six controls stay in place during
-  entry and two taps at one point. It also checks the full safe integer in
+  entry and two taps at one point. This includes both signs after audit,
+  validation and write failures, storage loss and recovery at the scroll
+  limit. The fixture exercises an unrelated metrics 401 through bootstrap,
+  failed reads and fresh comparison. It also checks the full safe integer in
   each field without horizontal scrolling. When usage is unavailable the
   refresh action sits beside the explanation.
   `capacity-states.mjs` retains the receipt, visibility, contrast,

@@ -163,7 +163,13 @@ function CapacityReader({ org }: { org: string }) {
   const snapshot = fresh && classified.status === 'usable' ? classified.snapshot : null;
   const usable = snapshot && editableCapacity(snapshot) ? snapshot : null;
   const unauthorized = query.error instanceof ApiError && [401, 403].includes(query.error.status);
-  const restricted = unauthorized || query.error instanceof CapacityContextChanged || (!!snapshot && !usable);
+  const retired = !!observation && observation.contextVersion !== query.contextVersion;
+  const unverified = !!last && (!observation?.context || (observation.outcome !== 'usable'
+    && observation.context !== last.context));
+  const incoming = query.readingContext ?? observation?.context;
+  const switching = !!last && !!incoming && incoming !== last.context;
+  const restricted = unauthorized || query.error instanceof CapacityContextChanged || (!!snapshot && !usable)
+    || retired || unverified;
   // Withhold the entire editor DOM on access loss, but keep its owner and
   // pending ticket mounted. Only a new authorized GET can lift the hold.
   const differentOwner = observation?.context && lockedContext
@@ -185,14 +191,18 @@ function CapacityReader({ org }: { org: string }) {
   const refresh = <Button id="capacity-refresh" variant="outline" className={FOCUS_RING} disabled={query.isFetching}
     onClick={() => void query.refetch()}>{t('settings.capacity.retry')}</Button>;
   let restriction = null;
-  if (denied || restricted || differentOwner) {
-    const shadow = snapshot?.environment_shadowed.length;
+  if (denied || restricted || differentOwner || switching) {
+    const showRead = !unauthorized && !retired && !unverified && !switching && !differentOwner
+      && !(denied && !snapshot);
+    const shadow = showRead && snapshot?.environment_shadowed.length;
     restriction = (
       <>
         <div className={NOTICE} role="alert">
-          {t(shadow ? 'settings.capacity.override' : snapshot && !snapshot.live_apply_supported
+          {t(unauthorized ? 'settings.capacity.readonly'
+            : !showRead ? query.isFetching ? 'settings.capacity.loading' : 'settings.capacity.refreshFailed'
+            : shadow ? 'settings.capacity.override' : snapshot && !snapshot.live_apply_supported
             ? 'settings.capacity.legacy' : 'settings.capacity.readonly')}
-          {restricted && !differentOwner && snapshot?.live_apply_supported && snapshot.active && (
+          {restricted && showRead && snapshot?.live_apply_supported && snapshot.active && (
             <p>{t('settings.capacity.active')} · {snapshot.active.queue_workers} / {snapshot.active.host_global_session_cap}</p>
           )}
           {shadow && snapshot && !differentOwner ? <p>{t('settings.capacity.file')} · {snapshot.persisted_yaml.queue_workers ?? t('settings.capacity.notSetInFile')}
@@ -231,9 +241,8 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
   const [dialog, setDialog] = useState(false);
   const [submitted, setSubmitted] = useState<CapacityPair | null>(null);
   const [sensitive, setSensitive] = useState(false);
-  const [memoryOnly, setMemoryOnly] = useState(false);
+  const [reloadRisk, setReloadRisk] = useState(false);
   const [expired, setExpired] = useState(false);
-  const outcome = useRef<HTMLDivElement>(null);
   const [settled, setSettled] = useState(0);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const workers = parseCapacityText(draft.workers);
@@ -291,7 +300,9 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
     if (!restored.current) return;
     const retain = dirty && !sensitive;
     const saved = retain ? storeDraft(storage, draft) : clearDraft(storage);
-    setMemoryOnly(dirty && (!saved || sensitive));
+    // Intermittent storage is not reliable reload protection. Keep the
+    // warning for this draft, even if its next edit happens to fit.
+    setReloadRisk(previous => dirty && (previous || !saved || sensitive));
   }, [storage, dirty, draft, sensitive]);
 
   useEffect(() => {
@@ -303,6 +314,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
 
   useLayoutEffect(() => {
     if (restriction) {
+      setSuccess(null);
       setDialog(false);
       resetConsent();
       if (!busy && dirty && !hold) setHold('recovered');
@@ -337,12 +349,10 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
     if ('reason' in patch) setSensitive(false);
     else setChoice(null);
     setAck(false);
-    if (!hold) setNotice(null);
+    // Keep the last refusal readable until retry or discard. A previous
+    // success does not describe the new draft.
+    setSuccess(null);
   }
-
-  useEffect(() => {
-    if (notice || success?.receipt === observation.settledSeq) outcome.current?.scrollIntoView({ block: 'nearest' });
-  }, [notice, success, observation]);
 
   const current = useRef({ draft, observation, blocked });
   current.current = { draft, observation, blocked };
@@ -490,50 +500,6 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
 
   return (
     <div id="capacity-panel" className="capacity-editor text-text-primary text-sm">
-      <div id="capacity-outcome" ref={outcome} aria-live="polite">
-        {failed && (
-          <p role="alert" className={NOTICE}>
-            {t(query.isError ? 'settings.capacity.refreshFailed' : 'settings.capacity.readUnusable')}{' '}
-            {t('settings.capacity.lastKnown')} · {pairLabel(snapshot.active)} · {receipt}
-          </p>
-        )}
-        {success?.receipt === observation.settledSeq && !blocked && (
-          <p role="status" className="bg-accent-soft mb-3.5 rounded-md p-3">
-            <strong className="text-accent-text">{t('settings.capacity.success')}</strong> · {pairLabel(snapshot.active)}
-            {success.newer && <> {t('settings.capacity.newer')}</>}
-          </p>
-        )}
-        {busy && <p role="status" className={NOTICE}>{t('settings.capacity.saving')}</p>}
-        {notice && (
-          <p role="alert" className={NOTICE}>
-            {t(notice.message, { workersLabel, capLabel })}{notice.artifact && t(notice.artifact)}
-          </p>
-        )}
-        {hold && (
-          <div role="status" className={NOTICE}>
-            {hold === 'recovered' && t('settings.capacity.recovered')}
-            {hold === 'review' && t('settings.capacity.conflict')}
-            {canReview ? (
-              <>
-                {hold === 'unknown' && <p id="capacity-checked">{t('settings.capacity.checked')}</p>}
-                <p id="capacity-base">{t('settings.capacity.base')} · {pairLabel(draft.base.active)}</p>
-                {hold === 'unknown' && submitted && (
-                  <p id="capacity-submitted">{t('settings.capacity.submitted')} · {pairLabel(submitted)}</p>
-                )}
-                {pair && <p id="capacity-draft">{t('settings.capacity.draft')} · {pairLabel(pair)}</p>}
-                <p>{t('settings.capacity.active')} · {pairLabel(snapshot.active)}</p>
-                {savedValues}
-                <Button type="button" id="capacity-review" ref={reviewButton} variant="link"
-                  className={LINK} aria-haspopup="dialog" onClick={() => setDialog(true)}>{reviewLabel}</Button>
-              </>
-            ) : (
-              <Button id="capacity-check" variant="link" className={LINK}
-                disabled={busy || query.isFetching} onClick={() => void query.refetch()}>{t('settings.capacity.check')}</Button>
-            )}
-          </div>
-        )}
-        {memoryOnly && <p className={NOTICE} role="alert">{t('settings.capacity.memory')}</p>}
-      </div>
       <p className="text-text-secondary">
         {render('settings.capacity.intro', { apply: <strong className="text-text-primary whitespace-nowrap">{action}</strong> })}
       </p>
@@ -579,6 +545,50 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
               {checkUsage && <> {refresh}</>}
             </div>
           </div>
+        </div>
+        <div id="capacity-outcome" className="empty:hidden mt-3.5" aria-live="polite">
+          {failed && (
+            <p role="alert" className={NOTICE}>
+              {t(query.isError ? 'settings.capacity.refreshFailed' : 'settings.capacity.readUnusable')}{' '}
+              {t('settings.capacity.lastKnown')} · {pairLabel(snapshot.active)} · {receipt}
+            </p>
+          )}
+          {success?.receipt === observation.settledSeq && !blocked && (
+            <p role="status" className="bg-accent-soft mb-3.5 rounded-md p-3">
+              <strong className="text-accent-text">{t('settings.capacity.success')}</strong> · {pairLabel(snapshot.active)}
+              {success.newer && <> {t('settings.capacity.newer')}</>}
+            </p>
+          )}
+          {busy && <p role="status" className={NOTICE}>{t('settings.capacity.saving')}</p>}
+          {notice && (
+            <p role="alert" className={NOTICE}>
+              {t(notice.message, { workersLabel, capLabel })}{notice.artifact && t(notice.artifact)}
+            </p>
+          )}
+          {hold && (
+            <div role="status" className={NOTICE}>
+              {hold === 'recovered' && t('settings.capacity.recovered')}
+              {hold === 'review' && t('settings.capacity.conflict')}
+              {canReview ? (
+                <>
+                  {hold === 'unknown' && <p id="capacity-checked">{t('settings.capacity.checked')}</p>}
+                  <p id="capacity-base">{t('settings.capacity.base')} · {pairLabel(draft.base.active)}</p>
+                  {hold === 'unknown' && submitted && (
+                    <p id="capacity-submitted">{t('settings.capacity.submitted')} · {pairLabel(submitted)}</p>
+                  )}
+                  {pair && <p id="capacity-draft">{t('settings.capacity.draft')} · {pairLabel(pair)}</p>}
+                  <p>{t('settings.capacity.active')} · {pairLabel(snapshot.active)}</p>
+                  {savedValues}
+                  <Button type="button" id="capacity-review" ref={reviewButton} variant="link"
+                    className={LINK} aria-haspopup="dialog" onClick={() => setDialog(true)}>{reviewLabel}</Button>
+                </>
+              ) : (
+                <Button type="button" id="capacity-check" variant="link" className={LINK}
+                  disabled={busy || query.isFetching} onClick={() => void query.refetch()}>{t('settings.capacity.check')}</Button>
+              )}
+            </div>
+          )}
+          {reloadRisk && <p className={NOTICE} role="alert">{t('settings.capacity.memory')}</p>}
         </div>
         {editing && (
           <div className="mt-3.5">

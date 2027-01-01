@@ -109,7 +109,7 @@
 .capacity-stepper :focus-visible { @apply bg-surface-raised relative z-10; }
 .capacity-stepper:has([aria-invalid=true]) { @apply border-danger; }
 .capacity-editor #capacity-effect { @apply border-border-default flex items-start gap-2.25 rounded-b-md border-t px-5 py-3; }
-.capacity-editor textarea { @apply placeholder:text-text-secondary my-1.5 block min-h-14.5 resize-y px-3 py-2.25 text-sm; line-height: inherit; }
+.capacity-editor textarea { @apply border-border-strong placeholder:text-text-secondary my-1.5 block min-h-14.5 resize-y px-3 py-2.25 text-sm; line-height: inherit; }
 .capacity-actions { @apply mt-3.5 flex flex-wrap items-center justify-end gap-2; }
 .capacity-actions button { @apply min-h-9 px-4 py-2 text-sm; line-height: 1.35; }
 .capacity-actions #capacity-apply { @apply border-0; }

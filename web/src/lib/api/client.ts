@@ -23,6 +23,17 @@ import {
 
 export const API_PREFIX = '/api/v1';
 
+// A 401 can be consumed by the client before any query observer sees
+// it. Views holding private edits must be able to retire their previous
+// proof immediately. This signal carries no request or response data.
+const unauthorized = new EventTarget();
+let unauthorizedVersion = 0;
+export const unauthorizedResponseVersion = (): number => unauthorizedVersion;
+export function subscribeUnauthorizedResponse(listener: () => void): () => void {
+  unauthorized.addEventListener('change', listener);
+  return () => unauthorized.removeEventListener('change', listener);
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
   body?: unknown;
@@ -391,6 +402,10 @@ export async function schemeFetch(url: string, init: RequestInit, pinned?: strin
     if (res.ok) {
       noteForwardedSuccess(captured);
       return { res, captured };
+    }
+    if (res.status === 401) {
+      unauthorizedVersion++;
+      unauthorized.dispatchEvent(new Event('change'));
     }
     const code = await peekNativeCode(res);
     // F4: the error body may finish after a switch; never publish a notice

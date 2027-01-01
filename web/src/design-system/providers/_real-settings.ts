@@ -6,7 +6,9 @@
  */
 import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, useSyncExternalStore } from 'react';
 import { getToken } from '@/lib/auth';
+import { ApiError, subscribeUnauthorizedResponse, unauthorizedResponseVersion } from '@/lib/api/client';
 import { captureTarget, currentGeneration, currentTargetIdentity, getAppStatus } from '@/lib/native/target';
 import { useParams } from 'react-router-dom';
 import { settings as settingsApi } from '@/lib/api';
@@ -111,10 +113,14 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
   const key = capacityQueryKey(slug);
+  const contextVersion = useSyncExternalStore(subscribeUnauthorizedResponse, unauthorizedResponseVersion);
+  const [reading, setReading] = useState<{ issuedSeq: number; context: string }>();
   const query = useQuery({
     queryKey: key,
     queryFn: async (): Promise<DaemonCapacitySnapshot> => {
       const issuedSeq = nextCapacitySeq();
+      const version = unauthorizedResponseVersion();
+      let verified: string | undefined;
       // The accepted snapshot MUST be read at SETTLEMENT, never at issue: a
       // read issued before the write settles would otherwise capture the
       // PRE-SAVE cache value and republish it over the accepted result — the
@@ -123,10 +129,20 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
       try {
         const generation = await captureTarget();
         const context = await editingContext(slug, generation);
+        setReading(previous => previous && previous.issuedSeq > issuedSeq ? previous : { issuedSeq, context });
         const verify = async () => {
-          if (context !== await editingContext(slug, generation)) throw new CapacityContextChanged();
+          if (context !== await editingContext(slug, generation) || version !== unauthorizedResponseVersion()) {
+            throw new CapacityContextChanged();
+          }
+          // A failed read may retain values only for this verified owner.
+          verified = context;
         };
-        const data = await settingsApi.getDaemonCapacity(slug, generation).finally(verify);
+        const data = await settingsApi.getDaemonCapacity(slug, generation).catch(async (error: unknown) => {
+          // A final denial is safe to report, but never verifies an editor.
+          if (!(error instanceof ApiError && [401, 403].includes(error.status))) await verify();
+          throw error;
+        });
+        await verify();
         const settledSeq = nextCapacitySeq();
         if (isDroppedCapacityRead(slug, issuedSeq)) {
           // S5-R1/R2/R8: never publishes, never moves base, never advances the
@@ -135,7 +151,7 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
           const accepted = acceptedNow();
           if (accepted !== undefined) return accepted;
         } else {
-          publishCapacityRead(slug, issuedSeq, settledSeq, data, Date.now(), context);
+          publishCapacityRead(slug, issuedSeq, settledSeq, data, Date.now(), context, version);
         }
         return data;
       } catch (error) {
@@ -146,7 +162,7 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
           // not downgrade a state a newer usable result already established.
           return accepted;
         }
-        publishCapacityReadFailure(slug, issuedSeq, settledSeq);
+        publishCapacityReadFailure(slug, issuedSeq, settledSeq, verified, version);
         throw error;
       }
     },
@@ -165,6 +181,8 @@ function useDaemonCapacity(): CapacityQueryLike<DaemonCapacitySnapshot> {
     },
     isFetching: query.isFetching,
     observation: capacityObservation(slug),
+    contextVersion,
+    readingContext: query.isFetching ? reading?.context : undefined,
   };
 }
 
@@ -179,7 +197,8 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
       const generation = await captureTarget();
       const context = await editingContext(slug, generation);
       const state = qc.getQueryState<DaemonCapacitySnapshot>(key);
-      if (reviewed.context !== context) throw new CapacityContextChanged();
+      const version = unauthorizedResponseVersion();
+      if (reviewed.context !== context || reviewed.contextVersion !== version) throw new CapacityContextChanged();
       if (capacityObservation(slug) !== reviewed || state?.status !== 'success' || state.fetchStatus !== 'idle'
         || !state.data || !matchesReview(state.data, body)) throw new CapacityNotSent();
       let data: DaemonCapacitySnapshot;
@@ -210,7 +229,7 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
         outcome: usable ? 'usable' : 'unusable',
       });
       if (usable) {
-        acceptCapacityWrite(slug, settledSeq, data, Date.now(), context);
+        acceptCapacityWrite(slug, settledSeq, data, Date.now(), context, version);
         qc.setQueryData(key, data);
       } else {
         // R7: acceptance uses the SAME capacity-local semantic classifier the
@@ -218,7 +237,7 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
         // safe integers — or that violates the domain/relational matrix — is
         // not a usable result, so it never becomes an accepted observation and
         // never advances the receipt. It still fences later reads.
-        recordUnusableCapacityWrite(slug, settledSeq);
+        recordUnusableCapacityWrite(slug, settledSeq, context, version);
       }
       return data;
     },

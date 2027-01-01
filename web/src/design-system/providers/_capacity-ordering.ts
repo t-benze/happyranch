@@ -2,7 +2,7 @@
  * Capacity-only read/write ordering, receipt ownership and snapshot shape.
  *
  * Scope fence (TASK-8537 manager disposition G1/G2): everything here belongs to
- * the **capacity slot** of `SettingsApi`. `QueryLike`, `client.ts` and every
+ * the **capacity slot** of `SettingsApi`. `QueryLike` and every
  * other domain are untouched. No `AbortSignal` plumbing is added — the shared
  * transport is excluded, and cancellation is not proof against a read issued
  * during a write (settled semantics S5-R8).
@@ -60,8 +60,9 @@ export interface CapacityObservation {
    */
   receiptAt: number | null;
   sourceRevision: string | null;
-  /** Non-authorizing, local editing context. Absent on a failed read. */
+  /** Non-authorizing proof, absent when the context could not be checked. */
   context?: string;
+  contextVersion?: number;
 }
 
 /** The capacity slot's query shape: `QueryLike` plus refresh/receipt/ordering. */
@@ -77,6 +78,9 @@ export interface CapacityQueryLike<T> {
     observation?: CapacityObservation | null;
   }>;
   isFetching: boolean;
+  /** A new shared-client refusal retires earlier editing proof. */
+  contextVersion?: number;
+  readingContext?: string;
   /** Provider-owned; null until the first request settles. */
   observation: CapacityObservation | null;
 }
@@ -162,6 +166,7 @@ export function publishCapacityRead(
   snapshot: unknown,
   now: number,
   context: string,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   const classified = classifyCapacitySnapshot(snapshot);
@@ -178,7 +183,7 @@ export function publishCapacityRead(
     // A genuine successful network response always advances the receipt, even
     // when the payload is byte-identical to the previous one (S5-R5).
     receiptAt: now,
-    context,
+    context, contextVersion,
     sourceRevision: classified.status === 'usable' ? classified.snapshot.revision : null,
   };
 }
@@ -192,6 +197,8 @@ export function publishCapacityReadFailure(
   slug: string,
   issuedSeq: number,
   settledSeq: number,
+  context: string | undefined,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   ledger.highestPublishedReadSeq = issuedSeq;
@@ -200,6 +207,7 @@ export function publishCapacityReadFailure(
     settledSeq,
     origin: 'read',
     outcome: 'failed',
+    context, contextVersion,
     receiptAt: ledger.observation?.receiptAt ?? null,
     sourceRevision: null,
   };
@@ -217,6 +225,7 @@ export function acceptCapacityWrite(
   snapshot: DaemonCapacitySnapshot,
   now: number,
   context: string,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   ledger.baseAcceptedSeq = settledSeq;
@@ -226,7 +235,7 @@ export function acceptCapacityWrite(
     origin: 'write',
     outcome: 'usable',
     receiptAt: now,
-    context,
+    context, contextVersion,
     sourceRevision: snapshot.revision,
   };
 }
@@ -238,7 +247,12 @@ export function acceptCapacityWrite(
  * becomes an accepted observation, never advances the receipt and never reaches
  * the cache — the caller classifies it as an unknown outcome (R7 / case 15.5).
  */
-export function recordUnusableCapacityWrite(slug: string, settledSeq: number): void {
+export function recordUnusableCapacityWrite(
+  slug: string,
+  settledSeq: number,
+  context: string,
+  contextVersion: number,
+): void {
   const ledger = capacityLedger(slug);
   ledger.baseAcceptedSeq = settledSeq;
   ledger.observation = {
@@ -246,6 +260,7 @@ export function recordUnusableCapacityWrite(slug: string, settledSeq: number): v
     settledSeq,
     origin: 'write',
     outcome: 'unusable',
+    context, contextVersion,
     receiptAt: ledger.observation?.receiptAt ?? null,
     sourceRevision: null,
   };
