@@ -4514,6 +4514,16 @@ the terminal probe. Require one matching legacy binding for a legacy
 session and none for the current v2 session. The independent result-stage
 conflict check still covers every task.
 
+Apply the same admission checks to each earlier ordinary proposal
+used to verify a retained join. An initial rejection still has a real
+proposal. A stored `parallel` proposal can have an ordinary omission
+marker even though the report and applied step say `fanout`. Match the
+assessment digest to that session and check physical absence against
+its own keys in each view. The same comparison applies to a nested
+manager. A decisionless job wait requires its own admission and resume
+evidence. Evidence of a resume establishes no guarantee of job wake
+publication for a wait-set owner.
+
 The internal closed decisions are `workflow_control` with `workflow` containing
 the existing `workflow-sequential-control@2` command, and `workflow_wait` with
 `run_ids` listing known owned runs. Both accept optional `consume_notifications`

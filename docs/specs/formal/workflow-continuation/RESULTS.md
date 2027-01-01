@@ -319,3 +319,21 @@ the same total. It also checks cancellation, a planned mismatch after
 a wait and the choice between legacy and structured proposals. The
 model assumes fair service. Native cases check the actual callback,
 database reads, writer transactions and producer retirement.
+
+## Retained worker, fanout and job outcomes
+
+TLC 2.19 (5a47802) ran on OpenJDK 21.0.13.1 with one worker, fingerprint
+0, seed 1, a 512 MiB heap and separate metadirs. Each configuration
+started with 2,184 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 550,854 | 235,964 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 115,163 | 49,180 | 5 | A stale paid chain violates JoinOwner |
+
+The first draft stranded the retained trigger by treating all feedback
+as an empty allocation (exit 13). The revised model requires an empty
+batch for initial rejection and the actual trigger for rollback. The
+positive search exhausted the queue. Manager wait coverage assumes a
+resume. Actual publication, SQLite evidence and native release require
+separate checks.

@@ -179,6 +179,18 @@ terminal mismatch. `LegacyPass` needs an unambiguous summary when the
 column is NULL. `Precedence` uses the structured decision even with a
 different summary. Neither proposal has been consumed.
 
+`Silent` and `Blocked` distinguish exit without a report from a
+self-block. `InnerExit` and `WaitExit` retain the failed middle child
+between rejections. The earlier wait can have a verdict of its own.
+`RolledBack` keeps its actual trigger. `InitialError` and `FirstInvalid`
+have an empty batch and must match the submitted field or first bad
+slot. `SecondJoin` and `InnerJoin` bind slot order to different parents
+and turns. The inner passive slot has a separate first leg. A misplaced
+marker or a competing physical attempt or stage prevents selection.
+`ManagerWait` has a park and a matching resume, with no decision or
+feedback. It assumes the resume reached the consumer. It makes no
+claim about the publisher.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The

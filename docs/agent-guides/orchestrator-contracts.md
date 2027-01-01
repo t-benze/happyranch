@@ -4494,8 +4494,13 @@ delegation with a verdict before a failed exit. Only an absent decision
 column permits a strict legacy summary. Check storage and absence of
 application separately. Between rejections or rollback clears, match each
 worker wait to its own report, including any verdict. Only the fresh
-terminal completion resolves the allocation. A delayed notification from an earlier verified wait can trigger the current
-resume. The current wait supplies the exact outcomes. A historical
+terminal disposition resolves the allocation. A silent exit and a
+self-block without jobs both end the chain on failure. Neither uses a
+preceding wait as the terminal report. Check each fanout against the
+ordered direct slots, including passive carriers, and its own join.
+A manager park has no applied decision. Its original result, job list,
+resume outcomes and following start must agree. A delayed notification
+from an earlier verified wait can trigger the current resume. The current wait supplies the exact outcomes. A historical
 match confers no present retry right. Pause rechecks producer custody
 immediately before the ordinary claim. The claim rechecks job ownership
 and outcomes and supplies the resume receipt to the launch journal.

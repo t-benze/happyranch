@@ -1329,6 +1329,20 @@ Check the terminal report and reviewer policy. For an actual advance,
 verify the origin, trigger, successor, prior-leg context and next report
 in order. A matched trigger that requires another leg needs its link or
 proof of a rollback. Earlier wakes never fund another turn.
+An initial attribute refusal also leaves the parent pending with no
+child. An advance refused after validation has a completed trigger.
+Match the same-step audit and the next system result to that actual
+prefix. A failed last worker can instead leave a self-block report
+without jobs or a session end without a report. Require the exact
+failure disposition after any earlier worker waits. Neither failure
+authorizes a successor.
+
+A fanout can be rejected at its first invalid child or commit a batch.
+For each committed batch bind the ordered slots to one spawn and one
+join on the same parent before its next start. The carrier is a
+direct slot. Its first leg belongs only to that carrier. Keep separate
+joins when a child manager dispatches between two rejections.
+
 For each insertion, exclude its batch and later insertions from both retry
 queries. Earlier sibling edges remain visible regardless of their target.
 A passive carrier already existed at spawn even if it never started.

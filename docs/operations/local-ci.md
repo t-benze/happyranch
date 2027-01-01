@@ -1098,6 +1098,41 @@ Extend both paths through the original next turn in these histories.
   confidence, foreign session or duplicate JSON key. Keep earlier
   charges and the saved join intact. Require no new claim or launch.
 
+Keep both original paths for the following retained outcomes in
+`ordinary_failures`. Check the first join and rendered [80, 0], each
+subsequent claim before POST, applied done, release and idle reopen.
+
+* Compare `w-distinct` with `w-fail` and `w-block` on the same plan.
+  Separate a mismatch, a silent exit and a blocked report without jobs.
+  Check 4→5 then 5→6. In `y-fail` and `y-wait-fail`, the failed leg
+  belongs to the inner manager. Only the latter has a preceding wait.
+* In `w-archive` keep the trigger and the failed advance together.
+  In `w-initial` and `w-fanreject`, check the unallocated field or
+  first invalid child and the real pending 5→6.
+* `y-joined` has one join on each manager, a passive inner slot and
+  a final 4→5. `w-joined` and `w-parallel` have two joins on the
+  source and end at 6→7. Check the actual ordering even when totals
+  agree. Verify admission for the earlier rejected and parallel
+  proposals separately from their normalized reports.
+* In `w-wait` observe the actual park and publisher on a pre-existing
+  owned job. The publisher stops before enqueue. Once that worker
+  retires, supply its trigger and null cause once at the attached
+  consumer. Require a real resume receipt, journal, binding, jobs
+  input, stale session refusal and release. Count six source puts
+  and takes and seven claims and inputs. Only the intermediate 5→6
+  is controlled. Require the original unassisted 6→7. This case
+  cannot establish production delivery of the job wake.
+
+At selection, before preparation and in the claim writer, isolate
+the terminal disposition, paired cause, slot order, applied child or
+resume outcome. Separately contradict just the inner manager's third
+marker and add a physical conflict for the parallel result alone.
+Exercise the append-only attempt in savepoints and the losing claim
+transaction. At selection and before staging, commit a result-keyed
+stage from a WAL peer, then restore that row and its projection.
+Keep the current decision intact. Require the targeted veto, retained
+prior effects and a fresh read after restoration or rollback.
+
 For cross-version checks use the same private child procedure below,
 with `--sequential=ordinary_failures` and the phase suffix
 `:none:done:direct-terminal:sole-stop+wait-again`. Use the current

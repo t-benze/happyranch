@@ -123,7 +123,9 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           tail |-> FALSE, links |-> <<>>, control |-> "", feedback |-> <<>>,
           workerParks |-> <<>>, workerResumes |-> <<>>,
           oneLeg |-> <<>>, waitResult |-> "", waitReport |-> "",
-          notices |-> <<>>]
+          notices |-> <<>>, failure |-> <<>>, refusal |-> <<>>, waitAt |-> 0,
+          spawn |-> <<>>, receipt |-> <<>>, passive |-> <<>>,
+          admission |-> "matched", physical |-> FALSE]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
                   !.results = <<63>>, !.displayed = 63, !.scoped = <<>>]
@@ -181,6 +183,28 @@ MiddleMiss == [LabeledChain EXCEPT !.tail = TRUE, !.oneLeg[1].terminal = "REQUES
 Opposite == [MiddleMiss EXCEPT !.waitReport = "APPROVE", !.waitResult = "APPROVE"]
 LegacyPass == [SavedPass EXCEPT !.column = "NULL", !.summary = "delegate"]
 Precedence == [SavedPass EXCEPT !.summary = "done"]
+\* The worker's last invocation owns its disposition. Earlier waits
+\* are independent, including a verdict before a silent failure.
+Silent == [Repeated EXCEPT !.failure = <<"W","exit",0>>]
+Blocked == [Silent EXCEPT !.failure = <<"W","blocked",1>>]
+InnerExit == [RetryFailed EXCEPT !.results = <<63,0,63,63,0>>, !.marks = <<"plain","plain">>,
+              !.assigned = <<"Y">>, !.finished = <<"Y">>, !.failure = <<"Y","exit",0>>]
+WaitExit == [InnerExit EXCEPT !.workerParks = <<<<"Y","ok">>>>, !.workerResumes = <<<<"Y","ok">>>>,
+             !.waitResult = "APPROVE", !.waitReport = "APPROVE"]
+RolledBack == [ClearedWorker EXCEPT !.tail = TRUE, !.triggers = <<"W">>, !.clears = <<"W">>,
+               !.feedback = <<1,0>>, !.refusal = <<"then0","then0">>]
+InitialError == [Rejected(ClearedWorker) EXCEPT !.refusal = <<"name","name">>]
+FirstInvalid == [InitialError EXCEPT !.refusal = <<"child1","child1">>]
+SecondJoin == [ClearedWorker EXCEPT !.later = <<<<"W">>,<<"A","B">>,<<"V">>>>,
+               !.intervals = <<<<"W">>,<<"A","B">>,<<"V">>>>,
+               !.excluded = <<{"W","A","B","V"},{"A","B","V"},{"V"}>>,
+               !.spawn = <<"S",5,<<"A","B">>>>, !.receipt = <<"S",5,<<"A","B">>>>]
+InnerJoin == [RetryFailed EXCEPT !.results = <<63,0,63,63,0>>, !.marks = <<"plain","plain">>,
+              !.assigned = <<"C","B">>, !.finished = <<"C","B">>, !.passive = <<"C","leg">>,
+              !.spawn = <<"M",2,<<"C","B">>>>, !.receipt = <<"M",2,<<"C","B">>>>]
+\* Conditional on a native resume. This is no assertion about publication.
+ManagerWait == [Rejected(ClearedWorker) EXCEPT !.feedback = <<>>, !.waitAt = 2,
+                !.parks = <<"S5-ok">>, !.resumes = <<"S5-ok">>]
 BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
@@ -216,6 +240,16 @@ Prior(k,a) ==
           [Rejected(Advance) EXCEPT !.intervals = <<<<"W">>,<<"U">>,<<"V">>>>],
           [Rejected(Advance) EXCEPT !.feedback[2] = 1],
           [Rejected(Advance) EXCEPT !.excluded[2] = {"U","V"}],
+          Silent, Blocked, InnerExit, WaitExit, [Silent EXCEPT !.failure[2] = "blocked"],
+          [Blocked EXCEPT !.failure[3] = 0], [WaitExit EXCEPT !.failure[3] = 1],
+          [InnerExit EXCEPT !.admission = "other"], RolledBack, InitialError, FirstInvalid,
+          [RolledBack EXCEPT !.triggers = <<>>], [RolledBack EXCEPT !.refusal[2] = "then1"],
+          [InitialError EXCEPT !.refusal[2] = "other"], [FirstInvalid EXCEPT !.refusal[2] = "child2"],
+          SecondJoin, InnerJoin, [SecondJoin EXCEPT !.receipt[3] = <<"B","A">>],
+          [SecondJoin EXCEPT !.physical = TRUE], [InnerJoin EXCEPT !.receipt[1] = "S"],
+          [InnerJoin EXCEPT !.receipt[3] = <<"B","C">>], [InnerJoin EXCEPT !.passive = <<>>],
+          ManagerWait, [ManagerWait EXCEPT !.resumes = <<"S5-failed">>],
+          [ManagerWait EXCEPT !.feedback = <<2,0>>],
           MiddleMiss, Opposite, [Opposite EXCEPT !.oneLeg[1].logged = "APPROVE"],
           LegacyPass, Precedence, [LegacyPass EXCEPT !.strict = FALSE],
           [LegacyPass EXCEPT !.column = "damaged"], [LegacyPass EXCEPT !.stored[1][1] = "foreign"],
@@ -246,10 +280,22 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                     /\ p.excluded[i] = UNION {BatchIDs(p,j) : j \in i..Len(p.later)}
                     /\ Cardinality(BatchIDs(p,i)) = Len(p.later[i])
                     /\ \A j \in 1..(i-1) : BatchIDs(p,j) \cap BatchIDs(p,i) = {}
-                    /\ (p.later[i] = <<>> <=> p.feedback = <<i,0>>)
+                    /\ (p.later[i] = <<>> <=> (p.waitAt = i \/ (p.feedback = <<i,0>> /\ p.triggers = <<>>)))
+              /\ (p.waitAt # 0 => p.feedback = <<>> /\ p.parks # <<>> /\ p.waitAt \in DOMAIN p.later)
+              /\ p.admission = "matched" /\ ~p.physical
+              /\ p.spawn = p.receipt
+              /\ (p.spawn # <<>> =>
+                   IF p.spawn[1] = "S" THEN p.spawn = <<"S",5,p.intervals[2]>>
+                   ELSE p.spawn = <<"M",2,p.assigned>> /\ p.passive = <<p.assigned[1],"leg">>)
+              /\ (p.failure # <<>> =>
+                   /\ p.failure[1] = (IF p.later = <<>> THEN p.finished[1] ELSE p.intervals[1][1])
+                   /\ p.failure[3] = (IF p.failure[2] = "exit" THEN 0 ELSE 1)
+                   /\ p.links = <<>>)
+              /\ (p.refusal # <<>> => p.refusal[1] = p.refusal[2])
+              /\ (p.feedback = <<1,0>> => p.triggers = p.intervals[1] /\ p.refusal[1] = "then0")
               /\ p.control \in {"","cancelled"}
               /\ (p.control = "cancelled" => p.oneLeg = <<>> /\ p.intervals[1] = <<"W">>)
-              /\ IF p.tail /\ p.oneLeg[1].outcome = "complete"
+              /\ IF p.tail /\ p.oneLeg[1].outcome = "complete" /\ p.feedback # <<1,0>>
                  THEN /\ p.links = <<<<"W","U",1>>>> /\ p.intervals[1] = <<"W","U">>
                  ELSE p.links = <<>>
               /\ (p.missing => "W" \in p.excluded[1] /\ p.reported = "missing")
@@ -271,9 +317,10 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ p.triggers = p.clears
               /\ p.assigned = p.finished
               /\ p.workerParks = p.workerResumes
-              /\ \A i \in DOMAIN p.workerParks : p.workerParks[i][1] = p.assigned[2]
+              /\ \A i \in DOMAIN p.workerParks :
+                    p.workerParks[i][1] = p.assigned[IF Len(p.assigned) = 1 THEN 1 ELSE 2]
               /\ (p.assigned # <<>> =>
-                    /\ p.triggers = <<p.assigned[1],p.assigned[3]>>
+                    /\ (Len(p.assigned) = 3 => p.triggers = <<p.assigned[1],p.assigned[3]>>)
                     /\ p.results = <<63,0,63,63,0>>)
               /\ Len(p.results) > 1 =>
                     /\ p.ordered
@@ -288,7 +335,8 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                                          ALaterChild, Repeated, ClearedWorker, MissedWorker, SavedExit, SavedDelegate,
                                          SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain,
                                          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
-                                         MiddleMiss, Opposite, LegacyPass, Precedence}
+                                         Silent, Blocked, InnerExit, WaitExit, RolledBack, InitialError, FirstInvalid,
+                                         SecondJoin, InnerJoin, ManagerWait, MiddleMiss, Opposite, LegacyPass, Precedence}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",
