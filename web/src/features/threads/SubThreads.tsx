@@ -43,6 +43,7 @@ export function DiscussionPanes({ crumb, children, rail }: {
   const { t } = useTranslation();
   const stack = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const details = useRef<HTMLButtonElement>(null);
   function showDetails() {
     const pane = stack.current;
     const button = back.current;
@@ -54,7 +55,9 @@ export function DiscussionPanes({ crumb, children, rail }: {
     const pane = stack.current;
     if (!pane) return;
     pane.scrollTop = 0;
-    pane.querySelector<HTMLTextAreaElement>('footer textarea')?.focus({ preventScroll: true });
+    const composer = pane.querySelector<HTMLTextAreaElement>('footer textarea');
+    composer?.focus({ preventScroll: true });
+    if (document.activeElement !== composer) details.current?.focus({ preventScroll: true });
   }
 
   return (
@@ -63,7 +66,7 @@ export function DiscussionPanes({ crumb, children, rail }: {
         {children(
           <div className="-my-1.5 flex items-center justify-between gap-0.75 lg:my-0 lg:block">
             {crumb}
-            <button type="button" className={jump} onClick={showDetails}>
+            <button type="button" ref={details} className={jump} onClick={showDetails}>
               {t('threads.view.detailsLink')} <ChevronDown strokeWidth={1.8} aria-hidden="true" size={14} />
             </button>
           </div>,
@@ -83,6 +86,27 @@ export function DiscussionPanes({ crumb, children, rail }: {
   );
 }
 
+// A keyed row can move behind the list or rail edge while its dialog is open.
+// Reveal the focus ring from the inside out without moving the parent reader.
+function focusDiscussion(target: HTMLElement) {
+  target.focus({ preventScroll: true });
+  const style = getComputedStyle(target);
+  const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  const panes = '.discussion-list, [data-thread-pane]';
+  let pane = target.parentElement?.closest<HTMLElement>(panes);
+  while (pane) {
+    if (pane.scrollHeight > pane.clientHeight && getComputedStyle(pane).overflowY === 'auto') {
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      const rect = target.getBoundingClientRect();
+      const above = Math.floor(rect.top - ring - top);
+      const below = Math.ceil(rect.bottom + ring - top - pane.clientHeight);
+      if (above < 0 || rect.height + 2 * ring > pane.clientHeight) pane.scrollTop += above;
+      else if (below > 0) pane.scrollTop += below;
+    }
+    pane = pane.parentElement?.closest<HTMLElement>(panes);
+  }
+}
+
 type Views = readonly Discussion[] | 'loading' | 'error' | 'unavailable' | 'denied';
 
 /**
@@ -93,7 +117,9 @@ type Views = readonly Discussion[] | 'loading' | 'error' | 'unavailable' | 'deni
 export function SubThreads({ views, subject }: { views: Views; subject: string }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
-  const restore = useCallback(() => heading.current?.focus({ preventScroll: true }), []);
+  const restore = useCallback(() => {
+    if (heading.current) focusDiscussion(heading.current);
+  }, []);
   const rows = typeof views === 'string' ? [] : views;
   return (
     <section className="min-w-0 shrink-0">
@@ -172,7 +198,7 @@ function DiscussionRow({ incoming, subject, restore }: RowProps) {
           notice={stopped || row.reason ? outcome : ''}
           position={position}
           restore={() => {
-            if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+            if (opener.current?.isConnected) focusDiscussion(opener.current);
             else if (document.activeElement === document.body) restore();
           }}
         />

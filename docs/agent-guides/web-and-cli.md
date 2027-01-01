@@ -6161,11 +6161,15 @@ still follows the existing inbox scroll and per-thread draft rules.
 The private Sub threads components in `features/threads/SubThreads.tsx`
 are not mounted on the ordinary route. `DiscussionPanes` keeps the conversation
 and properties mounted. On a phone, Thread details scrolls the properties into
-view and Back to conversation returns focus to the original composer. Place
-`SubThreads` after Participants, before the remaining properties. There is no
-launch or stop action. Each row opens a separate discussion. Hide and Escape
-return to its button. Removing a focused row returns focus to the section
-heading. A reader at the end follows new replies. A reader who scrolled up
+view and Back to conversation returns focus to the original composer. If
+the composer cannot take focus during a pending send or while attachments
+are frozen, focus returns to the Thread details button in the conversation.
+Place `SubThreads` after Participants, before the remaining properties. There
+is no launch or stop action. Each row opens a separate discussion. Hide and
+Escape return focus to that row even if it moved. If a focused or open row
+disappears, focus returns to the section heading. The list and properties
+scroll only as needed to reveal focus, preserving the conversation's position.
+A reader at the end follows new replies. A reader who scrolled up
 keeps that position on reopening the same discussion.
 
 Supply only currently verified, detached inspections from one continuous
