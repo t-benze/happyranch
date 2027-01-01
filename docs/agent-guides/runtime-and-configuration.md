@@ -1766,9 +1766,10 @@ bound. The active producer envelope includes seven non-task workers.
 The task queue starts workers on demand. A host hold stops preparation.
 An org hold leaves that org’s items pending in order while other orgs
 can proceed. For narrower holds the pump checks current ordinary dispatch
-identity off the loop and leaves known covered items pending. Clearing a
-hold wakes both queues. The supervisor rechecks the actual agent and
-logical session at grant.
+identity off the loop and leaves known covered items pending. A due retry
+can use its verified original identity even though its step is already
+in progress. Clearing a hold wakes both queues. The supervisor rechecks
+the actual agent and logical session at grant.
 
 The [preparation window](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314)
 allows six workers ahead of task leases. When an existing worker reaches

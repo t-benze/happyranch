@@ -30,15 +30,18 @@ class Dispatcher:
         except KeyError:
             return None
 
-    def task_dispatch_scope(self, slug: str, task_id: str, *, attachment: OrgState) -> tuple[str, str] | None:
+    def task_dispatch_scope(
+        self, slug: str, task_id: str, metadata: dict | None = None, *, attachment: OrgState,
+    ) -> tuple[str, str] | None:
         """Read an ordinary launch candidate, never claim or authorize it.
 
         Sequential dispatch supplies a different logical key. Passive owners,
         callback consumption and stale deliveries still need their normal path.
         """
+        from runtime.infrastructure.task_pause_controls import PauseControlError
         from runtime.models import TaskStatus
         from runtime.orchestrator.run_step import _default_agent_for_root
-        from runtime.orchestrator.task_pause import eligible
+        from runtime.orchestrator.task_pause import DeferredRootPause, deferred_invocation, eligible
         from runtime.orchestrator.task_terminal_readers import _is_carrier
         from runtime.workflows.recovery import classify_task
 
@@ -54,11 +57,25 @@ class Dispatcher:
                 return None
             # Plain pending tasks need no workflow inbox or join scan. Leave
             # passive chain work and non-launch continuations to run_step.
-            if task.status == TaskStatus.PENDING:
+            retry_candidate = task.status == TaskStatus.IN_PROGRESS and task.block_kind is None
+            if task.status == TaskStatus.PENDING or retry_candidate:
                 if task.active_chain is not None or (
                     _is_carrier(org.orchestrator, task) and org.db.get_children(task.id)
                 ):
                     return None
+                if retry_candidate:
+                    # A retained retry already owns its step. Match the queued
+                    # generation without adopting it or consuming a callback.
+                    if getattr(org.db, "_task_pause_store", None) is None:
+                        return None
+                    try:
+                        owner = deferred_invocation(org.orchestrator, task, metadata, adopt=False)
+                    except (DeferredRootPause, PauseControlError):
+                        return None
+                    if (owner is None or not owner.admitted or owner.consumer_only
+                            or owner.owner not in {"ordinary", "v2"}):
+                        return None
+                    return owner.agent, task.id
             elif not eligible(org.orchestrator, task):
                 return None
         agent = task.assigned_agent or _default_agent_for_root(org.orchestrator, task)

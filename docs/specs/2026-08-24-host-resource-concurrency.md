@@ -113,8 +113,15 @@ locks wait synchronously on this read. The pump walks pending references
 in order, skipping only matching known scopes. Each pass reads current
 rows, without a persisted hint or a guess from the queue key. A pending
 ordinary task uses the assigned agent or the same team manager resolution
-as dispatch. Sequential logical keys, passive owners and non-launch work
-retain their ordinary dispatch path.
+as dispatch. A rediscovered retry already owns an in-progress step with
+no block kind. The pump passes the queued metadata to
+`deferred_invocation(..., adopt=False)` inside the same read view. Only
+a due launchable retry with a matching original owner and any required
+generation proof supplies its agent and logical task ID. This allows both
+covered filtering and the confirmed turn below. Adoption revalidates the
+owner under the writer. Lookup cannot adopt, settle or change the journal.
+Sequential logical keys, passive owners, recovery and callback consumption
+retain their existing dispatch paths.
 
 Selection checks the current coverage, available preparation mode, pair
 and queue item again at removal. Only the selected item ends pending

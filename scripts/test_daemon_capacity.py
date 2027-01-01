@@ -922,3 +922,269 @@ async def test_two_late_holds_one_opening() -> None:
     assert sorted(entries) == sorted(retired) == sorted(prepared) == list("0123456A")
     assert admission.released_total() == admission.admitted_total() == 11
     assert not queue.pending_slugs() and not admission.queue_depth()
+
+
+@pytest.fixture
+def retry_org(env: Any, tmp_path: Path) -> Any:
+    """Real Pause and team-move ownership with synthetic prior provider observations."""
+    from runtime.daemon.dispatcher import Dispatcher
+    from runtime.daemon.org_state import OrgState
+    from runtime.daemon.queue import TaskQueue
+    from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
+    from runtime.infrastructure.team_move_store import TeamMoveStore
+    from runtime.orchestrator._paths import OrgPaths
+    from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
+    from runtime.orchestrator.orchestrator import Orchestrator
+    from runtime.orchestrator.team_move import TeamMoveCoordinator
+    from runtime.platform.passthrough_backend import PassthroughBackend
+
+    db = env.db
+    install_pause_schema(db, org_slug="A")
+    db._task_pause_store = TaskPauseStore(db, "A")
+    moves = TeamMoveCoordinator.for_org(TeamMoveStore(db, "A"))
+    teams = SimpleNamespace(executable_manager_for_team=lambda _: "x", all_agents=lambda: {"x", "y"})
+    moves.bind_teams(lambda: teams)
+    org = object.__new__(OrgState)
+    org.slug, org.db, org.root = "A", db, tmp_path
+    org._native_task_users, org._runner_tasks = set(), set()
+    orch = org.orchestrator = object.__new__(Orchestrator)
+    orch._db, orch._slug, orch._sessions, orch._paths = db, "A", None, OrgPaths(tmp_path)
+    orch._teams, orch._team_moves, orch._queue = teams, moves, TaskQueue()
+    orch._org_secrets = SimpleNamespace(ready=lambda: True)
+    orch._host_supervisor = HostSessionSupervisor(
+        backend=PassthroughBackend(), policy=canary_policy(), publisher=lambda _: None,
+        admission=env.controller, residue=env.accountant,
+    )
+    state = SimpleNamespace(get_org={"A": org}.__getitem__, orgs_snapshot=lambda: {"A": org},
+                            workflow_setup_roots={"A": object()})
+    env.recovery.bind_orgs(state, None)
+    return org, Dispatcher(state)
+
+
+def retain_retry(org: Any, key: str, agent: str, *, delay: float = 0) -> tuple:
+    from datetime import datetime, timedelta, timezone
+
+    from scripts.test_scoped_admission import request
+    from runtime.models import TaskRecord
+    from runtime.orchestrator import task_pause
+    from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+
+    org.db.insert_task(TaskRecord(id=key, assigned_agent=agent, brief="synthetic"))
+    inv = task_pause.TaskInvocation(org.orchestrator, org.db.get_task(key), agent, "session-" + key,
+                                    metadata={"trigger": "job_terminal", "triggering_job_id": "JOB-1"})
+    inv.prepare()
+    age = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    inv.retry_attempt(boundary="host", ordinal=0, budget=1, schedule=(delay,), enqueued_at=age)
+    assert inv.commit()
+    inv.host_terminal(SimpleNamespace(
+        request=request(agent=agent, logical=key), attempt=0, terminal_reason=TerminalReason.RATE_LIMITED,
+        cleanup_error=None, receipt=Receipt("synthetic", "rate_limited", CleanupStatus.CLEAN, 0, True, 1),
+    ))
+    retry = inv.retry_attempt(boundary="host", ordinal=1, budget=1, backoff=delay)
+    task_pause.release_live(inv)
+    assert retry["enqueued_at"] == age and retry["ordinal"] == retry["budget"] == 1
+    return inv.identity, inv.session_id, retry, inv.metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [6, 7])
+async def test_retained_retry_progress(
+    count: int, retry_org: Any, env: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A due original Y must execute and retire before any relief at 8/4."""
+    from collections import Counter
+    import subprocess
+    import sys
+
+    from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+    from runtime.orchestrator import run_step, task_pause
+    from runtime.orchestrator.executors import ExecutorResult
+    from runtime.orchestrator.host_supervisor import AdmissionRequest, AdmissionScope
+    from runtime.platform.session_backend import LaunchSpec
+
+    org, dispatcher = retry_org
+    queue, admission, gate = org.orchestrator._queue, env.controller, env.accountant
+    queue.bind_loop(asyncio.get_running_loop())
+    ids = [f"X{i}" for i in range(count)]
+    owners = {key: retain_retry(org, key, "y" if key == "Y" else "x") for key in ids + ["Y"]}
+    task_pause.restore_pause_preparations(org.orchestrator)
+    for key in owners:
+        assert await task_pause.discover_root_pause_work(org, queue, key, 0)
+    assert list(queue._queue._queue) == [("A", key, owners[key][3]) for key in owners]
+    refused, entered, retired, arrivals, taken = [], [], [], [], []
+    take = admission.take_task
+
+    def pop(fn: Any) -> Any:
+        item = take(fn)
+        if item:
+            taken.append(item[1])
+        return item
+
+    publish, acquire, retire = TaskCleanupPublisher.publish, admission.acquire, admission.retire_task
+
+    def observe(publisher: Any, record: Any, observation: Any) -> bool:
+        result = publish(publisher, record, observation)
+        refused.append((record.phase, observation.quiescent, result))
+        return result
+
+    def arrive(req: AdmissionRequest, *args: Any, **kwargs: Any) -> Any:
+        assert req.retry_attempt == 1 and req.enqueued_at <= time.monotonic() - 59
+        assert req.agent_id == ("y" if req.logical_id == "Y" else "x")
+        arrivals.append(req.logical_id)
+        return acquire(req, *args, **kwargs)
+
+    def finish(item: tuple) -> None:
+        retire(item)
+        retired.append(item[1])
+
+    def launch(orch: Any, key: str, metadata: dict) -> None:
+        inv = task_pause.current_invocation()
+        assert inv.admitted and not inv.consumer_only
+        assert (inv.identity, inv.session_id, inv.deferred_entry["retry"], metadata) == owners[key]
+        spec = inv.last_spec = LaunchSpec(argv=("synthetic",))
+        inv.prompt_reader = lambda: "synthetic"
+
+        class LocalExecutor:
+            def build_launch_spec(self, **kwargs: Any) -> LaunchSpec:
+                return spec
+
+            def run(self, **kwargs: Any) -> ExecutorResult:
+                assert kwargs["session_id"] == inv.session_id
+                child = subprocess.run(
+                    [sys.executable, "-I", "-c", "import sys; print(sys.argv[1])", key],
+                    capture_output=True, text=True, check=True, timeout=3,
+                )
+                entered.append(child.stdout.strip())
+                return ExecutorResult(success=True, session_id=inv.session_id, returncode=0, duration_seconds=0)
+
+        result = orch._run_agent_launch_contained(
+            task_id=key, agent_name=inv.agent, session_id=inv.session_id, workspace=org.root,
+            provider="codex", model_name=None, reasoning_effort=None, executor=LocalExecutor(),
+            full_prompt="synthetic", timeout_seconds=4, on_started=lambda _: None, on_throttle_event=None,
+            pre_launch_integrity_validator=lambda: None, recovery_launch_validator=lambda: None,
+        )
+        assert result.success, result.error
+
+    monkeypatch.setattr(TaskCleanupPublisher, "publish", observe)
+    monkeypatch.setattr(run_step, "_run_step_body", launch)
+    monkeypatch.setattr(admission, "retire_task", finish)
+    monkeypatch.setattr(admission, "take_task", pop)
+    record = env.record()
+    others = [acquire(AdmissionRequest("B", "thread", f"R{i}", "codex", agent_id="r"), 1)
+              for i in range(3)]
+    monkeypatch.setattr(admission, "acquire", arrive)
+    try:
+        env.status = "unknown"
+        env.turn()
+        assert gate.cause_snapshot(record.record_id).scope == AdmissionScope()
+        env.status = "dead"
+        for _ in range(4):
+            env.turn()
+        cause = gate.cause_snapshot(record.record_id)
+        assert refused == [("publish_pending", True, False)] * 4
+        assert cause.scope == AdmissionScope("agent", "A", "x") and cause.reason == "cleanup_pending"
+        queue.start_workers(dispatcher, n=8, admission=admission)
+        try:
+            async with asyncio.timeout(4):
+                while "Y" not in retired:
+                    await asyncio.sleep(.003)
+        except TimeoutError:
+            # Capture the failure before teardown releases blocked host waits.
+            pytest.fail(f"Y did not retire before relief: {entered=} {retired=} {taken=} "
+                        f"pending={queue._pending_counts} usage={admission.capacity()['usage']}")
+        assert entered == retired == ["Y"]
+        assert gate.cause_snapshot(record.record_id) == cause
+        assert admission.active_count() == 3 and admission.released_total() == 1
+        pending = [item[1] for item in queue._queue._queue]
+        assert taken == ids[:count - len(pending)] + ["Y"]
+        assert taken[:-1] + pending == ids
+        assert queue._pending_counts == Counter(("A", key) for key in pending)
+        for key in pending:
+            assert not queue.enqueue_if_absent("A", key)
+            owner = task_pause.deferred_invocation(org.orchestrator, org.db.get_task(key), owners[key][3], adopt=False)
+            assert (owner.identity, owner.session_id, owner.deferred_entry["retry"], owner.metadata) == owners[key]
+    finally:
+        try:
+            # Only after observation, let the original owners drain without replay.
+            env.recovery.publish_evidence = lambda *_: True
+            env.turn()
+            await asyncio.wait_for(queue._queue.join(), 8)
+        finally:
+            queue.close_admission()
+            admission.shutdown()
+            for lease in others:
+                lease.release()
+            await queue.stop()
+    assert [key for key in taken if key != "Y"] == ids
+    assert sorted(entered) == sorted(retired) == sorted(arrivals) == sorted(owners)
+    assert not queue.pending_slugs() and not org._native_task_users and not queue._native_work
+    assert not admission.ownerships_snapshot() and admission.admitted_total() == admission.released_total() == count + 4
+
+
+@pytest.mark.asyncio
+async def test_retained_retry_scope(retry_org: Any, env: Any) -> None:
+    """Only the due original delivery can identify a launch, without adoption or a write."""
+    from runtime.models import TaskRecord
+    from runtime.orchestrator import task_pause
+
+    org, dispatcher = retry_org
+    db, queue = org.db, org.orchestrator._queue
+    _, session, _, metadata = retain_retry(org, "due", "y")
+    retain_retry(org, "later", "x", delay=600)
+    retain_retry(org, "callback", "x")
+    db.insert_task_result("callback", "x", "session-callback", "synthetic", 100)
+    db.insert_task(TaskRecord(id="default", brief="synthetic"))
+    retain_retry(org, "passive", "x")
+    db.update_task_active_chain("passive", "{}")
+    retain_retry(org, "tagged", "x")
+    retain_retry(org, "recovery", "x")
+    store = db._task_pause_store
+    # Historical journal shapes. A tag alone lacks a settled generation proof.
+    with store.writer("tagged") as (_, row):
+        entry = row["journal"]["entries"][0]
+        entry.update(owner="v2", owner_identity={"authority_v2_generation": "original"})
+        store.save_journal_uncommitted(row)
+    with store.writer("recovery") as (_, row):
+        entry = row["journal"]["entries"][0]
+        entry.update(owner="recovery", phase="recovery_deferred", session_id="recovery-sid",
+                     retry={}, fingerprint=task_pause.fingerprint(db.get_task("recovery")))
+        entry["context"]["recovery_return"] = dict(
+            origin_session_id="session-recovery", provider_session_id="provider", duration_seconds=1,
+            recovery_session_id="recovery-sid", deadline_at=None,
+        )
+        store.save_journal_uncommitted(row)
+    task_pause.restore_pause_preparations(org.orchestrator)
+    assert task_pause.deferred_invocation(org.orchestrator, db.get_task("recovery"), adopt=False).deferred_recovery
+    assert task_pause.deferred_invocation(org.orchestrator, db.get_task("callback"), adopt=False).consumer_only
+    runner = await queue._start_runner()
+    assert runner is not None
+
+    async def scope(key: str, delivery: dict | None = None) -> tuple | None:
+        with db._lock:
+            before = db._conn.total_changes
+        value = await queue._read_scope(dispatcher, ("A", key, delivery), runner)
+        with db._lock:
+            assert db._conn.total_changes == before and not db._task_pause_store._live
+        assert not org._native_task_users and not env.controller.admitted_total()
+        return value
+
+    try:
+        assert await scope("default") == ("x", "default")
+        assert await scope("missing") is None
+        assert await scope("passive", metadata) is None
+        assert await scope("recovery", metadata) is None
+        assert await scope("tagged") is None
+        assert await scope("tagged", {"authority_v2_generation": "other"}) is None
+        assert await scope("tagged", {"authority_v2_generation": "original"}) is None
+        assert await scope("later", metadata) is None
+        assert await scope("callback", metadata) is None
+        assert await scope("due", {"authority_v2_generation": "foreign"}) is None
+        assert await scope("due", metadata) == ("y", "due")
+        db.update_task("due", current_session_id="changed")
+        assert await scope("due", metadata) is None
+        db.update_task("due", current_session_id=session, assigned_agent="x")
+        assert await scope("due", metadata) is None
+        db.update_task("due", assigned_agent="y", cancelled_at="2026-12-01T00:00:00+00:00")
+        assert await scope("due", metadata) is None
+    finally:
+        runner.shutdown()

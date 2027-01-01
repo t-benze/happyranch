@@ -31,16 +31,24 @@ busy. `BoundStarts` checks that third transition. `NoHeldStart` checks
 dequeue and grant. `NoScopedStall` checks that eligible startup or
 dequeue is enabled with actual room and covered predecessors.
 
-The model checks step availability. The three-ID population abstracts
-the single turn and excludes further contenders. Dispatch reads, scope
-freshness, wake delivery, cancellation timing, actual starts, retirement,
-cleanup, disk and audit need separate execution evidence.
+After a failed attempt, `Rediscover` can return the last owner to the
+queue when due, retaining its spent budget. In that state the confirmed
+turn requires recognition of the original delivery. In a scratch copy of
+`capacity-current.cfg`, setting only `DropRetryIdentity = TRUE` violates
+`NoScopedStall` after rediscovery at 8/11 with both predecessors held
+(11,384 distinct states, depth 12, exit 12).
 
-Pinned TLC 2.19 checked `capacity-current.cfg` with exit 0, 120,970
-generated states, 27,680 distinct and depth 24. With only the confirmed
+The model checks step availability for three IDs and one confirmed turn.
+It abstracts the owner check. The retained retry cases in
+`scripts/test_daemon_capacity.py` exercise the queued metadata, journal,
+executable entry and retirement. Scope freshness, wake delivery, cancellation
+timing, cleanup, disk and audit also require execution evidence.
+
+Pinned TLC 2.19 checked `capacity-current.cfg` with exit 0, 165,066
+generated states, 35,904 distinct and depth 26. With only the confirmed
 turn disabled, `capacity-stall.cfg` reached two held waits and a queued
 `a` at 8/11 (`NoScopedStall`, 1,682 distinct, depth 7, exit 12).
-`capacity-split.cfg` (2,660 distinct) and `capacity-skip.cfg` (2,814
+`capacity-split.cfg` (2,663 distinct) and `capacity-skip.cfg` (2,821
 distinct) exited 12 at depth 8 with a seventh grant when publication
 splits or the task check at grant is omitted. In a scratch copy of the
 current config, setting `DropOnRefusal = TRUE` violated `KeepPending`

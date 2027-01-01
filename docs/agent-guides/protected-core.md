@@ -28,7 +28,9 @@ this QA step, in addition to the existing review and delivery gates.
 Admission causes carry session, agent-within-org, org or host scope.
 The pump retains covered deliveries in order. For narrow holds it can
 resolve ordinary dispatch identity on a native runner while retaining the
-org attachment. An unavailable identity neither blocks the whole org nor
+org attachment. For an admitted retry the queued metadata must pass the
+same original-owner check as dispatch, without adopting the invocation.
+An unavailable identity neither blocks the whole org nor
 licenses a confirmed turn. Already waiting workers remain busy. The
 supervisor checks the actual request against all covering causes at grant
 and grants the oldest eligible ticket while preserving other tickets

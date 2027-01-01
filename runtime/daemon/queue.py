@@ -37,7 +37,9 @@ PUBLICATION_TIMEOUT_SECONDS = 5.0
 
 class _Dispatcher(Protocol):
     def task_attachment(self, slug: str) -> OrgState | None: ...
-    def task_dispatch_scope(self, slug: str, task_id: str, *, attachment: OrgState) -> tuple[str, str] | None: ...
+    def task_dispatch_scope(
+        self, slug: str, task_id: str, metadata: dict | None = None, *, attachment: OrgState,
+    ) -> tuple[str, str] | None: ...
     def run_step(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> None: ...
     def heartbeat(self, slug: str, task_id: str, queue_owner: object = None, **kwargs: object) -> None: ...
     def worker_started(self, slug: str, task_id: str, **kwargs: object) -> object: ...
@@ -522,14 +524,14 @@ class TaskQueue:
         reader = getattr(dispatcher, "task_dispatch_scope", None)
         if reader is None:
             return None
-        slug, key, _ = item
+        slug, key, metadata = item
         attachment = dispatcher.task_attachment(slug)
         work = _NativeWork(dispatcher, item, attachment, runner, task=asyncio.current_task())
         if attachment is None or not attachment._acquire_native_task(work):
             return None
         try:
             work.preparation = asyncio.get_running_loop().run_in_executor(
-                runner, partial(reader, slug, key, attachment=attachment))
+                runner, partial(reader, slug, key, metadata, attachment=attachment))
             result = await self._join_native(work, work.preparation)
         except Exception:
             # Failed lookups supply no scope. A missing submission receipt

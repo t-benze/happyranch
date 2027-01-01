@@ -1,6 +1,6 @@
 --------------------------- MODULE LiveCapacity ---------------------------
 EXTENDS Naturals, FiniteSets
-CONSTANTS SplitPublish, SkipGrantCheck, DropOnRefusal, StallOnHeld
+CONSTANTS SplitPublish, SkipGrantCheck, DropOnRefusal, StallOnHeld, DropRetryIdentity
 
 \* Five running tasks and five other leases remain. Three more tasks can
 \* dequeue, wait, run and spend one retry. Either whole pair fits only six.
@@ -43,7 +43,7 @@ Move(i, dest) ==
     /\ UNCHANGED <<pair, target, stage, stopped, worker, held>>
 
 \* Scale six speculative positions to one, with one possible replacement.
-\* B before C before A. A is known eligible. A third handoff cannot
+\* B before C before A. A may be rediscovered. A third handoff cannot
 \* recursively create a fourth owner in this bounded population.
 HostRoom == Cardinality(Running) + 10 < pair[2]
 Covered(i) == i \in held
@@ -52,11 +52,14 @@ First(i) == \A j \in Earlier(i) : phase[j] # "queued" \/ Covered(j)
 WaitingHeld == {i \in held : phase[i] = "wait"}
 Ahead == Busy \ Running
 Speculate == Cardinality(Ahead) < 1 + (IF WaitingHeld # {} /\ HostRoom THEN 1 ELSE 0)
-Handoff == ~StallOnHeld /\ HostRoom /\ Ahead = WaitingHeld
+\* A rediscovered due owner (queued and spent) needs its original identity
+\* for the confirmed turn. Ordinary speculation can still prepare it.
+Recognized(i) == i \notin spent \/ ~DropRetryIdentity
+Handoff(i) == ~StallOnHeld /\ HostRoom /\ Ahead = WaitingHeld /\ Recognized(i)
 Room(i) ==
     /\ ~stopped /\ phase[i] = "queued" /\ ~Covered(i) /\ First(i)
     /\ Cardinality(Busy) + 5 < pair[1]
-    /\ Speculate \/ Handoff
+    /\ Speculate \/ Handoff(i)
 
 Start(i) ==
     /\ Room(i) /\ worker # "ready"
@@ -89,6 +92,12 @@ Reenter(i) ==
     /\ ~stopped /\ phase[i] = "sleep"
     /\ Move(i, "wait") /\ UNCHANGED spent
 
+\* Interruption during backoff, followed by discovery when due. Keep the
+\* same owner and spent budget. Only the last delivery can rejoin the tail.
+Rediscover ==
+    /\ ~stopped /\ phase["a"] = "sleep"
+    /\ Move("a", "queued") /\ UNCHANGED spent
+
 Retire(i) ==
     /\ phase[i] \notin {"done", "unknown"}
     /\ Move(i, "done") /\ UNCHANGED spent
@@ -97,7 +106,7 @@ Stop ==
     /\ ~stopped /\ stopped' = TRUE
     /\ UNCHANGED <<pair, target, stage, phase, spent, worker, held>>
 
-Next == ChangeHold \/ Publish \/ Complete \/ Stop \/
+Next == Rediscover \/ ChangeHold \/ Publish \/ Complete \/ Stop \/
     (\E i \in Ids : Start(i) \/ Dequeue(i) \/ Uncertain(i) \/ Grant(i) \/ Failed429(i) \/ Reenter(i) \/ Retire(i))
 Spec == Init /\ [][Next]_vars
 NoSeventhGrant == Cardinality(Running) <= 1
