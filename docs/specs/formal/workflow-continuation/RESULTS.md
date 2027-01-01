@@ -268,3 +268,20 @@ a later wait and a completed child between clears. The model assumes fair
 service and abstracts SQL, callback contents and worker retirement.
 Both runs finished before the enclosing job exited 123 on two separate
 rollback checks in the component suite.
+
+## Repeated delegation, unapplied proposal and worker wait
+
+TLC 2.19 (5a47802) used the pinned jar and OpenJDK 21.0.13.1,
+one worker, fingerprint 0, seed 1, a 512 MiB heap and separate
+metadirs. Each search started with 1,500 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 299,048 | 126,948 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 79,937 | 33,790 | 5 | The unchecked paid chain violates JoinOwner with a stale publication |
+
+The positive search exhausted the queue. It checks the two worker
+intervals and their insertion sets, an unapplied delegation bound to
+its posting session, and an owned wait before completion between
+clears. The model assumes fair service. It abstracts the SQL reads,
+individual audit fields and physical worker retirement.

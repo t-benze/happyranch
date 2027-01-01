@@ -117,7 +117,9 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           invalid |-> <<>>, reported |-> "", cuts |-> {""},
           parks |-> <<>>, resumes |-> <<>>, residue |-> "",
           triggers |-> <<>>, clears |-> <<>>, assigned |-> <<>>, finished |-> <<>>,
-          later |-> <<>>, missing |-> FALSE, stored |-> <<>>, consumed |-> FALSE,
+          later |-> <<>>, intervals |-> <<>>, excluded |-> <<>>, missing |-> FALSE,
+          stored |-> <<>>, proposal |-> "", consumed |-> FALSE,
+          workerParks |-> <<>>, workerResumes |-> <<>>,
           notices |-> <<>>]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -138,13 +140,18 @@ Waits == [RetryFailed EXCEPT !.parks = <<"A-ok","B-ok">>, !.resumes = <<"A-ok","
 LegacyWaits == [Waits EXCEPT !.residue = "B-ok"]
 TwoClears == [RetryFailed EXCEPT !.results = <<63,0,63,0>>, !.marks = <<"plain","plain">>,
               !.triggers = <<"T1","T2">>, !.clears = <<"T1","T2">>]
-ALaterChild == [RetryFailed EXCEPT !.later = <<"W">>, !.missing = TRUE,
+ALaterChild == [RetryFailed EXCEPT !.later = <<"W">>, !.intervals = <<"W">>,
+                !.excluded = <<{"W"}>>, !.missing = TRUE,
                 !.reported = "missing", !.cuts = {"missing","present"}]
-SavedExit == [LiveTarget EXCEPT !.stored = <<"X">>]
+Repeated == [ALaterChild EXCEPT !.later = <<"W","V">>, !.intervals = <<"W","V">>,
+             !.excluded = <<{"W","V"},{"V"}>>]
+SavedExit == [LiveTarget EXCEPT !.stored = <<<<"X","done">>>>, !.proposal = "done"]
+SavedDelegate == [SavedExit EXCEPT !.stored = <<<<"X","delegate">>>>, !.proposal = "delegate"]
 Delayed == [Waits EXCEPT !.notices = <<"immediate","A-ok">>]
 Middle == [TwoClears EXCEPT !.results = <<63,0,63,63,0>>,
            !.assigned = <<"T1","Y","T3">>, !.finished = <<"T1","Y","T3">>,
            !.triggers = <<"T1","T3">>, !.clears = <<"T1","T3">>]
+WorkerWait == [Middle EXCEPT !.workerParks = <<<<"Y","ok">>>>, !.workerResumes = <<<<"Y","ok">>>>]
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
@@ -167,12 +174,20 @@ Prior(k,a) ==
           [TwoClears EXCEPT !.triggers = <<"T1","extra","T2">>],
           ALaterChild, [ALaterChild EXCEPT !.reported = "present"],
           [ALaterChild EXCEPT !.later = <<"W","rival">>],
-          SavedExit, [SavedExit EXCEPT !.stored = <<"other">>],
+          Repeated, [Repeated EXCEPT !.intervals[1] = "badReport"],
+          [Repeated EXCEPT !.excluded[2] = {"W","V"}],
+          [Repeated EXCEPT !.intervals[2] = "W"],
+          SavedExit, [SavedExit EXCEPT !.stored[1][1] = "other"],
           [SavedExit EXCEPT !.consumed = TRUE],
+          SavedDelegate, [SavedDelegate EXCEPT !.stored[1][1] = "other"],
+          [SavedDelegate EXCEPT !.consumed = TRUE],
           Delayed, [Delayed EXCEPT !.notices[2] = "unlisted"],
           [Delayed EXCEPT !.notices[1] = "B-ok"],
           Middle, [Middle EXCEPT !.assigned[2] = "other"],
-          [Middle EXCEPT !.finished = <<"T1","T3">>]}
+          [Middle EXCEPT !.finished = <<"T1","T3">>],
+          WorkerWait, [WorkerWait EXCEPT !.workerResumes[1][2] = "failed"],
+          [WorkerWait EXCEPT !.workerResumes = <<>>],
+          [WorkerWait EXCEPT !.workerParks[1][1] = "T1", !.workerResumes[1][1] = "T1"]}
     ELSE {Mixed}
 PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\ p.ended
               /\ p.displayed = (IF p.results = <<>> THEN 80 ELSE p.results[Len(p.results)])
@@ -180,12 +195,19 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ (p.invalid # <<>> => p.reported = Head(p.invalid))
               /\ p.parks = p.resumes
               /\ (p.residue # "" => p.residue = p.parks[Len(p.parks)])
-              /\ (p.missing => p.later = <<"W">> /\ p.reported = "missing")
-              /\ p.stored \in {<<>>, <<"X">>} /\ ~p.consumed
+              /\ p.later = p.intervals /\ DOMAIN p.later = DOMAIN p.excluded
+              /\ \A i \in DOMAIN p.later :
+                    /\ p.excluded[i] = {p.later[j] : j \in i..Len(p.later)}
+                    /\ \A j \in 1..(i-1) : p.later[j] # p.later[i]
+              /\ (p.missing => "W" \in p.excluded[1] /\ p.reported = "missing")
+              /\ p.stored = (IF p.proposal = "" THEN <<>> ELSE <<<<"X",p.proposal>>>>)
+              /\ ~p.consumed
               /\ \A i \in DOMAIN p.notices :
                     p.notices[i] = "immediate" \/ \E j \in 1..i : p.notices[i] = p.parks[j]
               /\ p.triggers = p.clears
               /\ p.assigned = p.finished
+              /\ p.workerParks = p.workerResumes
+              /\ \A i \in DOMAIN p.workerParks : p.workerParks[i][1] = p.assigned[2]
               /\ (p.assigned # <<>> =>
                     /\ p.triggers = <<p.assigned[1],p.assigned[3]>>
                     /\ p.results = <<63,0,63,63,0>>)
@@ -199,7 +221,7 @@ Bound == handoff.binding \in {"valid","provedPrior"} /\ PriorOK(handoff.prior)
 CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                    /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked,
                                          LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears,
-                                         ALaterChild, SavedExit, Delayed, Middle}
+                                         ALaterChild, Repeated, SavedExit, SavedDelegate, Delayed, Middle, WorkerWait}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

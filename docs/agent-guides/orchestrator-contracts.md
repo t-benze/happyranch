@@ -4485,9 +4485,12 @@ batch, including any never-started siblings, before a repeated delegate
 or a new one-member chain can return.
 
 Check a retry against the allocations at lookup. A later child can take
-an unused ID, and an external task can save a result before a failed
-exit without consuming it. Verify each intervening delegation separately,
-including a successful child between two rolled-back advances. A delayed
+an unused ID and return before another matching delegation. Check each
+allocation against its own pre-insertion population. An external task
+can save a delegation before a failed exit without consuming it. Verify
+its storage and the absence of application separately. Between two
+rolled-back advances, match all of a worker's job waits and its final
+completion to the same allocation. A delayed
 notification from an earlier verified wait can trigger the current
 resume. The current wait supplies the exact outcomes. A historical
 match confers no present retry right. Pause rechecks producer custody

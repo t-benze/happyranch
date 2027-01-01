@@ -146,12 +146,19 @@ one matching trigger per clear, in order. These cases abstract the
 evidence at each interval. The component cases check the actual writer
 transactions, version reservations, releases and session identities.
 
-`ALaterChild` checks a missing target against a unique later allocation.
-`SavedExit` allows a result from the live target without consumption.
+`ALaterChild` and `Repeated` check a missing target against one or two
+later allocations. Match each distinct worker to its verified interval.
+Exclude that worker and all later workers at its insertion. A bad first
+report still prevents selection after the second delegation.
+`SavedExit` and `SavedDelegate` match one proposal to its posting session
+and require that it remained unapplied after the provider failed.
 `Delayed` checks the notice against the prefix of verified waits while
 keeping both claimed outcomes exact. `Middle` adds a completed child
 between two clears. Its five results carry only two feedback marks.
-Changing just the middle assignment must prevent selection.
+Changing just the middle assignment must prevent selection. `WorkerWait`
+keeps those same five parent results and checks the middle worker's
+wait and resume separately. A missing resume, misplaced owner or
+contradictory earlier outcome prevents selection despite completion.
 
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.

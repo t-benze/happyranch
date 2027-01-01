@@ -1047,6 +1047,19 @@ wrong reason, a foreign result session, an unlisted terminal job or
 a different middle brief. Check the exact refusal and retained charges.
 Withhold the middle worker and the first trigger separately.
 
+Extend those same `ordinary_failures` histories on both return paths.
+In `retry-repeat`, the fourth turn's worker always returns on its original
+tag. The fifth turn delegates again and only its child varies. Check the
+sixth turn against `retry-repeat-missing` and `retry-repeat-carrier`.
+In `retry-proposal`, match the external delegation POST to its saved row
+and verify zero application after exit 7. In `middle-wait`, check the
+worker's park, job, atomic resume, input, completion and single parent
+wake between the two clears. Require the fifth turn in both cases.
+Check the saved and rendered confidence pair `[80, 0]` and one join.
+At each of the three cuts above, change only the earlier worker report,
+external result session or worker resume outcome. Verify refusal before
+any new launch, retained charges and exact restoration.
+
 For cross-version checks use the same private child procedure below,
 with `--sequential=ordinary_failures` and the phase suffix
 `:none:done:direct-terminal:sole-stop+wait-again`. Use the current

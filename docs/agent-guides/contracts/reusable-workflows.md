@@ -4456,10 +4456,12 @@ membership only after proving retirement. The prior join remains in
 history and the new turn receives no copy of its header. Reproduce
 [system feedback in that join](task-orchestration.md#workflow-continuation-terminality-s6a)
 from the latest result while proving the terminal turn independently.
-Prove the next allocation independently of that display. It can explain
-a target that was absent at lookup. Separate a saved result from its
-consumption, a terminal notification from the jobs actually resumed and
-a successful delegation from the clears on either side of it.
+Prove each subsequent allocation independently of that display. A worker
+can explain a target that was absent at lookup even after a later turn
+creates another matching worker. A failed provider's saved delegation
+does not prove consumption. Between two rollback clears, a single worker
+can resume from its own job wait and then complete. Verify its whole
+interval, including the actual outcomes of the jobs it resumed.
 The last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check
