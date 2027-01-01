@@ -31,11 +31,19 @@ takes place. The existing writer audit and fence reconciliation still apply.
 An absence check reserves nothing. Even before replacement a later arrival can
 coexist with the save. Never adopt, pull into, displace, overwrite or remove it.
 Update clones privately on the destination filesystem and checks the binding
-and origin. A genuinely empty remote needs no commit. If the clone has refs,
-the checked-out commit must match its upstream and the tracked files must
-match that commit. A stale remote HEAD can leave no checkout even when Git
-exits zero. Leave that clone private and report the saved URL without guessing
-a branch.
+and origin. A populated checkout needs a branch at its upstream tip and
+tracked files matching that commit. Git can exit zero with a stale remote
+HEAD or a detached commit advertised only as HEAD. The latter can even
+have a complete working tree and no named refs. Leave both clones private
+and report the saved URL without guessing a branch.
+
+Only an unborn branch with no named refs and an empty index qualifies for
+the empty checkout exception. After a successful one-ref query returns
+no names, require HEAD to point directly to a local branch. Reject any
+output from the cached file listing. Then query porcelain v2 branch status
+with untracked scanning off. Require the explicit `(initial)` marker and matching
+branch name. Git may also report the configured origin upstream for that
+branch. Reject unexpected output or failed probes.
 
 Even a quiet diff can omit tracked files. After checking the tip and diff,
 read the private index once with `git ls-files --cached -v -z`. Only ordinary
@@ -44,9 +52,11 @@ including when files happen to exist. Use NUL boundaries so arbitrary filename
 bytes cannot pose as flags. Recheck the assignment, destination, staging,
 clone and Git metadata identities before claiming either destination.
 
-One clone has a 120-second timeout. Up to six private local Git queries and
-one final origin query have five seconds each. The diff can visit the tracked
-tree. Index output scales with the total length of tracked names. Read it in
+One clone has a 120-second timeout. Each of up to six private local Git
+queries and one final origin query has five seconds. The two origin checks
+and one named-ref query precede either three populated checks (tips, diff,
+index) or three empty checks (symbolic HEAD, index, status). The diff can
+visit the tracked tree. Index output scales with tracked name lengths. Read it in
 64 KiB chunks with a 16 MiB total limit and at most 64 KiB of unfinished
 record between reads. An oversized, malformed, timed-out or failed index
 inspection leaves the saved URL and private clone in place. Report 409 after
@@ -176,6 +186,9 @@ authenticated in-process API with the profile coordinator, generated files
 and SQLite audit. Controlled races cover the save boundary, both exclusive
 claims, competing arrivals, cancellation and terminal acknowledgement. Point
 observations cannot prove continuous exclusion or actual network delivery.
+`RecoveryTests.test_private_checkout` covers HEAD-only sources with ordinary
+and sparse checkouts, failed or nonempty index inspection on an unborn
+branch, and successful empty and populated clones.
 
 The [active enrollment check](../operations/local-ci.md#active-agent-enrollment-thr-423)
 covers init, enrollment, repair and add.

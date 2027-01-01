@@ -56,6 +56,31 @@ def validate_private_checkout(root: Path, command: list[str]) -> None:
             raise
 """
     verify = "        verify_private_checkout()\n"
+    write(root, relative, source)
+    expect("no refs alone allows detached HEAD", command, 1,
+           (f"{relative}:17 -> REPO001", f"{relative}:19 -> REPO001", "unborn"))
+    shortcut = 'if not private_git("for-each-ref", "--count=1", "--format=%(refname)"):'
+    # Vary local names independently of the production verifier.
+    source = source.replace(shortcut, r'''if not private_git(
+                    "for-each-ref", "--count=1", "--format=%(refname)", reject_diagnostics=True):
+                head = private_git("symbolic-ref", "--quiet", "--no-recurse", "HEAD", reject_diagnostics=True)
+                name = head.removeprefix(b"refs/heads/").removesuffix(b"\n")
+                if not name or head != b"refs/heads/" + name + b"\n":
+                    raise RecoveryConflict("invalid branch")
+                check_source()
+                _check_index_flags(clone, require_empty=True)
+                status = private_git("-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch",
+                                     "-z", "--untracked-files=no", reject_diagnostics=True)
+                headers = b"# branch.oid (initial)\0# branch.head " + name + b"\0"
+                if status not in (headers, headers + b"# branch.upstream origin/" + name + b"\0"):
+                    raise RecoveryConflict("not unborn")''')
+    for label, before, after in (
+        ("no symbolic HEAD probe", 'private_git("symbolic-ref"', 'skip("symbolic-ref"'),
+        ("populated index allowed", "require_empty=True", "require_empty=False"),
+        ("ignored unborn status", "if status not in", "if False and status not in"),
+    ):
+        write(root, relative, source.replace(before, after))
+        expect(label, command, 1, ("REPO001", "unborn"))
     for label, replacement in (
         ("clone success only", ""),
         ("matching tips and quiet diff only", '        check_tips()\n        private_git("diff", "--quiet")\n'),

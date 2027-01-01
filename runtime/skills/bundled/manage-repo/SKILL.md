@@ -63,7 +63,9 @@ Repository keys must fully match `[a-z0-9-]{1,32}` (ASCII lowercase letters, dig
   A populated source needs a checkout at the upstream tip before publication.
   Skip-worktree or assume-unchanged entries can hide missing files. These
   entries or an inconclusive private index check prevent publication.
-  An empty remote is valid. Update checks the effective origin again in place.
+  Only an unborn branch with no named refs and an empty index qualifies
+  as empty. A detached HEAD stays private even if the files are present.
+  Update checks the effective origin again in place.
 
 Both require a missing checkout, even for older assignments. Never move aside,
 delete, pull over or reuse an arrival. An empty non-repository folder blocks

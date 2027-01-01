@@ -168,6 +168,38 @@ class AsyncioCalls(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _unborn_checkout_guard(stmt: ast.stmt) -> bool:
+    """Recognize the sole early return in the private verifier."""
+    if (not isinstance(stmt, ast.If) or stmt.orelse or len(stmt.body) != 9
+            or ast.unparse(stmt.test) !=
+            "not private_git('for-each-ref', '--count=1', '--format=%(refname)', reject_diagnostics=True)"):
+        return False
+    ref, branch, symbolic, source, index, status, initial, unborn, done = stmt.body
+    names = [s.targets[0].id for s in (ref, branch, status, initial)
+             if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)]
+    if len(set(names)) != 4:
+        return False
+    head, name, result, expected = names
+    for guard in (symbolic, unborn):
+        if (not isinstance(guard, ast.If) or guard.orelse or len(guard.body) != 1
+                or not isinstance(guard.body[0], ast.Raise)):
+            return False
+    return (
+        ast.unparse(ref.value) ==
+        "private_git('symbolic-ref', '--quiet', '--no-recurse', 'HEAD', reject_diagnostics=True)"
+        and ast.unparse(branch.value) == rf"{head}.removeprefix(b'refs/heads/').removesuffix(b'\n')"
+        and ast.unparse(symbolic.test) == rf"not {name} or {head} != b'refs/heads/' + {name} + b'\n'"
+        and ast.unparse(source) == "check_source()"
+        and ast.unparse(index) == "_check_index_flags(clone, require_empty=True)"
+        and ast.unparse(status.value) == "private_git('-c', 'core.fsmonitor=false', 'status', "
+        "'--porcelain=v2', '--branch', '-z', '--untracked-files=no', reject_diagnostics=True)"
+        and ast.unparse(initial.value) == rf"b'# branch.oid (initial)\x00# branch.head ' + {name} + b'\x00'"
+        and ast.unparse(unborn.test) ==
+        rf"{result} not in ({expected}, {expected} + b'# branch.upstream origin/' + {name} + b'\x00')"
+        and ast.unparse(done) == "return"
+    )
+
+
 def recovery_publication(relative: str, tree: ast.Module) -> list[str]:
     """Only the two direct exclusive claims in RepoRecovery.provision."""
     if relative != "runtime/orchestrator/repo_recovery.py":
@@ -197,8 +229,7 @@ def recovery_publication(relative: str, tree: ast.Module) -> list[str]:
                 # Do not accept a dead index check after an early return.
                 exits = [n for n in ast.walk(verifier) if isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom))]
                 if (verifier.decorator_list or len(exits) != 1
-                        or ast.unparse(verifier.body[0]) !=
-                        "if not private_git('for-each-ref', '--count=1', '--format=%(refname)'):\n    return"
+                        or not _unborn_checkout_guard(verifier.body[0])
                         or ast.unparse(verifier.body[-1]) != "_check_index_flags(clone)"):
                     continue
                 choice = block.body[0]
@@ -211,7 +242,8 @@ def recovery_publication(relative: str, tree: ast.Module) -> list[str]:
                         and call.func.id == "_publish" and call not in guarded):
                     errors.append(
                         f"{relative}:{call.lineno} -> REPO001: call verify_private_checkout() "
-                        "(return early only for no refs, end with _check_index_flags(clone)) "
+                        "(return early only for no refs with a symbolic unborn HEAD and empty index, "
+                        "end the populated path with _check_index_flags(clone)) "
                         "then check_source() before _publish "
                         "on both branches, with only the delivery label and mounted choice intervening"
                     )

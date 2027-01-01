@@ -4908,7 +4908,9 @@ For old and new assignments, update and remove require a configured key
 and a genuinely missing checkout. Remove drops only that key without Git.
 Update saves the URL and clones once privately. A populated source needs a
 checked-out branch at its upstream tip with the tracked files in place.
-An empty remote is valid. An incomplete or unverifiable checkout stays private,
+Only an unborn branch with no named refs and an empty index qualifies as empty.
+A detached HEAD stays private even when Git lists no refs and all files
+are present. An incomplete or unverifiable checkout also stays private,
 including when skip-worktree or assume-unchanged flags can hide missing files
 from a quiet diff. Update publishes exclusively,
 claiming the entire prepared parent if `repos/` was missing. Even an empty

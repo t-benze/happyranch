@@ -339,24 +339,36 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(self.terminal("unknown").uncertain)
 
     async def test_private_checkout(self) -> None:
-        kinds = ("stale", "empty", "trunk", "missing", "sparse", "ignoreStat")
-        for parent, file, kind in product((True, False), (True, False), kinds):
+        kinds = ("stale", "empty", "trunk", "missing", "sparse", "ignoreStat", "detached", "detached-sparse")
+        cases = list(product((True, False), (True, False), kinds))
+        cases.extend([(True, True, "unborn-index"), (False, False, "broken-index")])
+        for parent, file, kind in cases:
             with self.subTest(parent=parent, file=file, kind=kind):
                 async with self.recovery(parent):
                     peer = self.parent / "peer/work"
                     if parent:
                         original = self.parent.stat(), peer.stat(), peer.read_bytes()
                     displaced = self.root / "displaced"
+                    detached = kind in ("detached", "detached-sparse")
+                    unborn = kind in ("empty", "unborn-index", "broken-index")
                     if kind == "stale":
                         git(self.new, "symbolic-ref", "HEAD", "refs/heads/gone")
-                    elif kind == "empty":
+                    elif unborn:
                         self.new = self.root / "empty.git"
                         git(self.root, "init", "--bare", "-b", "main", str(self.new))
+                    elif detached:
+                        source, self.new = self.new, self.root / "detached.git"
+                        git(self.root, "init", "--bare", str(self.new))
+                        git(self.new, "fetch", "--no-tags", str(source), self.tip)
+                        git(self.new, "update-ref", "--no-deref", "HEAD", self.tip)
+                        self.assertEqual(git(self.root, "ls-remote", str(self.new)), f"{self.tip}\tHEAD")
+                        self.assertEqual(git(self.new, "for-each-ref"), "")
+                        self.assertEqual(git(self.new, "show", "HEAD:file"), "new payload")
                     elif kind == "trunk":
                         git(self.new, "branch", "-m", "trunk")
-                    elif kind in ("sparse", "ignoreStat"):
+                    if kind in ("sparse", "detached-sparse", "ignoreStat"):
                         config = self.root / "global"
-                        if kind == "sparse":
+                        if kind != "ignoreStat":
                             template = self.root / "template"
                             (template / "info").mkdir(parents=True)
                             (template / "info/sparse-checkout").write_text("/unrelated\n")
@@ -368,6 +380,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.calls.clear()
                     run, stages = subprocess.run, []
 
+                    def check_detached(path: Path) -> None:
+                        self.assertEqual(git(path, "for-each-ref"), "")
+                        self.assertEqual(git(path, "branch", "--show-current"), "")
+                        self.assertEqual(git(path, "rev-parse", "HEAD"), self.tip)
+                        self.assertEqual(git(path, "show", "HEAD:file"), "new payload")
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            git(path, "rev-parse", "--verify", "@{upstream}")
+                        sparse = kind == "detached-sparse"
+                        self.assertEqual(git(path, "--no-optional-locks", "ls-files", "-v", "-z"),
+                                         "S file\0" if sparse else "H file\0")
+                        if sparse:
+                            self.assertEqual(list(path.iterdir()), [path / ".git"])
+                        else:
+                            self.assertEqual((path / "file").read_text(), "new payload")
+
                     def clone(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
                         result = run(argv, **kwargs)
                         if "clone" in argv:
@@ -375,9 +402,23 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.live(self.dispositions[0].writer_id)
                             self.assertEqual(result.returncode, 0)
                             private = Path(argv[-1])
-                            stages.append((private, private.stat()))
+                            stages.append((private, private.stat(), (private / ".git").stat()))
                             self.assertFalse(os.path.lexists(self.path))
                             self.assertEqual(os.path.lexists(self.parent), parent)
+                            if detached:
+                                check_detached(private)
+                            if unborn:
+                                self.assertEqual(git(private, "for-each-ref"), "")
+                                self.assertTrue(git(private, "symbolic-ref", "HEAD").startswith("refs/heads/"))
+                                self.assertEqual(git(private, "ls-files", "-z"), "")
+                                if kind == "unborn-index":
+                                    (private / "file").write_text("staged")
+                                    git(private, "add", "file")
+                                    self.assertEqual(git(private, "ls-files", "-v", "-z"), "H file\0")
+                                elif kind == "broken-index":
+                                    (private / ".git/index").write_bytes(b"truncated")
+                                    with self.assertRaises(subprocess.CalledProcessError):
+                                        git(private, "ls-files", "-z")
                             if kind in ("missing", "ignoreStat"):
                                 self.assertEqual((private / "file").read_text(), "new payload")
                                 self.outsider(lambda: (private / "file").rename(displaced))
@@ -392,15 +433,19 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                                     "diff", "--quiet", "HEAD", "--")
                         return result
 
-                    incomplete = kind in ("stale", "missing", "sparse", "ignoreStat")
+                    incomplete = kind not in ("empty", "trunk")
                     with patch.object(subprocess, "run", clone), \
                             patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
                         response = await self.cli("update", file, 409 if incomplete else 200)
                     self.saved("update")
                     self.refreshed()
-                    (private, identity), = stages
+                    self.assertIn("# Task History: worker", (self.workspace / "task_history.md").read_text())
+                    self.assertIn("# Memory Index", (self.workspace / "memory/_index.md").read_text())
+                    self.assertEqual(len(self.dispositions), 1)
+                    (private, identity, metadata), = stages
                     actual = private if incomplete else self.path
                     self.assertTrue(os.path.samestat(actual.stat(), identity))
+                    self.assertTrue(os.path.samestat((actual / ".git").stat(), metadata))
                     self.assertEqual(git(actual, "remote", "get-url", "origin"), str(self.new))
                     if parent:
                         self.assertTrue(os.path.samestat(self.parent.stat(), original[0]))
@@ -410,14 +455,23 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         publish.assert_not_called()
                         self.assertFalse(os.path.lexists(self.path))
                         self.assertEqual(os.path.lexists(self.parent), parent)
-                        self.assertEqual(git(private, "rev-parse", "origin/main"), self.tip)
-                        self.assertFalse(os.path.lexists(private / "file"))
-                        if kind == "stale":
-                            self.assertEqual(git(private, "for-each-ref", "refs/heads"), "")
-                        elif kind == "sparse":
-                            self.assertFalse(os.path.lexists(displaced))
+                        if detached:
+                            check_detached(private)
+                        elif unborn:
+                            self.assertIn("index", response.json()["detail"])
+                            if kind == "unborn-index":
+                                self.assertEqual(git(private, "show", ":file"), "staged")
+                            else:
+                                self.assertEqual((private / ".git/index").read_bytes(), b"truncated")
                         else:
-                            self.assertEqual(displaced.read_text(), "new payload")
+                            self.assertEqual(git(private, "rev-parse", "origin/main"), self.tip)
+                            self.assertFalse(os.path.lexists(private / "file"))
+                            if kind == "stale":
+                                self.assertEqual(git(private, "for-each-ref", "refs/heads"), "")
+                            elif kind == "sparse":
+                                self.assertFalse(os.path.lexists(displaced))
+                            else:
+                                self.assertEqual(displaced.read_text(), "new payload")
                         if kind in ("sparse", "ignoreStat"):
                             self.assertEqual(git(private, "ls-files", "-v", "-z"),
                                              "S file\0" if kind == "sparse" else "h file\0")
@@ -431,6 +485,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(self.terminal("settled").uncertain)
                         if kind == "empty":
                             self.assertEqual(git(actual, "for-each-ref"), "")
+                            self.assertTrue(git(actual, "symbolic-ref", "HEAD").startswith("refs/heads/"))
+                            self.assertEqual(git(actual, "rev-parse", "--revs-only", "HEAD"), "")
+                            self.assertEqual(git(actual, "ls-files", "-z"), "")
                             self.assertEqual(list(actual.iterdir()), [actual / ".git"])
                         else:
                             self.assertEqual(git(actual, "branch", "--show-current"), "trunk")

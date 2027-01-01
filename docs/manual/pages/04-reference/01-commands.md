@@ -531,12 +531,13 @@ Remove drops just that entry without Git. Update saves the new URL and
 publishes a fresh clone exclusively. Neither command disposes of existing
 files. Even a clean clone or empty folder blocks recovery.
 
-An empty remote is valid. If a populated remote has no usable default
-checkout, update leaves the clone private. This also applies if Git marks
-paths skip-worktree or assume-unchanged, or the index check exceeds its
-limit. The saved URL can also differ
-from the effective Git origin at the final location. If verification fails
-after insertion, preserve the checkout for inspection.
+An empty remote is valid. If a remote supplies only a detached HEAD,
+update leaves the clone private even when the files are present. This also
+applies if the default branch cannot be checked out, Git marks paths
+skip-worktree or assume-unchanged, or the index check exceeds its limit.
+The saved URL can also differ from the effective Git origin at the final
+location. If verification fails after insertion, preserve the checkout
+for inspection.
 
 Until either command finishes, including after disconnect, pause direct edits
 to the agent definition. Operators and outside tools must avoid moving,

@@ -71,7 +71,7 @@ def _publish(source_dir: int, source: str, dest_dir: int, dest: str) -> None:
         raise OSError(ctypes.get_errno(), "exclusive insertion failed")
 
 
-def _check_index_flags(clone: Path) -> None:
+def _check_index_flags(clone: Path, *, require_empty: bool = False) -> None:
     """A quiet diff can skip paths marked skip-worktree or assume-unchanged."""
     command = ["git", "--no-optional-locks", "-C", str(clone), "-c", "core.fsmonitor=false",
                "ls-files", "--cached", "-v", "-z"]
@@ -92,6 +92,8 @@ def _check_index_flags(clone: Path) -> None:
                         chunk = os.read(child.stdout.fileno(), 65536)
                         if not chunk:
                             break
+                        if require_empty:
+                            raise RecoveryConflict("unexpected tracked content in private index")
                         budget -= len(chunk)
                         if budget < 0:
                             raise RecoveryConflict("private index inspection limit exceeded")
@@ -237,7 +239,7 @@ class RepoRecovery:
                 raise RecoveryConflict("private Git metadata missing")
             self.config = config.read_bytes()
 
-        def private_git(*args: str) -> bytes:
+        def private_git(*args: str, reject_diagnostics: bool = False) -> bytes:
             check_source()
             try:
                 result = subprocess.run(
@@ -246,7 +248,7 @@ class RepoRecovery:
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise RecoveryConflict("cannot verify private clone") from exc
-            if result.returncode:
+            if result.returncode or (reject_diagnostics and result.stderr):
                 raise RecoveryConflict("cannot verify private clone")
             return result.stdout
 
@@ -257,9 +259,21 @@ class RepoRecovery:
             raise RecoveryConflict("private clone origin mismatch")
 
         def verify_private_checkout() -> None:
-            # A stale remote HEAD can leave refs but no checkout. Only a
-            # genuinely empty remote needs no branch or upstream.
-            if not private_git("for-each-ref", "--count=1", "--format=%(refname)"):
+            # HEAD alone can carry a commit, even with no named refs.
+            if not private_git("for-each-ref", "--count=1", "--format=%(refname)", reject_diagnostics=True):
+                ref = private_git("symbolic-ref", "--quiet", "--no-recurse", "HEAD", reject_diagnostics=True)
+                branch = ref.removeprefix(b"refs/heads/").removesuffix(b"\n")
+                if not branch or ref != b"refs/heads/" + branch + b"\n":
+                    raise RecoveryConflict("cannot verify private symbolic branch")
+                check_source()
+                _check_index_flags(clone, require_empty=True)
+                # With an empty index and no untracked scan only headers are
+                # expected. Git can configure an upstream even before commit 1.
+                status = private_git("-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch",
+                                     "-z", "--untracked-files=no", reject_diagnostics=True)
+                initial = b"# branch.oid (initial)\0# branch.head " + branch + b"\0"
+                if status not in (initial, initial + b"# branch.upstream origin/" + branch + b"\0"):
+                    raise RecoveryConflict("cannot verify private unborn branch")
                 return
             tips = private_git("rev-parse", "--revs-only", "HEAD^{commit}", "@{upstream}^{commit}").splitlines()
             if len(tips) != 2 or tips[0] != tips[1]:

@@ -3392,12 +3392,14 @@ scripts/local_ci.sh boundary-lint [--source-root <isolated-root>]
 `REPO001` checks direct `_publish` calls in `RepoRecovery.provision` in
 `runtime/orchestrator/repo_recovery.py`. Call `verify_private_checkout()`
 then `check_source()` before the delivery label and the two arms of the
-mounted-directory choice inside the publication `try`. The local verifier
-may return early only for the fixed no-refs check and must end with
-`_check_index_flags(clone)`. The synthetic CLI cases reject clone-only and
+mounted-directory choice inside the publication `try`. An empty ref listing
+can hide a detached commit. The only early return must also check symbolic
+HEAD, an empty index and explicit unborn branch status. End the populated
+path with `_check_index_flags(clone)`. The synthetic CLI cases reject the
+old no-refs shortcut at both claims, missing empty checks, clone-only and
 quiet-diff-only publication, one-sided or late checks and intervening work.
-This AST rule recognizes the current statement shapes and names. It cannot
-follow aliases or dynamic calls, check the Git results, prove index coverage
+This AST rule recognizes fixed statements and names. It cannot follow aliases
+or dynamic calls, validate Git results, prove tip, diff or index coverage
 or establish which files reached disk. The focused
 [recovery cases](../specs/2026-04-17-manage-repo-design.md#verification)
 exercise the actual checkout separately.
