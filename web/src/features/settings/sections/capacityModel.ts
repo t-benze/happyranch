@@ -108,6 +108,8 @@ export interface Draft {
   base: Review;
   // Explicit replacement copies the saved pair without activating it.
   fromSaved: boolean;
+  // Explicit edits may return to the old base while a request is in flight.
+  touched: { workers: boolean; cap: boolean };
 }
 
 export function reviewOf(s: LiveCapacity): Review {
@@ -132,7 +134,7 @@ export function seed(s: LiveCapacity, fromSaved = false): Draft {
   const pair = fromSaved ? s.next_start : s.active;
   return {
     workers: String(pair.queue_workers), cap: String(pair.host_global_session_cap),
-    reason: '', base: reviewOf(s), fromSaved,
+    reason: '', base: reviewOf(s), fromSaved, touched: { workers: false, cap: false },
   };
 }
 
@@ -145,13 +147,14 @@ export function dirtyFields(draft: Draft) {
 }
 
 export function keepDraft(draft: Draft, s: LiveCapacity): Draft {
-  const edited = dirtyFields(draft);
+  const edited = draft.touched;
   const next = seed(s, draft.fromSaved);
   return {
     ...next,
     workers: edited.workers ? draft.workers : next.workers,
     cap: edited.cap ? draft.cap : next.cap,
     reason: draft.reason,
+    touched: edited,
   };
 }
 
@@ -170,14 +173,19 @@ export function forecast(snapshot: LiveCapacity, pair: CapacityPair) {
   const limit = Math.min(pair.host_global_session_cap, ceiling);
   const fit = Math.min(workers, Math.max(0, limit - others));
   const need = workers + others;
+  // At a full host the binding limit may be other sessions, even if the
+  // startup cap was higher. Explain that shortage unless work must drain.
+  const constrained = fit < workers && total <= limit && busy <= workers;
+  const releases = workers <= limit ? Math.max(0, others - (limit - workers)) : 0;
   return {
     fit, others, limit, busy, total, workers,
     suggested: Number.isSafeInteger(need) && need <= ceiling ? need : null,
-    hostDrain: total > limit || (total === limit && limit < snapshot.running_at_daemon_start.host_global_session_cap)
-      || (total === limit && limit < active.host_global_session_cap),
-    taskDrain: busy > workers || (busy === workers && workers < snapshot.running_at_daemon_start.queue_workers)
-      || (busy === workers && workers < active.queue_workers),
-    hostOpening: total === limit - 1 && limit < snapshot.running_at_daemon_start.host_global_session_cap,
-    taskOpening: busy === workers - 1 && workers < snapshot.running_at_daemon_start.queue_workers && total < limit,
+    releases: releases || null,
+    hostDrain: total > limit || (total === limit && (!constrained || workers > limit)
+      && (limit < snapshot.running_at_daemon_start.host_global_session_cap || limit < active.host_global_session_cap)),
+    taskDrain: busy > workers || (busy === workers && !constrained
+      && (workers < snapshot.running_at_daemon_start.queue_workers || workers < active.queue_workers)),
+    hostOpening: !constrained && total === limit - 1 && limit < snapshot.running_at_daemon_start.host_global_session_cap,
+    taskOpening: !constrained && busy === workers - 1 && workers < snapshot.running_at_daemon_start.queue_workers && total < limit,
   };
 }

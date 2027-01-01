@@ -78,7 +78,7 @@
 /* Capacity stays inside the existing Settings scroll region. Keep validation,
    impact and reason outside the two rows so editing never shifts a stepper. */
 .capacity-heading { @apply mb-2.25 flex flex-wrap items-center gap-x-3 gap-y-2; }
-.capacity-heading .settings-heading { @apply mb-0; }
+.capacity-heading .settings-heading { @apply mb-0; line-height: 1.2; }
 .capacity-heading #settings-scope, .capacity-editor { line-height: 1.45; }
 .capacity-card { @apply bg-surface-raised border-border-default mt-3.75 rounded-md border; }
 .capacity-row { @apply mx-5 flex items-center justify-between gap-3.5 py-3.75; }
@@ -90,14 +90,18 @@
   @apply bg-surface-sunken border-border-default h-auto min-w-0 flex-1 rounded-none border-x border-y-0 px-1 py-1.5 text-center text-lg font-semibold tabular-nums;
   line-height: 1.35;
 }
-.capacity-stepper button { @apply text-accent-text w-9.75 shrink-0 p-0; }
+.capacity-stepper button { @apply text-accent-text w-9.75 shrink-0 p-0 text-sm; line-height: 1.35; }
+/* Reserve the wider column for the entire edit of a long active value. */
+.capacity-stepper[data-long=true] { @apply w-65; }
+.capacity-stepper[data-long=true] input { @apply text-base; line-height: 1.35; }
 .capacity-stepper button:hover:enabled { @apply bg-accent-soft; }
 .capacity-stepper :focus-visible { @apply bg-surface-raised relative z-10; }
 .capacity-stepper:has([aria-invalid=true]) { @apply border-danger; }
 .capacity-editor #capacity-effect { @apply border-border-default flex items-start gap-2.25 rounded-b-md border-t px-5 py-3; }
 .capacity-editor textarea { @apply placeholder:text-text-secondary my-1.5 block min-h-14.5 resize-y px-3 py-2.25 text-sm; line-height: inherit; }
 .capacity-actions { @apply mt-3.5 flex flex-wrap items-center justify-end gap-2; }
-.capacity-actions button { @apply px-4 py-2 text-sm; line-height: inherit; }
+.capacity-actions button { @apply min-h-9 px-4 py-2 text-sm; line-height: 1.35; }
+.capacity-actions #capacity-apply { @apply border-0; }
 .capacity-actions #capacity-refresh { @apply mr-auto gap-1.25 p-1.25 text-body-sm font-medium; }
 .capacity-actions #capacity-apply:disabled { @apply bg-border-default text-text-secondary opacity-100; }
 @container (width <= 500px) {
@@ -105,7 +109,9 @@
   .capacity-row { @apply mx-3.75 flex-col items-stretch gap-2.25 py-3.25; }
   .capacity-label { @apply justify-between gap-x-1.5; }
   .capacity-row p { font-size: var(--text-body-sm); }
-  .capacity-stepper { @apply min-h-11 w-full; }
+  .capacity-stepper, .capacity-stepper[data-long=true] { @apply min-h-11 w-full; }
+  .capacity-stepper[data-long=true] input { @apply text-sm; line-height: 1.35; }
+  .capacity-label { @apply flex-wrap; }
   .capacity-stepper button { @apply w-11; }
   .capacity-editor #capacity-effect { @apply px-3.75; }
   .capacity-actions { @apply gap-1.5; }

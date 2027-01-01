@@ -29,6 +29,8 @@ const initial = {
 const saved = (w, h) => ({ next_start: pair(w, h), persisted_yaml: pair(w, h) });
 const applied = (w, h) => ({
   ...initial, ...saved(w, h), active: pair(w, h), effective_admission_cap: h, revision: changed,
+  producer_components: { ...initial.producer_components, task_workers: w },
+  producer_envelope: JSON.rawJSON(String(BigInt(w) + 7n)),
 });
 const pending = { ...initial, ...saved(8, 13) };
 const path = '/api/v1/orgs/alpha/settings/daemon-capacity';
@@ -88,8 +90,13 @@ async function exercise(width, locale, theme) {
   });
   const p = await ctx.newPage();
   p.setDefaultTimeout(3200);
-  let clientPuts = 0;
-  p.on('request', r => { if (r.method() === 'PUT') clientPuts++; });
+  let clientPuts = 0, requestsIssued = 0, socketEvents = 0;
+  p.on('request', r => { requestsIssued++; if (r.method() === 'PUT') clientPuts++; });
+  p.on('websocket', socket => {
+    socketEvents++;
+    socket.on('framesent', () => socketEvents++);
+    socket.on('close', () => socketEvents++);
+  });
   p.on('pageerror', () => faults.push('pageerror'));
   await p.addInitScript(({ locale, theme }) => {
     localStorage.setItem('happyranch.ui.locale', locale);
@@ -193,7 +200,7 @@ async function exercise(width, locale, theme) {
     };
     const switchMounted = async () => {
       await reason.focus();
-      const before = traffic;
+      const before = traffic, issued = requestsIssued, events = socketEvents;
       await p.evaluate(() => {
         const e = document.activeElement;
         e.setSelectionRange(1, 5);
@@ -210,6 +217,8 @@ async function exercise(width, locale, theme) {
         assert(await p.evaluate(() => window.sameFocus()), 'focus and selection after switch');
         await valid(8, 15, why);
         assert.equal(traffic, before);
+        assert.equal(requestsIssued, issued);
+        assert.equal(socketEvents, events);
       }
     };
     const send = async (result, action, expected, after = result) => {
@@ -239,6 +248,7 @@ async function exercise(width, locale, theme) {
     const gate = hold();
     const next = applied(8, 15);
     response = method => method === 'PUT' ? gate.promise : ok(next);
+    const priorRequests = clientPuts;
     await apply.evaluate(e => { e.click(); e.click(); e.form.requestSubmit(); });
     await id('outcome').filter({ hasText: locale === 'en' ? 'Applying changes' : '正在应用' }).waitFor();
     await p.waitForTimeout(120);
@@ -253,6 +263,7 @@ async function exercise(width, locale, theme) {
     assert.deepEqual(writes[start], { body: { ...pair(8, 15), apply_live: true, expected_active: pair(6, 13),
       expected_saved: pair(6, 13) }, ifMatch: '"' + revision + '"', authorized: true, reasonMatches: true, laterReason: false });
     assert.equal(writes.length, start + 1);
+    assert.equal(clientPuts, priorRequests + 1);
     await shot('newer');
     await reload();
     await valid(8, 15, newer);
@@ -570,6 +581,317 @@ async function exercise(width, locale, theme) {
     await shot('memory-only');
     note('no-storage-warning');
     await id('cancel').click();
+    // Exercise the transitions after the first receipt, not just the intermediate banner.
+    const pendingPut = async (latest = initial) => {
+      const put = hold(), started = hold();
+      response = method => {
+        if (method !== 'PUT') return ok(latest);
+        started.resolve();
+        return put.promise;
+      };
+      await apply.click();
+      await Promise.race([started.promise, p.waitForTimeout(1500).then(() => { throw new Error('missing PUT'); })]);
+      return put;
+    };
+    const generalLink = p.locator('.settings-row[href$="/settings/organization"]').first();
+    const hidden = () => p.waitForSelector('#capacity-workers', { state: 'detached' });
+    const forbidden = rejected(403, 'remote_read_only');
+    const stale = rejected(409, 'stale_revision');
+    const uncertain = rejected(503, 'config_publication_uncertain');
+    const latest = applied(7, 14);
+    const missing = locale === 'en' ? 'Not set' : '未设置';
+    const cleanStart = async (snapshot = initial) => {
+      response = () => ok(snapshot);
+      await p.goto(route + '?fixture=' + crypto.randomUUID());
+      await wait('workers');
+    };
+    await cleanStart();
+    await workers.fill('8');
+    await reason.fill(why);
+    const clickCount = writes.length;
+    await send(applied(8, 13), null, initial);
+    await p.evaluate(() => document.fonts.ready);
+    const confirmed = await rects();
+    for (const i of [5, 5, 2, 2]) {
+      const [x, y, w, h] = confirmed[i];
+      await p.touchscreen.tap(x + w / 2, y + h / 2);
+      await p.waitForTimeout(80);
+      assert.deepEqual(await rects(), confirmed, 'F1 stationary after confirmation');
+    }
+    await valid(10, 15);
+    assert.equal(writes.length, clickCount + 1);
+    await shot('after-confirmation');
+    note('F1-stationary-8-13-to-10-15');
+
+    for (const variant of ['matched', 'newer', 'unrelated']) {
+      const ordinary = variant === 'newer';
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      const put = await pendingPut();
+      if (ordinary) await reason.fill(newer);
+      response = () => forbidden;
+      await id('refresh').click();
+      await hidden();
+      if (variant === 'unrelated') {
+        await p.evaluate(() => {
+          const key = 'happyranch.capacity.draft.v1';
+          const unrelated = JSON.stringify({ owner: crypto.randomUUID(), draft: { reason: crypto.randomUUID() } });
+          sessionStorage.setItem(key, unrelated);
+          window.unrelatedIntact = () => sessionStorage.getItem(key) === unrelated;
+        });
+      }
+      const settled = p.waitForResponse(r => r.request().method() === 'PUT' && r.status() === 409);
+      put.resolve(rejected(409, 'org_secret_content_refused'));
+      await (await settled).finished();
+      await p.waitForTimeout(180);
+      if (variant === 'unrelated') assert(await p.evaluate(() => window.unrelatedIntact()));
+      response = () => ok(initial);
+      await reload();
+      if (ordinary) {
+        await valid(8, 13, newer);
+        assert(await apply.isDisabled());
+      } else {
+        assert.equal(await reason.count(), 0, 'F2 refused reason on authorized reload');
+      }
+      note('F2-denied-then-refused-' + variant);
+    }
+
+    for (const reply of [rejected(422, 'invalid'), ok(applied(8, 13))]) {
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      const put = await pendingPut();
+      const count = writes.length;
+      await p.evaluate(() => sessionStorage.setItem('happyranch.token', crypto.randomUUID()));
+      put.resolve(reply);
+      await hidden();
+      assert.equal(await reason.count() + await apply.count(), 0);
+      response = () => ok(initial);
+      await id('refresh').click();
+      await wait('workers');
+      await valid(6, 13);
+      assert.equal(await reason.count(), 0);
+      assert.equal(writes.length, count);
+      note('F3-changed-context-' + (reply.status ?? 200));
+    }
+
+    for (const accepted of [true, false]) {
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      const count = writes.length, requests = clientPuts;
+      response = method => method === 'PUT' ? accepted ? ok(applied(8, 13)) : null : forbidden;
+      await apply.click();
+      if (!accepted) await id('check').click();
+      await hidden();
+      assert.equal(await reason.count() + await apply.count(), 0);
+      response = () => ok(applied(8, 13));
+      // A different editing context cannot inspect or settle the held draft.
+      await p.evaluate(() => {
+        const key = 'happyranch.token', original = sessionStorage.getItem(key);
+        sessionStorage.setItem(key, crypto.randomUUID());
+        window.restoreContext = () => sessionStorage.setItem(key, original);
+      });
+      const wrongOwner = p.waitForResponse(r => r.url().endsWith('/daemon-capacity') && r.status() === 200);
+      await id('refresh').click();
+      await (await wrongOwner).finished();
+      await p.waitForSelector('#capacity-refresh:enabled');
+      assert.equal(await reason.count() + await apply.count() + await id('review').count(), 0);
+      await p.evaluate(() => window.restoreContext());
+      await id('refresh').click();
+      await wait('review');
+      assert(await apply.isDisabled());
+      assert(!/Applied and saved|已生效并保存/.test(await id('outcome').innerText()));
+      await id('review').click();
+      await id('replace-draft').click();
+      await valid(8, 13);
+      await generalLink.click();
+      await p.waitForURL(/settings\/organization/);
+      assert.equal(writes.length, count + 1);
+      assert.equal(clientPuts, requests + 1);
+      note('F4-denied-' + (accepted ? 'readback' : 'check') + '-resolved-General');
+    }
+
+    for (const reply of [stale, uncertain, ok({ ...applied(8, 13), usage: undefined })]) {
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      const put = await pendingPut();
+      const reading = hold();
+      let reads = 0;
+      response = () => ++reads === 1 ? reading.promise : ok(latest);
+      await id('refresh').click();
+      await p.waitForTimeout(100);
+      assert.equal(reads, 1);
+      put.resolve(reply);
+      await wait('check');
+      reading.resolve(ok(initial));
+      await p.waitForSelector('#capacity-check:enabled, #capacity-review');
+      assert.equal(await id('review').count(), 0, 'F5 overlapping read granted review');
+      assert(await apply.isDisabled());
+      await id('check').click();
+      await wait('review');
+      assert.equal(reads, 2);
+      assert.match(await id('saved').innerText(), /7.*14/);
+      note('F5-overlap-locked-' + (reply.status ?? 200));
+    }
+
+    for (const [name, reply, edited] of [
+      ['undo', stale, true], ['untouched', stale, false], ['reason-loss', null, false],
+      ['reason-conflict', stale, false], ['reason-reject', rejected(422, 'invalid'), false],
+    ]) {
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      const put = await pendingPut();
+      if (edited) { await workers.fill('6'); await cap.fill('15'); }
+      if (name === 'untouched') await workers.fill('9');
+      await reason.fill(newer);
+      put.resolve(reply);
+      if (name === 'reason-reject') await id('outcome').locator('[role=alert]').waitFor();
+      else {
+        await wait('check');
+        response = () => rejected(503, 'unavailable');
+        await id('check').click();
+        await id('outcome').filter({ hasText: locale === 'en' ? 'Could not refresh' : '无法刷新' }).waitFor();
+        assert(await apply.isDisabled());
+      }
+      const w = edited ? 6 : name === 'untouched' ? 9 : 8;
+      await valid(w, edited ? 15 : 13, newer);
+      response = () => ok(latest);
+      await reload();
+      await id('review').click();
+      await id('keep').click();
+      await valid(w, edited ? 15 : 14, newer);
+      await reload();
+      await valid(w, edited ? 15 : 14, newer);
+      assert(await apply.isDisabled());
+      note('F6-keep-reload-' + name);
+    }
+
+    await cleanStart();
+    await workers.fill('8');
+    await reason.fill(why);
+    await p.evaluate(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key === 'happyranch.capacity.draft.v1') throw new DOMException('QuotaExceededError');
+        return write.call(this, key, value);
+      };
+    });
+    await workers.fill('9');
+    await reason.fill(newer);
+    await valid(9, 13, newer);
+    await id('outcome').filter({ hasText: locale === 'en' ? 'Keep this page open' : '保持页面打开' }).waitFor();
+    assert(await p.evaluate(() => !dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+    await reload();
+    await valid(6, 13);
+    assert.equal(await reason.count(), 0);
+    note('F7-late-quota-no-stale-recovery');
+
+    await cleanStart();
+    await workers.fill('8');
+    await reason.fill(why);
+    await fail(null, initial);
+    const fileCells = () => p.locator('[role=dialog] tbody tr td:last-child').allTextContents();
+    assert.deepEqual(await fileCells(), [missing, missing]);
+    assert.match(await id('saved').innerText(), /6.*13/);
+    await shot('missing-both');
+    await id('keep').click();
+    await send(applied(8, 13), null, initial);
+    const single = { ...pending, persisted_yaml: pair(8, null) };
+    await cleanStart(single);
+    assert((await id('pending').innerText()).includes(missing));
+    await id('activate').click();
+    await reason.fill(why);
+    await id('ack').check();
+    await send(applied(8, 13), 'activate', single);
+    await cleanStart(single);
+    await id('activate').click();
+    await reason.fill(why);
+    await id('ack').check();
+    response = () => ok({ ...single, active: pair(8, 13) });
+    await apply.click();
+    await wait('check');
+    assert(await apply.isDisabled());
+    note('F8-raw-vs-resolved-confirm-both');
+
+    await cleanStart({ ...initial, usage: usage(0, 0, 0) });
+    await workers.fill('15');
+    assert.doesNotMatch(await id('effect').innerText(), /wait|等待/i);
+    assert.match(await id('effect').innerText(), /13.*15/s);
+    await cleanStart({ ...applied(8, 13), running_at_daemon_start: pair(6, 15), usage: usage(8, 6, 13) });
+    assert.match(await id('effect').innerText(), /6.*(7.*13|13.*7).*15.*2/s);
+    await shot('startup-differs');
+    note('F9-no-impossible-wait-and-current-fit');
+    for (const [status, code] of [[503, 'audit_failed'], [503, 'config_publication_uncertain']]) {
+      await cleanStart();
+      await workers.fill('8');
+      await reason.fill(why);
+      response = () => rejected(status, code);
+      await apply.click();
+      await id('outcome').locator('[role=alert]').first().waitFor();
+      const help = await id('reason-help').innerText();
+      assert.match(help, /alpha/);
+      assert.match(help, /token|令牌/);
+      assert.match(help, /may fail|可能失败/);
+      assert.equal(await id('check').count(), Number(code !== 'audit_failed'));
+      await shot(code);
+      note('F10-' + code);
+    }
+
+    const max = Number.MAX_SAFE_INTEGER;
+    const large = w => ({ ...applied(w, 13), usage: null });
+    await cleanStart();
+    await workers.fill('9'.repeat(15000));
+    await reason.fill('x'.repeat(4000));
+    assert.equal((await workers.inputValue()).length, 15000);
+    assert.equal((await reason.inputValue()).length, 4000);
+    assert(await apply.isDisabled());
+    await workers.fill('9007199254740992');
+    await reason.fill(why);
+    assert(await apply.isDisabled());
+    for (const invalid of [{ active: pair(max + 1, 13) }, { safety_cap: max + 1 },
+      { usage: usage(max + 1, 0, 0) }, { usage: usage(2, 4, 3) }, { next_start: pair(1.5, 13) },
+      { effective_admission_cap: max + 1 }, { persisted_yaml: pair(6, max + 1) },
+      { producer_components: { ...initial.producer_components, task_workers: max + 1 } }]) {
+      response = () => ok({ ...initial, ...invalid });
+      await p.goto(route);
+      await wait('refresh');
+      assert.equal(await apply.count(), 0);
+    }
+    await cleanStart();
+    await workers.fill(String(max));
+    await reason.fill(why);
+    await send(large(max), null, initial);
+    await reload();
+    await valid(max, 13);
+    assert(await id('workers-plus').isDisabled());
+    const readable = el => el.scrollWidth <= el.clientWidth && el.scrollLeft === 0;
+    assert(await workers.evaluate(readable), 'F11 exact visible max');
+    await shot('max');
+    const longPositions = await rects();
+    await id('workers-minus').click();
+    await valid(max - 1, 13);
+    assert.deepEqual(await rects(), longPositions, 'F11 stable large targets');
+    await id('workers-plus').click();
+    await cap.fill(String(max));
+    assert(await cap.evaluate(readable));
+    await cap.fill('13');
+    await workers.fill('6');
+    await reason.fill(why);
+    await send(applied(6, 13), null, large(max));
+    await reload();
+    await valid(6, 13);
+    for (let delta = 0; delta <= 7; delta++) {
+      await cleanStart(large(max - delta));
+      await valid(max - delta, 13);
+      assert(await workers.evaluate(readable));
+      assert(!/900719925474099[2-9]/.test(await id('panel').innerText()));
+    }
+    note('F11-safe-envelope-max-readback-reload-lower');
+
     await p.clock.install();
     await show();
     assert.match(await id('effect').innerText(), /6/);

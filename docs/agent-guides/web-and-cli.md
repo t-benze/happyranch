@@ -1303,12 +1303,13 @@ push clears it, so the next identical summary is sent again; there is no timer
 retry. The payload carries no page, org, computer, owner id, draft or error text
 and is never logged.
 
-Save admission: `useConfigOwner().track()` (and `sendable()`, which Agents detail,
-Capacity and the agent system prompt editor await after their own `begin()`) sends a registered save only after
-native acknowledged (`"{}"`) the summary showing it pending. A refused, lost or
-unanswered (5 s) push holds the save: nothing is sent and the ticket settles
-`failed`, so the existing C3 failed copy shows (Capacity shows the same sentence
-in its banner; the system prompt editor shows it under the editor).
+Capacity uses `useConfigOwner().track()` for save admission. Agents detail and
+the agent system prompt editor await `sendable()` after their own `begin()`.
+Each sends a registered save only after native acknowledges (`"{}"`) the
+summary showing it pending. A refused, lost or unanswered (5 s) receipt
+settles the ticket as `failed`. Capacity says nothing was sent, retains the
+draft and allows a deliberate retry without an unknown-result hold. The
+system prompt editor shows the failure under the editor.
 Receipt admission counts as pending. `track()` is single-flight per owner: a
 synchronous latch is set before the receipt wait and held through the request,
 and released when the save settles (held, saved, failed or unknown). While it
@@ -3635,7 +3636,11 @@ Panel behavior follows below.
   partial payloads and overrides cannot enable live Apply. No staging fallback.
   Both inputs use canonical positive decimal text and a safe-integer check
   before conversion. This is an editor representation limit. Thirteen is
-  guidance and 15 is valid. An unsafe parsed server integer is withheld.
+  guidance and 15 is valid. Unsafe operating counts block editing. The
+  diagnostic `producer_envelope` can exceed the safe range at the seven
+  largest supported task counts because it includes seven other producers.
+  It is neither shown nor used to compute fit. The active count, individual
+  components and all operating limits must still be exactly representable.
   As before, the shared JSON decoder cannot detect a fractional raw token
   already rounded to a safe integer.
 
@@ -3644,8 +3649,10 @@ Panel behavior follows below.
   session capacity alongside the task limit. Apply the reported safety ceiling
   to drafts as well as the current effective admission cap where it binds.
   At 8/13, five other sessions leave room for eight tasks and seven leave six.
-  Choosing 15 is explicit. At 12 sessions lowered to 10, 10 is still full
-  and 9 has one opening. Six tasks lowered to four continue, with room for
+  Choosing 15 is explicit. Waiting for other sessions is offered only when
+  their release could make the requested number fit. Lowering the limit from
+  12 running sessions to 10 leaves the host full at 10 and opens one slot at 9.
+  Six tasks lowered to four continue, with room for
   another task at three if the host has space. No prediction during unresolved,
   failed or stale reads, after the app's 30-second freshness window or with
   unknown usage. Refresh reads again without applying the draft.
@@ -3656,9 +3663,11 @@ Panel behavior follows below.
   explicit `pending_action` (activate the saved pair or replace it) plus
   `confirm_pending: true`, even for a total-only change. Editing either field
   or the reason invalidates acknowledgment. The version can stay unchanged
-  during activation. Review compares both pairs, raw presence, effective and
-  safety limits, and revision. The editor retains the existing owner ticket,
-  native admission receipt, remote restrictions and leave guard.
+  during activation of a complete file. Missing keys are shown separately
+  from their resolved next-start values. Success requires both explicit file
+  values even for activation. Review compares both pairs, raw presence,
+  effective and safety limits, and revision. The editor retains the existing
+  owner ticket, native admission receipt, remote restrictions and leave guard.
 
   The Capacity provider orders reads by issue and fences older or overlapping
   reads at write settlement. It records the exact mutation object before
@@ -3669,20 +3678,30 @@ Panel behavior follows below.
   agree on the submitted active, persisted and resolved values and revision
   before confirmation. No automatic mutation retry, including after a 401.
   A conflict, lost result, partial publication or failed readback requires a
-  fresh check and explicit review. A matching read alone establishes current
-  state only. No rollback is inferred. Keep preserves changed fields and the
-  reason, rebasing untouched limits only. Replace copies the saved pair and
-  clears the reason. Neither choice submits anything.
+  GET issued after settlement and explicit review. An overlapping GET cannot
+  authorize Keep. A matching read alone establishes current state only.
+  No rollback is inferred. Keep preserves explicitly edited fields, including
+  edits back to the starting value, and the reason. Only untouched limits
+  rebase. Replace copies the resolved pair and clears the reason. Neither
+  choice submits anything. Both rejected and successful replies are checked
+  against the editing context. A denied read hides the editor while its
+  pending or unknown ticket stays registered. A fresh authorized read for
+  that owner allows comparison and resolution without resubmission.
 
-  Same-tab recovery uses session storage for unresolved text and its numeric
-  base. A new authorized read must match the existing authenticated context,
-  target, organization, Capacity owner and navigation entry before disclosure.
+  Same-tab recovery stores unresolved text, the numeric base and which fields
+  were edited in session storage. A new authorized read must match the existing
+  authenticated context, target, organization, Capacity owner and navigation
+  entry before disclosure.
   The non-authorizing context digest is local. No credentials, raw errors,
   acknowledgment, replayable request or refused sensitive reason belong in
-  recovery. Reload always requires review. Explicit discard, replacement or
-  verified resolution without newer edits clears recovery. When continuity
-  or storage is unavailable, withhold restored text and warn before losing
-  an in-memory draft. Stay preserves the current draft and returns focus.
+  recovery. A sensitive refusal removes the matching reason even after
+  teardown, leaving newer ordinary input alone. Reload requires review and
+  fresh consent. Explicit discard, replacement or verified resolution without
+  newer edits clears recovery. A failed storage update attempts to remove
+  the obsolete entry. Keep the latest draft in memory and warn before loss
+  when storage is unavailable. Stay preserves the draft and returns focus.
+  The request includes a reason. The addressed organization's audit uses
+  bearer attribution. Both initial and terminal logging can fail.
 
   `web/scripts/screenshot-harness/capacity-live.mjs` exercises the built client
   with private synthetic responses in both languages and themes at 390×844

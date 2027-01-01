@@ -30,7 +30,9 @@
 import type { CapacityPair, DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
 
 // Context changes must hide the old editor, including on a failed refresh.
-export class CapacityContextChanged extends Error {}
+export class CapacityContextChanged extends Error {
+  constructor(readonly sensitiveRefusal = false) { super(); }
+}
 export class CapacityNotSent extends Error {}
 
 /** Provider-owned observation of one capacity request. */
@@ -111,7 +113,7 @@ export const capacityQueryKey = (slug: string): readonly [string, string] => [
 interface CapacityLedger {
   /** Highest read `issuedSeq` that has published (S5-R2). */
   highestPublishedReadSeq: number;
-  /** The accepted write's `settledSeq` (S5-R1 as amended; S5-R8). */
+  /** Last settlement barrier, including refused or uncertain writes. */
   baseAcceptedSeq: number;
   observation: CapacityObservation | null;
 }
@@ -144,6 +146,12 @@ export function isDroppedCapacityRead(slug: string, issuedSeq: number): boolean 
   return (
     issuedSeq < ledger.highestPublishedReadSeq || issuedSeq < ledger.baseAcceptedSeq
   );
+}
+
+// A rejected PUT supplies no snapshot or receipt. Invalidate overlapping
+// reads without invalidating the accepted base for definite validation errors.
+export function fenceFailedCapacityWrite(slug: string): void {
+  capacityLedger(slug).baseAcceptedSeq = nextCapacitySeq();
 }
 
 /** Record a read that is allowed to publish. Advances the receipt (S5-R5). */
@@ -357,7 +365,7 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
     ('queue_workers' in persisted) && ('host_global_session_cap' in persisted)
     && running.queue_workers !== undefined && running.host_global_session_cap !== undefined
     && next.queue_workers !== undefined && next.host_global_session_cap !== undefined
-    && raw.producer_envelope !== undefined
+    && typeof raw.producer_envelope === 'number'
     && 'effective_admission_cap' in raw
     && PRODUCER_COMPONENT_KEYS.every((key) => components[key] !== undefined);
   if (!presentOk) return { status: 'unusable', reason: 'shape' };
@@ -366,7 +374,6 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
   const numericSlots: unknown[] = [
     running.queue_workers, running.host_global_session_cap,
     next.queue_workers, next.host_global_session_cap,
-    raw.producer_envelope,
     ...PRODUCER_COMPONENT_KEYS.map((key) => components[key]),
   ];
   const nullableSlots: unknown[] = [
@@ -381,7 +388,18 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
 
   // Representation: a value that did not survive JSON.parse as a safe integer
   // cannot be displayed exactly, so it is withheld rather than shown rounded.
-  if (!numericSlots.every(isSafeCapacityNumber)) {
+  // The diagnostic envelope adds seven non-task producers. At the top
+  // seven safe worker counts it cannot be represented exactly. Never use it
+  // for occupancy, display or confirmation. All operating counts stay exact.
+  const envelope = raw.producer_envelope;
+  const diagnosticOverflow = raw.live_apply_supported === true && isObject(raw.active)
+    && isSafeCapacityNumber(raw.active.queue_workers)
+    && raw.active.queue_workers > Number.MAX_SAFE_INTEGER - 7
+    && components.task_workers === raw.active.queue_workers
+    && typeof envelope === 'number' && Number.isInteger(envelope)
+    && envelope > Number.MAX_SAFE_INTEGER;
+  if (!numericSlots.every(isSafeCapacityNumber)
+    || (!isSafeCapacityNumber(envelope) && !diagnosticOverflow)) {
     return { status: 'unusable', reason: 'representation' };
   }
   if (!nullableSlots.every(isNullableSafe)) {
@@ -401,7 +419,7 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
   if (PRODUCER_COMPONENT_KEYS.some((key) => snapshot.producer_components[key] < 0)) {
     return { status: 'unusable', reason: 'shape' };
   }
-  if (snapshot.producer_envelope < 0) return { status: 'unusable', reason: 'shape' };
+  if (!diagnosticOverflow && snapshot.producer_envelope < 0) return { status: 'unusable', reason: 'shape' };
   if (
     snapshot.persisted_yaml.queue_workers !== null
     && snapshot.persisted_yaml.queue_workers <= 0
@@ -417,7 +435,7 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
 
   // Relational invariant: task workers are part of the producer envelope. A
   // violation is a server inconsistency, not a number to render negatively.
-  if (snapshot.producer_components.task_workers > snapshot.producer_envelope) {
+  if (!diagnosticOverflow && snapshot.producer_components.task_workers > snapshot.producer_envelope) {
     return { status: 'inconsistent', snapshot };
   }
 

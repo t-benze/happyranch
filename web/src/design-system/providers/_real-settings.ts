@@ -4,6 +4,7 @@
  * Phase 1: read-only `useSettings` hook backed by GET /settings.
  * Phase 2: editable `useUpdateOrgSettings` mutation backed by PUT /settings/org.
  */
+import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getToken } from '@/lib/auth';
 import { captureTarget, currentGeneration, currentTargetIdentity, getAppStatus } from '@/lib/native/target';
@@ -29,6 +30,7 @@ import {
   confirmsApply,
   type CapacityObservation,
   isDroppedCapacityRead,
+  fenceFailedCapacityWrite,
   nextCapacitySeq,
   publishCapacityRead,
   publishCapacityReadFailure,
@@ -180,8 +182,19 @@ function useUpdateDaemonCapacity(): CapacityMutationLike<DaemonCapacityWrite, Da
       if (reviewed.context !== context) throw new CapacityContextChanged();
       if (capacityObservation(slug) !== reviewed || state?.status !== 'success' || state.fetchStatus !== 'idle'
         || !state.data || !matchesReview(state.data, body)) throw new CapacityNotSent();
-      const data = await settingsApi.putDaemonCapacity(slug, body, generation);
-      if (context !== await editingContext(slug, generation)) throw new CapacityContextChanged();
+      let data: DaemonCapacitySnapshot;
+      try {
+        data = await settingsApi.putDaemonCapacity(slug, body, generation);
+      } catch (error) {
+        fenceFailedCapacityWrite(slug);
+        const after = await editingContext(slug, generation).catch(() => null);
+        if (context !== after) throw new CapacityContextChanged(isOrgSecretContentRefused(error));
+        throw error;
+      }
+      if (context !== await editingContext(slug, generation).catch(() => null)) {
+        fenceFailedCapacityWrite(slug);
+        throw new CapacityContextChanged();
+      }
       const settledSeq = nextCapacitySeq();
       // Keyed on the write's SETTLEMENT seq: a read issued during the write
       // carries a higher ISSUE seq and would survive an issue-keyed filter.
