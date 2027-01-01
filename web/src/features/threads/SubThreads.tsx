@@ -592,8 +592,14 @@ function SetupForm({ options, latest, title, restore }: {
     options.every(l => l.common.some(other => other.id === person.id))) ?? [];
   const through = rows && selected?.projection.cutoff;
   const choose = t('threads.setup.chooseLead');
-  const valid = !!question.trim() && scalar(question) && bytes(question) <= 98304;
-  const validation = !options.length || !shared.length ? ''
+  const available = options.find(lead => lead.common.length);
+  const hintId = useId();
+  // Python str.strip() treats the four information separators as whitespace too.
+  const nonblank = /[^\p{White_Space}\u001C-\u001F]/u.test(question);
+  const tooLong = bytes(question) > 98304;
+  const valid = nonblank && scalar(question) && !tooLong;
+  const validation = tooLong ? t('threads.setup.shortenQuestion')
+    : !shared.length ? ''
     : !valid ? t('threads.setup.enterQuestion')
     : !selected ? choose
     : !invited.length ? t('threads.setup.chooseInvitee') : '';
@@ -628,6 +634,7 @@ function SetupForm({ options, latest, title, restore }: {
           ) : <>
             <label className={label} htmlFor="main-lead">{t('threads.setup.lead')}</label>
             <select id="main-lead" ref={choice} required className={field} value={selected?.id ?? ''}
+              aria-describedby={shared.length ? undefined : hintId}
               onChange={e => bind(options.find(l => l.id === e.target.value) ?? null)}>
               <option value="">{choose}</option>
               {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
@@ -646,7 +653,11 @@ function SetupForm({ options, latest, title, restore }: {
                 <span className="text-caption font-mono leading-4.5 font-medium">{name}</span>
                 <small className="text-caption text-text-secondary ml-auto leading-5">{team}</small>
               </label>)}
-            {!shared.length && <p className={note}>{t('threads.setup.noInvitees')}</p>}
+            {!shared.length && <p id={hintId} className={note} aria-live="polite">
+              {!available ? t('threads.setup.noInvitees')
+                : selected ? t('threads.setup.switchLead', { lead: available.name })
+                : t('threads.setup.chooseForInvitees')}
+            </p>}
           </fieldset>
           <p className={note}>{t('threads.setup.audience')}</p>
           {rows && through && <div className="bg-surface-sunken border-border-default mt-4 rounded-md border px-3.5 py-3">
