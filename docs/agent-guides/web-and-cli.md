@@ -6158,6 +6158,25 @@ attachments and selection without submitting a message. The transcript and
 composer share continuous side padding between 14px and 28px. Leaving detail
 still follows the existing inbox scroll and per-thread draft rules.
 
+The private Sub threads components in `features/threads/SubThreads.tsx`
+are not mounted on the ordinary route. `DiscussionPanes` keeps the conversation
+and properties mounted. On a phone, Thread details scrolls the properties into
+view and Back to conversation returns focus to the original composer. Place
+`SubThreads` after Participants, before the remaining properties. There is no
+launch or stop action. Each row opens a separate discussion. Hide and Escape
+return to its button. Removing a focused row returns focus to the section
+heading. A reader at the end follows new replies. A reader who scrolled up
+keeps that position on reopening the same discussion.
+
+Supply only currently verified, detached inspections from one continuous
+scope. Reply counts exclude the question and summary. Details lists the lead,
+invitees and cited reply numbers in the lead's order. A stopped discussion
+shows its partial transcript. A failed summary leaves the replies readable.
+The section drops removed rows and their reading positions. The source must
+withhold denied or unverified rows, reject late responses and unmount the
+section on a scope change. A version orders updates to a present row only.
+It cannot establish access or authorize a return.
+
 Only the inner transcript follows messages and reply activity. It opens at
 the latest message even as a restored draft grows. Scrolling up pauses
 following. Reaching the end of the actual conversation or successfully
