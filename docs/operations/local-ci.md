@@ -1078,6 +1078,26 @@ worker's completion audit verdict, the saved proposal's session or the
 BLOCK wait's audit verdict. Check the specific veto and all prior
 effects. Keep the original tagged and verdict-free controls.
 
+Extend both paths through the original next turn in these histories.
+
+* `retry-tail` and `retry-tail-missing` clear on a mismatch despite the
+  plan. Compare `retry-cancel` before launch and `retry-advance` through
+  the linked successor. Require 4→5 and 5→6. In `retry-reject` and
+  `retry-advance-reject`, step five writes feedback with no child.
+  Check the pending 5→6 input and original 6→7 return. The combined
+  case allocates two, zero and one children and has 18 or 19 results.
+* Between two retry rejections compare `middle-tail` without a wait,
+  `middle-opposite` and `middle-no-tail` with opposite wait verdicts,
+  `middle-advance` and `middle-cancel`. In `middle-rollback` retain
+  the two distinct attribute rollbacks around the wait and mismatch.
+* `retry-legacy` and `retry-legacy-key` store PASS with a NULL decision
+  column. `retry-precedence` stores a structured delegate over a
+  conflicting summary. Require exit 7 without application and 4→5.
+* At selection, before preparation and inside claim, isolate a changed
+  terminal verdict, advance origin, cancellation rationale, system
+  confidence, foreign session or duplicate JSON key. Keep earlier
+  charges and the saved join intact. Require no new claim or launch.
+
 For cross-version checks use the same private child procedure below,
 with `--sequential=ordinary_failures` and the phase suffix
 `:none:done:direct-terminal:sole-stop+wait-again`. Use the current

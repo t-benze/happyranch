@@ -4486,11 +4486,13 @@ or a new one-member chain can return.
 
 Check a retry against the allocations at lookup. A later child can take
 an unused ID and return before another matching delegation. Check each
-allocation against its own pre-insertion population. An expectation
-alone creates a chain even when there is no next leg. Check the original
-wake against the terminal report. An external task can save a delegation
-with a verdict before a failed exit. Verify its storage and the absence
-of application separately. Between two rolled-back advances, match each
+allocation against its own pre-insertion population. Recover the actual
+children from ordered reports, advance links and cancellation controls.
+A mismatch can end a planned chain early. Same-step retry feedback
+leaves no child and wakes a pending turn. An external task can save a
+delegation with a verdict before a failed exit. Only an absent decision
+column permits a strict legacy summary. Check storage and absence of
+application separately. Between rejections or rollback clears, match each
 worker wait to its own report, including any verdict. Only the fresh
 terminal completion resolves the allocation. A delayed notification from an earlier verified wait can trigger the current
 resume. The current wait supplies the exact outcomes. A historical

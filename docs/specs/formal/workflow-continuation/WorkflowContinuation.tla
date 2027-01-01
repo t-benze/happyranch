@@ -119,6 +119,8 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           triggers |-> <<>>, clears |-> <<>>, assigned |-> <<>>, finished |-> <<>>,
           later |-> <<>>, intervals |-> <<>>, excluded |-> <<>>, missing |-> FALSE,
           stored |-> <<>>, proposal |-> "", consumed |-> FALSE,
+          column |-> "structured", summary |-> "", strict |-> TRUE,
+          tail |-> FALSE, links |-> <<>>, control |-> "", feedback |-> <<>>,
           workerParks |-> <<>>, workerResumes |-> <<>>,
           oneLeg |-> <<>>, waitResult |-> "", waitReport |-> "",
           notices |-> <<>>]
@@ -141,10 +143,10 @@ Waits == [RetryFailed EXCEPT !.parks = <<"A-ok","B-ok">>, !.resumes = <<"A-ok","
 LegacyWaits == [Waits EXCEPT !.residue = "B-ok"]
 TwoClears == [RetryFailed EXCEPT !.results = <<63,0,63,0>>, !.marks = <<"plain","plain">>,
               !.triggers = <<"T1","T2">>, !.clears = <<"T1","T2">>]
-ALaterChild == [RetryFailed EXCEPT !.later = <<"W">>, !.intervals = <<"W">>,
+ALaterChild == [RetryFailed EXCEPT !.later = <<<<"W">>>>, !.intervals = <<<<"W">>>>,
                 !.excluded = <<{"W"}>>, !.missing = TRUE,
                 !.reported = "missing", !.cuts = {"missing","present"}]
-Repeated == [ALaterChild EXCEPT !.later = <<"W","V">>, !.intervals = <<"W","V">>,
+Repeated == [ALaterChild EXCEPT !.later = <<<<"W">>,<<"V">>>>, !.intervals = <<<<"W">>,<<"V">>>>,
              !.excluded = <<{"W","V"},{"V"}>>]
 \* A completed one-leg chain wakes its original owner on either outcome.
 \* Only the terminal result participates, even when the worker waited.
@@ -164,6 +166,22 @@ WorkerWait == [Middle EXCEPT !.workerParks = <<<<"Y","ok">>>>, !.workerResumes =
 LabeledWait == [WorkerWait EXCEPT !.waitResult = "BLOCK", !.waitReport = "BLOCK"]
 MiddleChain == [WorkerWait EXCEPT !.oneLeg = <<Matched("Y")>>]
 LabeledChain == [LabeledWait EXCEPT !.oneLeg = <<Matched("Y")>>]
+\* Each slot is one decision, not one launch. The index counts actual
+\* children. Ordered evidence assigns the same children to the same turns.
+PlannedMiss == [MissedWorker EXCEPT !.tail = TRUE]
+Advance == [ClearedWorker EXCEPT !.tail = TRUE, !.links = <<<<"W","U",1>>>>,
+            !.later[1] = <<"W","U">>, !.intervals[1] = <<"W","U">>,
+            !.excluded[1] = {"W","U","V"}]
+Stopped == [Repeated EXCEPT !.control = "cancelled"]
+Rejected(p) == [p EXCEPT !.later = <<p.later[1],<<>>,<<"V">>>>,
+                !.intervals = <<p.intervals[1],<<>>,<<"V">>>>,
+                !.excluded = <<p.excluded[1],{"V"},{"V"}>>, !.feedback = <<2,0>>]
+MiddleMiss == [LabeledChain EXCEPT !.tail = TRUE, !.oneLeg[1].terminal = "REQUEST_CHANGES",
+               !.oneLeg[1].logged = "REQUEST_CHANGES", !.oneLeg[1].outcome = "mismatch"]
+Opposite == [MiddleMiss EXCEPT !.waitReport = "APPROVE", !.waitResult = "APPROVE"]
+LegacyPass == [SavedPass EXCEPT !.column = "NULL", !.summary = "delegate"]
+Precedence == [SavedPass EXCEPT !.summary = "done"]
+BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
     THEN {Mixed, [Mixed EXCEPT !.retired = FALSE], [Mixed EXCEPT !.displayed = 80],
@@ -185,12 +203,22 @@ Prior(k,a) ==
           TwoClears, [TwoClears EXCEPT !.clears = <<"T2","T1">>],
           [TwoClears EXCEPT !.triggers = <<"T1","extra","T2">>],
           ALaterChild, [ALaterChild EXCEPT !.reported = "present"],
-          [ALaterChild EXCEPT !.later = <<"W","rival">>],
-          Repeated, [Repeated EXCEPT !.intervals[1] = "badReport"],
+          [ALaterChild EXCEPT !.later = <<<<"W","rival">>>>],
+          Repeated, [Repeated EXCEPT !.intervals[1][1] = "badReport"],
           [Repeated EXCEPT !.excluded[2] = {"W","V"}],
-          [Repeated EXCEPT !.intervals[2] = "W"],
+          [Repeated EXCEPT !.intervals[2][1] = "W"],
           ClearedWorker, MissedWorker, [ClearedWorker EXCEPT !.oneLeg[1].logged = "REQUEST_CHANGES"],
           [MissedWorker EXCEPT !.oneLeg[1].outcome = "complete"],
+          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
+          [PlannedMiss EXCEPT !.links = <<<<"W","U",1>>>>],
+          [Advance EXCEPT !.links[1][3] = 2], [Advance EXCEPT !.links = <<>>],
+          [Stopped EXCEPT !.control = "wrong"],
+          [Rejected(Advance) EXCEPT !.intervals = <<<<"W">>,<<"U">>,<<"V">>>>],
+          [Rejected(Advance) EXCEPT !.feedback[2] = 1],
+          [Rejected(Advance) EXCEPT !.excluded[2] = {"U","V"}],
+          MiddleMiss, Opposite, [Opposite EXCEPT !.oneLeg[1].logged = "APPROVE"],
+          LegacyPass, Precedence, [LegacyPass EXCEPT !.strict = FALSE],
+          [LegacyPass EXCEPT !.column = "damaged"], [LegacyPass EXCEPT !.stored[1][1] = "foreign"],
           SavedExit, [SavedExit EXCEPT !.stored[1][1] = "other"],
           [SavedExit EXCEPT !.consumed = TRUE],
           SavedDelegate, [SavedDelegate EXCEPT !.stored[1][1] = "other"],
@@ -215,12 +243,19 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ (p.residue # "" => p.residue = p.parks[Len(p.parks)])
               /\ p.later = p.intervals /\ DOMAIN p.later = DOMAIN p.excluded
               /\ \A i \in DOMAIN p.later :
-                    /\ p.excluded[i] = {p.later[j] : j \in i..Len(p.later)}
-                    /\ \A j \in 1..(i-1) : p.later[j] # p.later[i]
+                    /\ p.excluded[i] = UNION {BatchIDs(p,j) : j \in i..Len(p.later)}
+                    /\ Cardinality(BatchIDs(p,i)) = Len(p.later[i])
+                    /\ \A j \in 1..(i-1) : BatchIDs(p,j) \cap BatchIDs(p,i) = {}
+                    /\ (p.later[i] = <<>> <=> p.feedback = <<i,0>>)
+              /\ p.control \in {"","cancelled"}
+              /\ (p.control = "cancelled" => p.oneLeg = <<>> /\ p.intervals[1] = <<"W">>)
+              /\ IF p.tail /\ p.oneLeg[1].outcome = "complete"
+                 THEN /\ p.links = <<<<"W","U",1>>>> /\ p.intervals[1] = <<"W","U">>
+                 ELSE p.links = <<>>
               /\ (p.missing => "W" \in p.excluded[1] /\ p.reported = "missing")
               /\ \A i \in DOMAIN p.oneLeg :
                     LET leg == p.oneLeg[i] IN
-                    /\ leg.worker = (IF p.later # <<>> THEN p.intervals[1] ELSE p.finished[2])
+                    /\ leg.worker = (IF p.later # <<>> THEN p.intervals[1][1] ELSE p.finished[2])
                     /\ leg.terminal = leg.logged
                     /\ leg.outcome = (IF leg.terminal = leg.expected THEN "complete" ELSE "mismatch")
               /\ p.waitResult = p.waitReport
@@ -228,6 +263,8 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                  ELSE /\ Len(p.stored) = 1 /\ Len(p.stored[1]) \in {2,3}
                       /\ p.stored[1][1] = "X" /\ p.stored[1][2] = p.proposal
                       /\ (Len(p.stored[1]) = 3 => p.stored[1][3] \in STRING)
+              /\ IF p.column = "NULL" THEN p.strict /\ p.summary = p.proposal
+                 ELSE p.column = "structured"
               /\ ~p.consumed
               /\ \A i \in DOMAIN p.notices :
                     p.notices[i] = "immediate" \/ \E j \in 1..i : p.notices[i] = p.parks[j]
@@ -249,7 +286,9 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                    /\ handoff.prior \in {Mixed, FailedManager, AbsentReport, RetryFailed, PendingCancel, TwoMarked,
                                          LiveTarget, EarlierFailure, Rename, Waits, LegacyWaits, TwoClears,
                                          ALaterChild, Repeated, ClearedWorker, MissedWorker, SavedExit, SavedDelegate,
-                                         SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain}
+                                         SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain,
+                                         PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
+                                         MiddleMiss, Opposite, LegacyPass, Precedence}
 JoinInit ==
     \E k \in OriginalKinds \cup PaidKinds,
        a \in {"valid","provedPrior","outsideAllocation","wrongSelection","ambiguousMember",

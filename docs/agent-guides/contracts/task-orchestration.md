@@ -1316,13 +1316,19 @@ the trigger and winning clear. A passive carrier writes no such result.
 Check each rejected proposal against the evidence available in its own
 interval. The retry check tests existence, then status, then agent identity.
 An ID missing at lookup can belong to a later delegate even after the
-parent delegates again. Between successive parent starts, match each
-applied delegation to one distinct child and its whole terminal interval.
-An expectation without a following leg creates a one-leg chain. Use the
-terminal report and reviewer policy to check the original wake. A match
-completes the chain and a mismatch also wakes the parent. Neither can
-fund another turn. Require no advance or competing child in the interval.
-Account for the full child population before reconstructing the saved join.
+parent delegates again. Assign the full indexed child population to
+the applied decisions before reconstructing the saved join. Bound each
+child's audits by the decision and next start or feedback. Bound its
+results independently by the parent's POST and next POST or system row.
+
+A rejected retry commits a delegate step and matching feedback at the
+same step number with zero new children. The next turn starts pending.
+A cancellation before launch needs the matching control and no launch
+evidence. A verdict mismatch can clear a chain even with a planned tail.
+Check the terminal report and reviewer policy. For an actual advance,
+verify the origin, trigger, successor, prior-leg context and next report
+in order. A matched trigger that requires another leg needs its link or
+proof of a rollback. Earlier wakes never fund another turn.
 For each insertion, exclude its batch and later insertions from both retry
 queries. Earlier sibling edges remain visible regardless of their target.
 A passive carrier already existed at spawn even if it never started.
@@ -1332,8 +1338,10 @@ The rejecting manager could not have observed itself failed. Another
 task can save a result and exit unsuccessfully before consumption.
 Check all results of that task, the exact session spanning feedback
 and any applicable policy binding. An admitted delegation can remain
-unapplied even with a verdict. The stored callback is the only copy in
-that case. It supplies no child, settlement or retry authority. A foreign
+unapplied even with a verdict. A non-NULL decision column must decode
+and takes precedence over the summary. Only SQL NULL permits a legacy
+summary containing a single valid decision object with unique keys.
+A malformed proposal or competing application blocks the return. It supplies no child, settlement or retry authority. A foreign
 result cannot count as absence. An end alone does not date the failure write. An earlier
 failed leaf needs independent post-failure evidence such as a matching
 rejected review before lookup with no POST.

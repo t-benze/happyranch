@@ -301,3 +301,21 @@ The positive search exhausted the queue. It covers original wakes on
 match and mismatch, a verdict on an unapplied proposal, and the separate
 wait and terminal verdicts between clears. The model assumes fair
 service and abstracts storage, provider timing and physical retirement.
+
+## Actual allocations and stored proposals
+
+TLC 2.19 (5a47802) ran with OpenJDK 21.0.13.1, one worker, fingerprint
+0, seed 1, a 512 MiB heap and separate metadirs. Each configuration
+started with 1,896 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 449,282 | 192,012 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 100,331 | 42,700 | 5 | A stale paid chain violates JoinOwner |
+
+The positive search exhausted the queue. It distinguishes a linked
+advance followed by a rejection from two single allocations, even with
+the same total. It also checks cancellation, a planned mismatch after
+a wait and the choice between legacy and structured proposals. The
+model assumes fair service. Native cases check the actual callback,
+database reads, writer transactions and producer retirement.

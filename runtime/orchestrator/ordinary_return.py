@@ -1658,6 +1658,8 @@ class _Dispatch:
     def later_allocations(self, origin: tuple, number: int, current: tuple[str, ...], step: int,
                           population: tuple[str, ...]) -> tuple:
         """Match each later allocation before using it to date a lookup in the joined batch."""
+        from runtime.workflows.coding_start_history import same
+
         code = 'ordinary_history'
         _, result, session, end = origin
         starts = [e for e in self.source_events if e['action'] == 'session_start' and e['id'] >= end]
@@ -1669,54 +1671,100 @@ class _Dispatch:
                  and number + len(starts) == self.task['orchestration_step_count']
                  and starts[-1]['payload']['session_id'] == self.task['current_session_id']
                  and len({session, *(e['payload']['session_id'] for e in starts)}) == 1 + len(starts)
-                 and len(active) == len(current) and active <= set(population)
-                 and len(remaining) == len(starts) - 1, code)
-        if not remaining:
+                 and len(active) == len(current) and active <= set(population), code)
+        if len(starts) == 1:
+            _require(not remaining, code)
             return ()
-        # The parent index gave us a finite population. Partition by
-        # completed interval, never by numeric ID, clock or current note.
-        # A start only nominates a child. Its entire history must fit.
-        self.budget.work(len(remaining) * (2 + len(remaining).bit_length()))
-        nominees = []
-        for key in remaining:
-            launches = self.rows('audit_log', "task_id=? AND action='session_start' AND id>? AND id<?",
-                                 (key, end, starts[-1]['id']), ('id',), selected_index='idx_audit_log_task_id')
-            _require(launches, code)
-            nominees.append((launches[0]['id'], key))
-        nominees.sort()
+        # A rejected retry has its own applied delegate and an empty-SID
+        # system row, but allocates nothing. Keep the two streams separate.
         posts = self.rows('task_results', 'task_id=? AND id>?', (self.source, result),
                           ('id', 'session_id'), selected_index='idx_cleanup_results_task_agent_id')
-        _require(len(posts) == len(starts) and all(p['session_id'] == e['payload']['session_id']
-                 for p, e in zip(posts, starts, strict=True)), code)
         intervals = []
-        for index, (launch, key) in enumerate(nominees):
-            begin, following = starts[index:index + 2]
-            self.budget.work(len(self.source_events) + len(remaining) + len(current))
-            self.budget.reserve(512 + 128 * (len(remaining) + len(current)))
+        pos = 0
+        for index, following in enumerate(starts[1:]):
+            begin = starts[index]
+            self.budget.work(2 * len(self.source_events) + len(population))
+            self.budget.reserve(1024 + 32 * len(self.source_events))
             upper = following['id']
-            action = _one([e for e in self.source_events if begin['id'] < e['id'] < upper
-                           and e['action'] == 'orchestration_step'], code)
+            events = [e for e in self.source_events if begin['id'] < e['id'] < upper]
+            steps = [e for e in events if e['action'] == 'orchestration_step']
+            _require(len(steps) in (1, 2) and pos < len(posts), code)
+            action = steps[0]
             lower = action['id']
-            _require(lower < launch < upper and action['agent'] == 'orchestrator'
-                     and type(action['payload']['step_number']) is int
-                     and action['payload']['step_number'] == number + index + 1, code)
+            n = number + index + 1
+            _require(action['agent'] == 'orchestrator' and type(action['payload']['step_number']) is int
+                     and action['payload']['step_number'] == n, code)
+            feedback = steps[1] if len(steps) == 2 else None
+            bound = feedback['id'] if feedback else upper
             prior = _Dispatch(self.db, self.conn, self.task, self.budget)
-            prior.prior_allocation = True
-            sid, post, decision = prior.allocation_turn(begin, upper, action, self.source_events)
-            _require(post['id'] == posts[index]['id'] and decision.action == 'delegate'
-                     and not decision.then, code)
-            self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND id>? AND id<? "
-                        "AND action IN ('chain_auto_advance','fanout_spawned','fanout_join')", self.source, lower, upper)
-            members, selections, policy, _ = prior.chain_members(decision, lower, [], key)
-            member, = members
-            selection, = selections
-            child, _, events = selection
-            _require(child['status'] == 'completed', code)
-            waits = prior.worker_intervals(child, events, member, lower, upper, post['id'], posts[index + 1]['id'])
-            selected = prior.join_selection(*selection, tuple(k for _, k in nominees[index:]) + current)
-            intervals.append((sid, post['id'], lower, member, selected, policy, waits))
-            self.retired[key] = member[4], ()
-        return tuple(intervals)
+            sid, post, decision = prior.allocation_turn(begin, bound, action, self.source_events)
+            _require(post['id'] == posts[pos]['id'] and decision.action == 'delegate', code)
+            pos += 1
+            _require(pos < len(posts), code)
+            limit = posts[pos]['id']
+            if feedback:
+                _require(not any(e['id'] > bound and e['action'] in ('session_end', 'completion_report')
+                                 for e in events), code)
+                row = _one(self.rows('task_results', 'id=?', (limit,)), code)
+                reason = self.feedback_result(row, post, self.agent)
+                expected = dict(step_number=n, decision=dict(action='feedback', reason=reason))
+                _require(feedback['agent'] == 'orchestrator' and reason.startswith('Invalid revisit_of_task_id: ')
+                         and same(feedback['payload'], expected), code)
+                pos += 1
+            turn = dict(self.task, current_session_id=sid, orchestration_step_count=n)
+            intervals.append((turn, decision, lower, post['id'], bound, limit, feedback))
+        _require(pos + 1 == len(posts) and posts[pos]['session_id'] == self.task['current_session_id'], code)
+        batches = self.allocation_batches(self.source, remaining, intervals, end, starts[-1]['id'])
+        later = current
+        proof = []
+        for interval, batch in reversed(list(zip(intervals, batches, strict=True))):
+            turn, decision, lower, accepted, bound, limit, feedback = interval
+            self.budget.work(1 + len(later))
+            self.budget.reserve(512 + 32 * len(later))
+            if feedback:
+                _require(not batch[0] and not batch[1], code)
+                reason = feedback['payload']['decision']['reason']
+                self.initial_reason(turn, decision, lower, bound, reason, later)
+                evidence = bound, limit, reason
+            else:
+                evidence = self.feedback_chain(*interval, batch, later)
+                later = tuple(m[0] for m in evidence[0]) + later
+            proof.append((turn['current_session_id'], accepted, lower, evidence))
+        return tuple(reversed(proof))
+
+    def allocation_batches(self, key: str, population: set[str], intervals: list,
+                           begin: int, end: int) -> list:
+        """Nominate each indexed child and link once. Full evidence must fit the same interval."""
+        from bisect import bisect_left
+
+        code = 'ordinary_feedback_allocation'
+        count = len(intervals)
+        self.budget.reserve(512 * count + 256 * len(population))
+        self.budget.work(3 * count)
+        bounds = [item[4] for item in intervals]
+        batches = [([], []) for _ in intervals]
+
+        def locate(marker: int) -> int:
+            self.budget.work(1 + count.bit_length())
+            index = bisect_left(bounds, marker)
+            _require(index < count and intervals[index][2] < marker < bounds[index], code)
+            return index
+
+        for child in population:
+            markers = self.rows('audit_log', "task_id=? AND action IN "
+                                "('session_start','task_cancelled','task_native_launch_boundary')",
+                                (child,), ('id',), selected_index='idx_audit_log_task_id')
+            _require(markers, code)
+            batches[locate(markers[0]['id'])][0].append(child)
+        changes = self.rows('audit_log', "task_id=? AND id>=? AND id<? AND action IN "
+                            "('chain_auto_advance','fanout_spawned','fanout_join')",
+                            (key, begin, end), ('id', 'agent', 'action', 'payload'),
+                            selected_index='idx_audit_log_task_id')
+        self.budget.reserve(64 * len(changes))
+        for change in changes:
+            change['payload'] = _strict_object(change['payload'], self.budget)
+            batches[locate(change['id'])][1].append(change)
+        return batches
 
     def finish_history(self, current: tuple[str, ...], step: int) -> None:
         for previous, origin, n, decision, spawn, joined, members, selections, excluded in self.pending_joins:
@@ -1883,6 +1931,26 @@ class _Dispatch:
         self.wait_residue(child, waits)
         return tuple(waits)
 
+    def feedback_result(self, row: dict, post: dict, agent: str) -> str:
+        from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
+
+        code = 'ordinary_feedback_pair'
+        reason = row['output_summary']
+        _require(post['id'] < row['id'] and row['task_id'] == post['task_id']
+                 and row['agent'] == agent and row['session_id'] == ''
+                 and row['status'] == 'completed' and type(row['confidence_score']) is int and row['confidence_score'] == 0
+                 and type(reason) is str and reason and row['risks_flagged'] == '[]'
+                 and all(row[k] is None for k in ('decision_json', 'verdict', 'waiting_on_job_ids',
+                     'local_ci', 'learnings', 'duration_seconds', 'token_count', 'output_dir')), code)
+        # REAL costs are outside the ordinary row projection. A PK
+        # null check suffices here, without fetching an untrusted cost.
+        self.absent('task_results WHERE id=? AND estimated_cost IS NOT NULL', row['id'])
+        try:
+            _attachment_emitted_timestamp(row['created_at'])
+        except ValueError as exc:
+            raise ValueError('ordinary_feedback_timestamp') from exc
+        return reason
+
     def feedback_display(self, task: dict, events: list, member: tuple, latest: int) -> tuple:
         """Pair the two ordered streams on this task. Plain feedback has no result pointer."""
         from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
@@ -1971,7 +2039,7 @@ class _Dispatch:
                 # upper bounds are the next start and the next manager POST.
                 applied = _one(steps, code)
                 _require(number < len(intervals) and completed < applied['id']
-                         and decision.action == 'delegate' and not decision.then
+                         and decision.action == 'delegate'
                          and same(applied['payload'], dict(step_number=number,
                                   decision=decision.model_dump(exclude_none=True))), code)
                 self.prior_admission(turn, post, body, binding, start, completed, code)
@@ -1980,16 +2048,7 @@ class _Dispatch:
                 continue
             row, feedback = results[pos], steps[-1]
             pos += 1
-            reason = row['output_summary']
-            _require(post['id'] < row['id'] and row['agent'] == agent and row['session_id'] == ''
-                     and row['status'] == 'completed' and row['confidence_score'] == 0
-                     and type(reason) is str and reason and row['risks_flagged'] == '[]'
-                     and all(row[k] is None for k in ('decision_json', 'verdict', 'waiting_on_job_ids',
-                         'local_ci', 'learnings', 'duration_seconds', 'token_count', 'output_dir')), code)
-            # REAL costs are outside the ordinary row projection. A PK
-            # null check suffices here, without fetching an untrusted cost.
-            self.absent('task_results WHERE id=? AND estimated_cost IS NOT NULL', row['id'])
-            emitted(row['created_at'])
+            reason = self.feedback_result(row, post, agent)
             expected = dict(step_number=number, decision=dict(action='feedback', reason=reason))
             if decision.action in ('workflow_control', 'workflow_wait'):
                 _require(len(steps) == 1 and completed < feedback['id'] and reason ==
@@ -2025,76 +2084,80 @@ class _Dispatch:
                  and (current is None and sid not in seen or current == results[-2]['id']), code)
         _require(len(wait_events) == 2 * len(waits), 'ordinary_feedback_wait')
         self.wait_residue(task, waits)
-        # A clear has no saved trigger pointer. Work backwards only after
-        # pairing both streams. A later start is not an allocation proof.
-        later: set[str] = set()
+        # The index includes earlier, intervening and later siblings. Assign
+        # all of them before dating any retry, including a zero-child rejection.
+        children = self.rows('tasks', 'parent_task_id=?', (key,), ('id',), selected_index='idx_tasks_parent')
+        self.budget.work(len(children) + 2 * len(checks))
+        self.budget.reserve(128 * len(children) + 256 * len(checks))
+        turns = [check[1:] for check in checks]
+        batches = self.allocation_batches(key, {child['id'] for child in children}, turns,
+                                          intervals[0][0]['id'], terminal)
+        later = ()
         delegates = []
-        for index, turn, decision, step, accepted, end, limit, feedback in reversed(checks):
+        for (index, *interval), batch in reversed(list(zip(checks, batches, strict=True))):
+            turn, decision, step, accepted, end, limit, feedback = interval
             self.budget.work(1 + len(later))
-            self.budget.reserve(512 + 16 * len(later))
+            self.budget.reserve(512 + 32 * len(later))
             reason = pairs[index][6] if index is not None else None
             if reason is not None and not reason.endswith('; no next leg created'):
-                self.initial_reason(turn, decision, step, end, reason, tuple(later))
+                _require(not batch[0] and not batch[1], 'ordinary_feedback_allocation')
+                self.initial_reason(turn, decision, step, end, reason, later)
                 continue
-            allocation = self.feedback_chain(turn, decision, step, accepted, end, limit, feedback, later)
+            allocation = self.feedback_chain(*interval, batch, later)
             if index is None:
                 delegates.append((turn['current_session_id'], accepted, step, allocation))
             else:
                 pairs[index] = (*pairs[index][:-1], allocation)
-            later.update(m[0] for m in allocation[0])
-        # Exhaust the index even if there was a successful dispatch. An
-        # unassigned settled child is as ambiguous as a same-turn rival.
-        children = self.rows('tasks', 'parent_task_id=?', (key,), ('id',), selected_index='idx_tasks_parent')
-        self.budget.work(len(children))
-        self.budget.reserve(128 * len(children))
-        _require({child['id'] for child in children} == later, 'ordinary_feedback_allocation')
+            self.inner_members.extend(allocation[0])
+            later = tuple(m[0] for m in allocation[0]) + later
         return (latest, tuple(pairs), tuple(waits), tuple(delegates)), dict(verdict=None, confidence_score=0)
 
     def feedback_chain(self, turn: dict, decision: Any, step: int, accepted: int, end: int, limit: int,
-                       feedback: dict | None, later: set[str]) -> tuple:
-        """Bind each child between this decision and its clear or the next turn."""
+                       feedback: dict | None, batch: tuple, later: tuple[str, ...]) -> tuple:
+        """Verify the actual linked prefix, including the outcome of its last member."""
         allocation = 'ordinary_feedback_allocation'
         code = 'ordinary_chain_feedback' if feedback else allocation
-        _require(decision.action == 'delegate' and bool(decision.then) == bool(feedback), code)
+        current, changes = batch
+        self.budget.work(4 * len(current) + len(later))
+        self.budget.reserve(512 + 256 * len(current) + 16 * len(later))
+        _require(decision.action == 'delegate' and len(current) == len(changes) + 1
+                 and len(changes) <= len(decision.then), allocation)
         if feedback:
             turn = dict(turn, note=feedback['payload']['decision']['reason'])
         prior = _Dispatch(self.db, self.conn, turn, self.budget)
         prior.prior_allocation = True
-        prior.source_events = prior.audits(prior.source)
-        changes = prior.rows('audit_log', "task_id=? AND id>? AND id<? AND action IN "
-                             "('chain_auto_advance','fanout_spawned','fanout_join')",
-                             (prior.source, step, end), ('id', 'agent', 'action', 'payload'),
-                             selected_index='idx_audit_log_task_id')
-        _require(len(changes) < len(decision.then) if feedback else len(changes) == 0, code)
-        for change in changes:
-            change['payload'] = _strict_object(change['payload'], self.budget)
-        children = prior.current_chain(step)
-        _require(not prior.pending_joins, allocation)
-        self.budget.work(2 * len(children))
-        self.budget.reserve(128 * len(children))
-        current = [key for key in children if key not in later]
-        _require(len(current) == len(changes) + 1 and len(children) == len(current) + len(later), allocation)
         first = changes[0]['payload']['triggering_child_id'] if changes else current[0]
+        _require(first in current, allocation)
         if not feedback:
-            child = _one(prior.rows('tasks', 'id=?', (first,), ('brief', 'status')), allocation)
-            _require(child['brief'] == (decision.prompt or '') and child['status'] == 'completed', allocation)
+            child = _one(prior.rows('tasks', 'id=?', (first,), ('brief',)), allocation)
+            _require(child['brief'] == (decision.prompt or ''), allocation)
         members, selections, policy, action = prior.chain_members(decision, step, changes, first)
-        _require(current == [m[0] for m in members], allocation)
-        for member, (child, _, events) in zip(members, selections, strict=True):
-            self.budget.work(1 + 2 * len(events))
-            _require(member[2] and accepted < member[2] < limit and member[3] < end
-                     and all(step < event['id'] < end for event in events
-                             if event['action'] in ('session_start', 'session_end', 'completion_report')), code)
-            if not feedback:
-                waits = prior.worker_intervals(child, events, member, step, end, accepted, limit)
-                policy = policy, waits
-            accepted = member[2]
+        ids = tuple(m[0] for m in members)
+        _require(set(current) == set(ids), allocation)
+        waits = []
+        for i, (member, (child, _, events)) in enumerate(zip(members, selections, strict=True)):
+            self.budget.step()
+            lower = changes[i - 1]['id'] if i else step
+            _require(lower < member[3] < end, code)
+            if child['status'] == 'cancelled':
+                # stopped_member and no_launch authenticated the control
+                # and absence of any execution. No result cursor advances.
+                _require(i == len(changes) and member[1] is member[2] is None and not feedback, code)
+            else:
+                _require(child['status'] == 'completed' and member[2] and accepted < member[2] < limit, code)
+                waits.append(prior.worker_intervals(child, events, member, lower, end, accepted, limit))
+                accepted = member[2]
+            self.retired.setdefault(member[0], (member[4], ()))
         if feedback:
             prior.archived_feedback(prior.task, action, members, feedback, '', step, selections)
+        else:
+            _require(action is None or action.kind == 'wake' and action.reason in
+                     ('chain_complete', 'verdict_mismatch', 'reviewer_non_approve'), code)
         self.retired.update(prior.retired)
-        self.inner_members.extend(members)
-        return tuple(members), policy, tuple(prior.join_selection(*s, tuple(children) if not i else ())
-                                             for i, s in enumerate(selections))
+        # Only the first insertion ran the retry check. An advance still
+        # authenticates selection but cannot introduce a retry edge.
+        return tuple(members), (policy, action and action.reason, tuple(waits)), tuple(
+            prior.join_selection(*selection, () if i else ids + later) for i, selection in enumerate(selections))
 
     def attachment_reason(self, decision: Any, error: str, reason: str) -> None:
         """Match only native emissions at a declared reference, without reopening uploaded files."""
@@ -2147,6 +2210,9 @@ class _Dispatch:
     def saved_failure(self, task: dict, post: dict, start: int, end: int) -> None:
         """A failed provider can leave one unconsumed, bound ordinary result."""
         from runtime.infrastructure.workflow_task_ownership import selected_owner
+        from runtime.models import NextStep
+        from runtime.workflows._read_exhaustion import ReadExhaustion
+        from runtime.workflows.sequential_refusals import HistoryRefusal
         from runtime.orchestrator.orchestrator import completion_report_from_result_row
 
         code = 'ordinary_competing_owner'
@@ -2156,7 +2222,7 @@ class _Dispatch:
                  and selected_owner(self.conn, key, self.org, targeted=True) == ('legacy', None, None)
                  and post['status'] == 'completed' and post['waiting_on_job_ids'] is None
                  and post['id'] > 0 and type(post['confidence_score']) is int
-                 and type(post['output_summary']) is str and type(post['decision_json']) is str
+                 and type(post['output_summary']) is str and type(post['decision_json']) in (str, type(None))
                  and re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', task['note'] or '', re.S), code)
         self.absent('manager_supersessions WHERE predecessor_task_id=?', key)
         self.absent('tasks WHERE id=? AND (cancelled_at IS NOT NULL OR active_chain IS NOT NULL '
@@ -2169,8 +2235,27 @@ class _Dispatch:
                     "('orchestration_step','task_cancelled','task_blocked_on_jobs','task_resumed_from_jobs',"
                     "'fanout_spawned','chain_auto_advance','escalation_refused')", key)
         self.budget.reserve(32768 + 80 * sum(len(v.encode()) for v in post.values() if type(v) is str))
-        body = _strict_object(post['decision_json'], self.budget)
+        structured = post['decision_json'] is not None
+        try:
+            body = _strict_object(post['decision_json'], self.budget) if structured else {}
+        except ReadExhaustion:
+            raise
+        except ValueError as exc:
+            raise HistoryRefusal(code) from exc
         report = completion_report_from_result_row(key, post)
+        proposal = report.decision
+        if not structured:
+            # Native fallback accepts only a JSON object. Parse it strictly
+            # before NextStep so neither duplicate keys nor a generated
+            # escalation can stand in for a proposal. It carries no binding.
+            try:
+                legacy = _strict_object(report.output_summary.strip(), self.budget)
+                _require(OMISSION_KEY not in legacy and '_manager_self_evaluation' not in legacy, code)
+                proposal = NextStep(**legacy)
+            except ReadExhaustion:
+                raise
+            except ValueError as exc:
+                raise HistoryRefusal('ordinary_legacy_proposal') from exc
         # A root's accepted escalation survives provider failure. All
         # other ordinary proposals here stopped before decision application.
         # Scope and retry checks at consumption cannot date their storage.
@@ -2178,7 +2263,7 @@ class _Dispatch:
         _attachment_emitted_timestamp(post['created_at'])
         # The optional verdict survives only in the saved callback.
         # It supplies no evidence of consumption or additional authority.
-        _require(report.decision is not None and report.decision.escalation is None
+        _require(proposal is not None and proposal.escalation is None
                  and report.verdict == post['verdict']
                  and all(post[k] is None for k in ('learnings', 'duration_seconds', 'token_count'))
                  and (post['risks_flagged'] is None or json.loads(post['risks_flagged']) == report.risks_flagged)
@@ -2904,6 +2989,9 @@ class _Dispatch:
             # end. The terminal consumer logs the report only after that end.
             self.budget.work(len(selection[2]))
             _require(not any(e['action'] == 'session_end' and e['id'] > member[3] for e in selection[2]), code)
+            if self.prior_allocation and parent is None and decision.then:
+                _require(selection[0]['note'] == report.output_summary
+                         and selection[0]['final_output_dir'] == report.output_dir, code)
             action = compute_advance_action(chain=chain, report=report, completed_agent=leg.agent,
                                             reviewer_agents=reviewers)
             if index == len(changes):

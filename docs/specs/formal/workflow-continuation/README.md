@@ -169,6 +169,16 @@ lack of consumption still matter. `LabeledWait`, `MiddleChain` and
 The wait audit must agree with the wait result. Only the terminal
 verdict determines the chain outcome.
 
+`PlannedMiss`, `Advance` and `Stopped` distinguish an unused tail,
+an ordered link and a cancellation control. `Rejected(Advance)` keeps
+two members in the first interval and none in the second. Reassigning
+one member to the empty turn preserves the total but breaks ownership.
+The retry exclusions include every member of the current and later
+batches. `MiddleMiss` and `Opposite` keep the wait separate from the
+terminal mismatch. `LegacyPass` needs an unambiguous summary when the
+column is NULL. `Precedence` uses the structured decision even with a
+different summary. Neither proposal has been consumed.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The
