@@ -104,34 +104,55 @@ binding four-session fallback remain unchanged.
 
 `AdmissionController` serializes publication, actual queue removal and host
 grant under one condition. The pump takes the queue publication lock,
-controller condition and residue locks in that order. It selects the oldest
-eligible delivery in memory. A host hold covers all items. An org hold
-leaves matching items in place with their original order, counts and
-metadata. Only the selected item ends pending suppression. The pump cannot
-infer agent or logical session identity from a task ID. Host admission
-checks the actual request. Its FIFO order is by host arrival, which can
-differ from dequeue and execution order.
+controller condition and residue locks in that order. A host hold stops selection.
+An org hold leaves matching items pending. For an agent or session hold in
+the candidate's org, the pump borrows the warmed runner to read ordinary
+dispatch identity on the captured org. The org remains in use until the
+read returns, including during stop. Neither the loop nor the admission
+locks wait synchronously on this read. The pump walks pending references
+in order, skipping only matching known scopes. Each pass reads current
+rows, without a persisted hint or a guess from the queue key. A pending
+ordinary task uses the assigned agent or the same team manager resolution
+as dispatch. Sequential logical keys, passive owners and non-launch work
+retain their ordinary dispatch path.
+
+Selection checks the current coverage, available preparation mode, pair
+and queue item again at removal. Only the selected item ends pending
+suppression. If the identity cannot be established within a narrow scope,
+the delivery can use normal preparation but cannot take a confirmed turn.
+A dispatch read never authorizes a launch. The dispatcher and orchestrator
+still validate the actual current owner and cancellation. Host admission
+checks the real request against every current cause and the current pair.
+Host FIFO follows eligible ticket arrival, which can differ from dequeue
+and execution order.
 
 Every pop requires busy workers below the configured task limit. Let
 `L` be task leases, `H` unexpired and uncancelled task tickets currently
 blocked by a scoped cause, and `F` free effective host places after all
-leases (zero during overcommit). The pump also requires
+leases (zero during overcommit). Speculative preparation still requires
 
     busy < L + 6 + min(H, F, 6)
 
-Six workers can prepare or wait ahead of leases. A hold arriving after
-dequeue can tie up those workers. Each confirmed blocked waiter can then
-let another worker prepare within free host room. Only the original six
-positions can be offset, so further blocked arrivals cannot recursively
-grow the allowance. The blocked workers keep their tickets, attachments
-and busy slots. From an empty start at a fixed effective cap, even with
-arbitrary backlog, busy is at most the cap plus six (ten with fallback)
-and no pop brings busy more than twelve ahead of current task leases.
-No thread pool is preallocated from the requested limits. Releases or
-reductions can leave continuing owners above the new bound. At exhaustion,
-including narrow holds discovered only at the host, backoff or uncertain
-submissions, remaining work waits in place. A new cause or clearance wakes both queues. Host arrival under
-a hold, grant, release, retirement and Apply can also wake the pump.
+If that allowance is exhausted, the pump can hand its warmed runner to
+one confirmed eligible delivery when `F > 0` and `busy - L = H`. For
+example, with three other leases at effective four and seven busy scoped
+waiters, a task for another uncovered agent can use the opening. All
+seven keep their tickets, age, attachments and busy slots. The exact
+delivery owns this turn until retirement. A later hold or uncertain
+submission cannot generate a second such turn. No host lease is reserved.
+Other producers compete normally.
+
+The speculative bound remains six positions plus at most six offsets.
+At a fixed effective cap from empty, ordinary pops reach at most the cap
+plus six busy and at most twelve ahead of task leases. The sole confirmed
+turn can use the pump's one warmed thread at exhaustion. A covered prefix
+of any length needs no runner per known covered delivery. Lookup time and
+the temporary reference snapshot scale with pending work. No pool is
+preallocated from configured limits. Releases or reductions can leave
+continuing owners above the new bound. Unresolved work, a turn itself
+caught by a late veto, backoff or uncertain custody can still require
+actual relief. Cause changes wake both queues. Host arrival under a hold,
+grant, release, retirement and Apply can also wake the pump.
 
 The single pump starts a private thread on demand with a no-op outside
 the locks. It rechecks admission before removing the oldest eligible item.

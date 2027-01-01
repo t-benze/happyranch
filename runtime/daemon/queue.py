@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 if TYPE_CHECKING:
     from runtime.daemon.metrics import MetricsRegistry
-    from runtime.orchestrator.host_supervisor import AdmissionController
+    from runtime.orchestrator.host_supervisor import AdmissionController, AdmissionScope
     from runtime.daemon.org_state import OrgState
 
 logger = logging.getLogger("happyranch.daemon.queue")
@@ -37,6 +37,7 @@ PUBLICATION_TIMEOUT_SECONDS = 5.0
 
 class _Dispatcher(Protocol):
     def task_attachment(self, slug: str) -> OrgState | None: ...
+    def task_dispatch_scope(self, slug: str, task_id: str, *, attachment: OrgState) -> tuple[str, str] | None: ...
     def run_step(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> None: ...
     def heartbeat(self, slug: str, task_id: str, queue_owner: object = None, **kwargs: object) -> None: ...
     def worker_started(self, slug: str, task_id: str, **kwargs: object) -> object: ...
@@ -515,40 +516,101 @@ class TaskQueue:
             work.abandoned = True
             raise
 
+    async def _read_scope(self, dispatcher: _Dispatcher, item: _QueueItem,
+                          runner: ThreadPoolExecutor) -> tuple[str, str] | None:
+        """Borrow the proven runner while the delivery is still pending."""
+        reader = getattr(dispatcher, "task_dispatch_scope", None)
+        if reader is None:
+            return None
+        slug, key, _ = item
+        attachment = dispatcher.task_attachment(slug)
+        work = _NativeWork(dispatcher, item, attachment, runner, task=asyncio.current_task())
+        if attachment is None or not attachment._acquire_native_task(work):
+            return None
+        try:
+            work.preparation = asyncio.get_running_loop().run_in_executor(
+                runner, partial(reader, slug, key, attachment=attachment))
+            result = await self._join_native(work, work.preparation)
+        except Exception:
+            # Failed lookups supply no scope. A missing submission receipt
+            # cannot release the attachment or certify a clean shutdown.
+            if work.preparation is None:
+                raise
+            logger.warning("task scope unavailable for %s/%s", slug, key)
+            result = None
+        finally:
+            if work.preparation is None or work.preparation.cancelled():
+                with self._admission_lock:
+                    self._native_work.add(work)
+            else:
+                attachment._release_native_task(work)
+        if work.abandoned:
+            raise asyncio.CancelledError
+        return result if dispatcher.task_attachment(slug) is attachment else None
+
     async def _worker_loop(self, dispatcher: _Dispatcher, admission: AdmissionController) -> None:
         def retired(work: _NativeWork, _task: asyncio.Task) -> None:
             if work not in self._native_work:
-                admission.retire_task()
+                admission.retire_task(work.item)
                 self._ready.set()
-
-        def candidate() -> int | None:
-            return self._queue.first_eligible(admission.held_task_orgs_locked())
-
-        def dequeue() -> _QueueItem | None:
-            index = candidate()
-            # Unbounded queue, so no blocked putters to wake.
-            return None if index is None else self._queue._get(index)
 
         runner = None
         try:
             while not self._stopping:
                 self._ready.clear()
                 with self._admission_lock:
-                    ready = not self._queue.empty() and admission.can_take_task(lambda: candidate() is not None)
-                if not ready:
+                    selection = None if self._queue.empty() else admission.task_candidates()
+                    if selection is not None:
+                        scopes, confirmed_only = selection
+                        held = {s.org for s in scopes if s.kind == "org"}
+                        index = self._queue.first_eligible(held)
+                if selection is None or index is None:
                     await self._ready.wait()
                     continue
                 if runner is None:
                     runner = await self._start_runner()
                     if runner is None:
                         continue
+
+                # Only narrow causes require a dispatch read. Never infer a
+                # session from the queue key. Unknown items can still follow
+                # ordinary preparation, but cannot claim a confirmed turn.
+                narrow = {s.org for s in scopes if s.kind in ("agent", "session")}
+                candidate = self._queue._queue[index]
+                if candidate[0] in narrow:
+                    blocked = {(s.org, s.agent_id, s.logical_id) for s in scopes}
+                    # The pump is the only consumer. Native publishers may
+                    # append while we await, so iterate stable references.
+                    for index, candidate in enumerate(tuple(self._queue._queue)):
+                        slug = candidate[0]
+                        if slug in held:
+                            continue
+                        if slug not in narrow:
+                            break
+                        identity = await self._read_scope(dispatcher, candidate, runner)
+                        if self._stopping:
+                            return
+                        if identity is None:
+                            if not confirmed_only:
+                                break
+                        elif ((slug, identity[0], None) not in blocked
+                              and (slug, *identity) not in blocked):
+                            break
+                    else:
+                        await self._ready.wait()
+                        continue
+
+                def dequeue(current: frozenset[AdmissionScope], require_identity: bool) -> _QueueItem | None:
+                    if (current != scopes or require_identity != confirmed_only
+                            or index >= self._queue.qsize() or self._queue._queue[index] is not candidate):
+                        return None
+                    return self._queue._get(index)
+
                 with self._admission_lock:
-                    item = (None if self._stopping or self._queue.empty()
-                            else admission.take_task(dequeue))
+                    item = None if self._stopping else admission.take_task(dequeue)
                 if item is None:
-                    # Capacity or coverage changed during startup. No wake
-                    # can be lost between clear and this locked observation.
-                    await self._ready.wait()
+                    # Re-select on changed coverage or capacity. A wake which
+                    # arrived during the native read must not be lost.
                     continue
                 # No await between removal and native registration. The
                 # queue-owned task survives cancellation of this pump.
@@ -556,7 +618,7 @@ class TaskQueue:
                 if work is None:
                     runner.shutdown(wait=False)
                     self._queue.task_done()
-                    admission.retire_task()
+                    admission.retire_task(item)
                 else:
                     work.task.add_done_callback(partial(retired, work))
                 runner = None

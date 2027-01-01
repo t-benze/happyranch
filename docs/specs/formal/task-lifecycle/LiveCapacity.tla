@@ -2,11 +2,11 @@
 EXTENDS Naturals, FiniteSets
 CONSTANTS SplitPublish, SkipGrantCheck, DropOnRefusal, StallOnHeld
 
-\* Five running tasks and five other leases remain. Two more tasks can
+\* Five running tasks and five other leases remain. Three more tasks can
 \* dequeue, wait, run and spend one retry. Either whole pair fits only six.
 Old == <<6, 13>>
 New == <<8, 11>>
-Ids == {"a", "b"}
+Ids == {"a", "b", "c"}
 VARIABLES pair, target, stage, phase, spent, stopped, worker, held
 vars == <<pair, target, stage, phase, spent, stopped, worker, held>>
 Busy == {i \in Ids : phase[i] \in {"wait", "run", "sleep", "unknown"}}
@@ -20,11 +20,12 @@ Init ==
     /\ spent = {}
     /\ stopped = FALSE
     /\ worker = "idle"
-    /\ held = FALSE
+    /\ held = {}
 
-\* Beta precedes alpha. A beta hold can arrive before or after dequeue.
+\* Two different holds may arrive after their respective dequeues.
 ChangeHold ==
-    /\ ~stopped /\ held' = ~held
+    /\ ~stopped
+    /\ \E i \in {"b", "c"} : held' = IF i \in held THEN held \ {i} ELSE held \cup {i}
     /\ UNCHANGED <<pair, target, stage, phase, spent, stopped, worker>>
 
 Publish ==
@@ -41,16 +42,21 @@ Move(i, dest) ==
     /\ phase' = [phase EXCEPT ![i] = dest]
     /\ UNCHANGED <<pair, target, stage, stopped, worker, held>>
 
-\* Scale the six-worker lookahead down to one for two competing IDs.
+\* Scale six speculative positions to one, with one possible replacement.
+\* B before C before A. A is known eligible. A third handoff cannot
+\* recursively create a fourth owner in this bounded population.
 HostRoom == Cardinality(Running) + 10 < pair[2]
-Covered(i) == held /\ i = "b"
-WaitingHeld == held /\ phase["b"] = "wait"
-Credit == IF WaitingHeld /\ HostRoom /\ ~StallOnHeld THEN 1 ELSE 0
+Covered(i) == i \in held
+Earlier(i) == CASE i = "b" -> {} [] i = "c" -> {"b"} [] OTHER -> {"b", "c"}
+First(i) == \A j \in Earlier(i) : phase[j] # "queued" \/ Covered(j)
+WaitingHeld == {i \in held : phase[i] = "wait"}
+Ahead == Busy \ Running
+Speculate == Cardinality(Ahead) < 1 + (IF WaitingHeld # {} /\ HostRoom THEN 1 ELSE 0)
+Handoff == ~StallOnHeld /\ HostRoom /\ Ahead = WaitingHeld
 Room(i) ==
-    /\ ~stopped /\ phase[i] = "queued" /\ ~Covered(i)
-    /\ i = "b" \/ held \/ phase["b"] # "queued"
+    /\ ~stopped /\ phase[i] = "queued" /\ ~Covered(i) /\ First(i)
     /\ Cardinality(Busy) + 5 < pair[1]
-    /\ Cardinality(Busy) < Cardinality(Running) + 1 + Credit
+    /\ Speculate \/ Handoff
 
 Start(i) ==
     /\ Room(i) /\ worker # "ready"
@@ -101,12 +107,14 @@ KeepPending == [][(worker # "refused" /\ worker' = "refused") => phase' = phase]
 KeepUnknown == [][\A i \in Ids : phase[i] = "unknown" => phase'[i] = "unknown"]_vars
 BoundStarts == [][Cardinality(Busy') > Cardinality(Busy) =>
     (worker = "ready" /\ Cardinality(Busy) + 5 < pair[1] /\
-     (Cardinality(Busy) < Cardinality(Running) + 1 \/
-      (WaitingHeld /\ HostRoom /\ Cardinality(Busy) = Cardinality(Running) + 1)))]_vars
-NoHeldStart == [][held => "b" \notin ((Busy' \ Busy) \cup (Running' \ Running))]_vars
+     (Cardinality(Ahead) = 0 \/
+      (HostRoom /\ WaitingHeld # {} /\ Cardinality(Ahead) = 1) \/
+      (HostRoom /\ WaitingHeld = {"b", "c"} /\ Ahead = WaitingHeld /\ phase'["a"] = "wait")))]_vars
+NoHeldStart == [][held \cap ((Busy' \ Busy) \cup (Running' \ Running)) = {}]_vars
 \* An enabled step, not a claim of fair scheduling or native success.
 NoScopedStall ==
-    (~stopped /\ held /\ phase["b"] \in {"queued", "wait"} /\ phase["a"] = "queued"
+    (~stopped /\ held # {} /\ phase["a"] = "queued" /\ First("a")
+     /\ (Ahead = WaitingHeld \/ (Cardinality(Ahead) = 1 /\ WaitingHeld # {}))
      /\ HostRoom /\ Cardinality(Busy) + 5 < pair[1])
     => ENABLED (Start("a") \/ Dequeue("a"))
 NoResurrection == [][\A i \in Ids : phase[i] = "done" => phase'[i] = "done"]_vars

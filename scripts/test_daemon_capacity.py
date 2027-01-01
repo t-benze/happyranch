@@ -19,6 +19,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import yaml
+from scripts.test_scoped_admission import env  # noqa: F401  (synthetic residue fixture)
 
 URL = "/api/v1/orgs/{}/settings/daemon-capacity"
 SCOPE = "config:daemon_capacity"
@@ -706,3 +707,218 @@ async def test_scoped_preparation_progress(count: int, late: bool, monkeypatch: 
     assert admission.admitted_total() == admission.released_total() == len(expected) + 2
     assert not any(admission.capacity()["usage"].values()) and not admission.queue_depth()
     assert not queue.pending_slugs() and not queue._pending_counts and not queue._native_work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "total", "safety", "others", "count", "tail"), [
+    (8, 13, 4, 3, 6, "A"), (8, 13, 4, 3, 7, "A"), (8, 13, 4, 3, 7, "B"),
+    (8, 4, None, 3, 7, "A"), (11, 13, 4, 0, 10, "B"), (13, 13, None, 0, 12, "A"),
+    (2**53 - 1, 15, 4, 3, 256, "A"), (2**53 - 1, 2**53 - 1, None, 0, 256, "B"),
+])
+async def test_retained_cleanup_progress(
+    limit: int, total: int, safety: int | None, others: int, count: int, tail: str,
+    env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Unknown host → retained A/x. Eligible work finishes before any relief."""
+    from runtime.daemon.dispatcher import Dispatcher
+    from runtime.daemon.org_state import OrgState
+    from runtime.daemon.queue import TaskQueue
+    from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+    from runtime.infrastructure.team_move_store import TeamMoveStore
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.models import TaskRecord
+    from runtime.orchestrator.host_supervisor import AdmissionController, AdmissionRequest, AdmissionScope
+    from runtime.orchestrator.team_move import TeamMoveCoordinator
+
+    gate = env.accountant
+    admission = AdmissionController(cap=13, safety_cap=safety, gates=[gate])
+    gate.set_waker(admission.wake)
+    queue = TaskQueue()
+    ids = [f"T{i}" for i in range(count)]
+    taken, entries, retired, beats, starts, publications = [], [], [], [], [], []
+    publish, start, take = TaskCleanupPublisher.publish, threading.Thread.start, admission.take_task
+
+    def observe(publisher: Any, record: Any, observation: Any) -> bool:
+        result = publish(publisher, record, observation)
+        publications.append((record.phase, observation.quiescent, result))
+        return result
+
+    def starting(thread: threading.Thread) -> None:
+        if thread.name.startswith("task-run"):
+            starts.append(thread)
+        start(thread)
+
+    def pop(fn: Any) -> Any:
+        item = take(fn)
+        if item:
+            taken.append(item[1])
+        return item
+
+    def run(task_id: str, metadata: dict) -> None:
+        slug = metadata["slug"]
+        task = orgs[slug].db.get_task(task_id)
+        lease = admission.acquire(AdmissionRequest(slug, "task", task.id, "codex", agent_id=task.assigned_agent))
+        if lease:
+            with lease:
+                entries.append(task_id)
+
+    class TracedDispatcher(Dispatcher):
+        def worker_started(self, slug: str, task_id: str, *, attachment: OrgState) -> str:
+            assert attachment is orgs[slug] and attachment._native_task_users
+            return task_id
+
+        def heartbeat(self, slug: str, task_id: str, queue_owner: object = None, *, attachment: OrgState) -> None:
+            assert attachment is orgs[slug] and task_id == queue_owner
+            beats.append(task_id)
+
+        def worker_finished(self, slug: str, task_id: str, owner: object) -> None:
+            assert task_id == owner
+            retired.append(task_id)
+
+    other_db = initialize_fresh_org_database(tmp_path / "other.db", expected_org_slug="B")
+    orgs = {}
+    for slug, db in (("A", env.db), ("B", other_db)):
+        org = object.__new__(OrgState)
+        org.slug, org.db, org._native_task_users = slug, db, set()
+        org.orchestrator = SimpleNamespace(_db=db, _slug=slug, run_step=run,
+                                           _org_secrets=SimpleNamespace(ready=lambda: True))
+        orgs[slug] = org
+        TeamMoveCoordinator.for_org(TeamMoveStore(db, slug))
+    state = SimpleNamespace(get_org=orgs.__getitem__, orgs_snapshot=lambda: orgs,
+                            workflow_setup_roots={"A": object(), "B": object()})
+    monkeypatch.setattr(TaskCleanupPublisher, "publish", observe)
+    monkeypatch.setattr(threading.Thread, "start", starting)
+    monkeypatch.setattr(admission, "take_task", pop)
+    env.recovery.bind_orgs(state, None)
+    record = env.record()
+    for key in ids:
+        env.db.insert_task(TaskRecord(id=key, assigned_agent="x", brief="synthetic"))
+    orgs[tail].db.insert_task(TaskRecord(id="Y", assigned_agent="y", brief="synthetic"))
+    queue.start_workers(TracedDispatcher(state), admission=admission)
+    extra = [admission.acquire(AdmissionRequest("B", "thread", f"R{i}", "codex", agent_id="r"), 1)
+             for i in range(others)]
+    try:
+        env.status = "unknown"
+        env.turn()
+        assert gate.cause_snapshot(record.record_id).scope == AdmissionScope()
+        admission.apply_capacity(limit, total)
+        for key in ids:
+            queue.enqueue("A", key, metadata={"slug": "A"})
+        queue.enqueue(tail, "Y", metadata={"slug": tail})
+        await asyncio.sleep(.02)
+        assert not starts and not taken and len(queue._pending_counts) == count + 1
+        env.status = "dead"
+        env.turn()
+        cause = gate.cause_snapshot(record.record_id)
+        assert cause.scope == AdmissionScope("agent", "A", "x") and cause.reason == "cleanup_pending"
+        async with asyncio.timeout(3):
+            while "Y" not in retired:
+                await asyncio.sleep(.003)
+        assert entries == retired == beats == taken == ["Y"]
+        assert admission.released_total() == 1 and admission.active_count() == others
+        assert [item[1] for item in queue._queue._queue] == ids
+        assert not queue.enqueue_if_absent("A", ids[0])
+        for _ in range(3):
+            env.turn()
+            current = gate.cause_snapshot(record.record_id)
+            assert current.generation > cause.generation and current.scope == cause.scope
+            cause = current
+        assert publications == [("publish_pending", True, False)] * 4
+        assert len(starts) <= 2 and not admission.queue_depth()
+        # Synthetic publication relief only after the positive progress proof.
+        env.recovery.publish_evidence = lambda *_: True
+        env.turn()
+        await asyncio.wait_for(queue._queue.join(), 8)
+        assert taken == ["Y"] + ids
+        assert sorted(entries) == sorted(retired) == sorted(taken)
+    finally:
+        for lease in extra:
+            lease.release()
+        queue.close_admission()
+        admission.shutdown()
+        await queue.stop()
+        other_db.close()
+    assert not queue.pending_slugs() and not any(o._native_task_users for o in orgs.values())
+    assert admission.admitted_total() == admission.released_total() == count + 1 + others
+
+
+@pytest.mark.asyncio
+async def test_two_late_holds_one_opening() -> None:
+    """Both holds arrive after dequeue. Neither can donate another speculative window."""
+    from runtime.daemon.queue import TaskQueue
+    from runtime.orchestrator.host_supervisor import (
+        AdmissionController, AdmissionRequest, AdmissionScope, ResidueAccountant, canary_policy,
+    )
+
+    gate = ResidueAccountant(policy=canary_policy())
+    admission = AdmissionController(cap=13, safety_cap=4, gates=[gate])
+    gate.set_waker(admission.wake)
+    queue = TaskQueue()
+    barriers = {org: threading.Event() for org in ("beta", "gamma")}
+    prepared, entries, retired, beats = [], [], [], []
+
+    class Dispatcher:
+        def worker_started(self, slug: str, key: str) -> str:
+            prepared.append(key)
+            return key
+
+        def heartbeat(self, slug: str, key: str, owner: str) -> None:
+            assert key == owner
+            beats.append(key)
+
+        def worker_finished(self, slug: str, key: str, owner: str) -> None:
+            assert key == owner
+            retired.append(key)
+
+        def run_step(self, slug: str, key: str, metadata: Any) -> None:
+            if slug in barriers:
+                assert barriers[slug].wait(6)
+            lease = admission.acquire(AdmissionRequest(slug, "task", key, "codex", agent_id="x"))
+            if lease:
+                with lease:
+                    entries.append(key)
+
+    async def until(check: Any) -> None:
+        async with asyncio.timeout(2):
+            while not check():
+                await asyncio.sleep(.003)
+
+    queue.start_workers(Dispatcher(), admission=admission)
+    extra = [admission.acquire(AdmissionRequest("alpha", "thread", f"R{i}", "codex"), 1) for i in range(3)]
+    holds = {}
+    try:
+        for slug, keys in (("beta", range(6)), ("gamma", [6])):
+            for key in keys:
+                queue.enqueue(slug, str(key))
+            await until(lambda: len(prepared) == keys[-1] + 1)
+            cause = "task_cleanup_capture:" + slug
+            holds[cause] = gate.note_measurement_failure(
+                "task_cleanup_capture_pending", cause_id=cause, scope=AdmissionScope("org", slug),
+                revision=(slug, f"/synthetic/{slug}/happyranch.db"))
+            barriers[slug].set()
+            await until(lambda: admission.queue_depth() == len(prepared))
+            if slug == "beta":
+                admission.apply_capacity(8, 13)
+        with admission._cv:
+            waiting = [(w.ticket, w.enqueued_at) for w in admission._queue]
+        queue.enqueue("alpha", "A")
+        await until(lambda: retired == ["A"] and admission.capacity()["usage"]["busy_tasks"] == 7)
+        assert entries == ["A"] and "A" in beats and admission.released_total() == 1
+        with admission._cv:
+            assert waiting == [(w.ticket, w.enqueued_at) for w in admission._queue]
+        for cause, generation in reversed(holds.items()):
+            assert gate.handle_successful_reprobe(cause_id=cause, generation=generation).accepted
+            if cause.endswith("gamma"):
+                await until(lambda: retired == ["A", "6"])
+        await asyncio.wait_for(queue._queue.join(), 4)
+    finally:
+        for event in barriers.values():
+            event.set()
+        for lease in extra:
+            lease.release()
+        queue.close_admission()
+        admission.shutdown()
+        await queue.stop()
+    assert sorted(entries) == sorted(retired) == sorted(prepared) == list("0123456A")
+    assert admission.released_total() == admission.admitted_total() == 11
+    assert not queue.pending_slugs() and not admission.queue_depth()

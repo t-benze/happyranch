@@ -18,6 +18,7 @@ this QA step, in addition to the existing review and delivery gates.
 | Path | Why protected |
 | --- | --- |
 | `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
+| `runtime/daemon/dispatcher.py` | Reads current ordinary dispatch identity for narrow holds on a retained org attachment. |
 | `runtime/daemon/queue.py` | Shares paired admission with host grant. Preserves pending ownership through dequeue and native ownership through retirement. |
 | `runtime/daemon/capacity_config.py` | Serializes reviewed live writes, verification and publication outside the host grant lock. |
 | `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
@@ -25,10 +26,12 @@ this QA step, in addition to the existing review and delivery gates.
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
 
 Admission causes carry session, agent-within-org, org or host scope.
-Before dequeue the task pump knows the org. It retains covered items in
-order under host and org holds. Agent and logical session identity become
-available at host admission. The supervisor checks all covering causes
-there and grants the oldest eligible ticket while preserving other tickets
+The pump retains covered deliveries in order. For narrow holds it can
+resolve ordinary dispatch identity on a native runner while retaining the
+org attachment. An unavailable identity neither blocks the whole org nor
+licenses a confirmed turn. Already waiting workers remain busy. The
+supervisor checks the actual request against all covering causes at grant
+and grants the oldest eligible ticket while preserving other tickets
 and their age. Cause changes wake both queues. See the [preparation
 bound](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314).
 

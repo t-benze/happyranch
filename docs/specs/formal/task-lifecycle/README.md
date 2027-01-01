@@ -14,32 +14,37 @@ New risky lifecycle changes must update a model per the [coding practice rules](
 
 Run the pinned [TLC recipe](#run-tlc) with module `LiveCapacity` and a fresh
 metadir per configuration. The fixed five tasks and five other leases let
-two more tasks race dequeue, grant, release, cancellation and one failed-429
+three more tasks race dequeue, grant, release, cancellation and one failed-429
 retry against either direction of the 6/13 and 8/11 change. `Publish` is the
 admission condition update after saving. `Dequeue` and `Grant` read that pair.
 `Failed429` releases the lease while retaining worker ownership.
 
 The pump has one idle, ready or refused startup state. A refused start
 leaves the original item queued. An uncertain submission stays busy and
-owned. Beta (`b`) precedes alpha (`a`). A hold may arrive or clear before
-or after dequeue. The model scales six speculative places to one. A
-covered beta ticket at the host can offset that one place only with spare
-host room. It still counts against the task limit. `NoHeldStart` checks
-both dequeue and grant. `NoScopedStall` requires an enabled alpha startup
-or dequeue step under a beta hold with task and host room. It checks
-availability of the step. Actual wake delivery, scheduling, successful
-native startup, cancellation timing and eventual retirement need execution
-evidence. The model also abstracts backend cleanup, disk and audit.
+owned. The queue order is `b`, `c`, `a`. Independent holds can arrive
+before or after either of the first two dequeues. At 8/11 there are
+three task places and one free host place. Scaling six speculative
+positions to one, a held `b` lets `c` use the sole replacement. A hold
+on `c` then exhausts the entire allowance. `Handoff` permits the known
+eligible `a` to use the warmed runner while both earlier owners remain
+busy. `BoundStarts` checks that third transition. `NoHeldStart` checks
+dequeue and grant. `NoScopedStall` checks that eligible startup or
+dequeue is enabled with actual room and covered predecessors.
 
-TLC 2.19 checked `capacity-current.cfg` with exit 0, 5,598 generated states,
-1,840 distinct and depth 16. In `capacity-stall.cfg` a hold after beta
-dequeues leaves alpha stuck when the original window is exhausted
-(`NoScopedStall`, 129 distinct, depth 4, exit 12). Both `capacity-split.cfg`
-(800 distinct) and `capacity-skip.cfg` (754 distinct) exited 12 at depth 8
-with a seventh grant when publication splits or the task check at grant
-is omitted. In a scratch copy of the current config, setting
-`DropOnRefusal = TRUE` violated `KeepPending` at depth 2 (8 distinct,
-exit 13). See also [eligible FIFO](../scoped-admission/README.md)
+The model checks step availability. The three-ID population abstracts
+the single turn and excludes further contenders. Dispatch reads, scope
+freshness, wake delivery, cancellation timing, actual starts, retirement,
+cleanup, disk and audit need separate execution evidence.
+
+Pinned TLC 2.19 checked `capacity-current.cfg` with exit 0, 120,970
+generated states, 27,680 distinct and depth 24. With only the confirmed
+turn disabled, `capacity-stall.cfg` reached two held waits and a queued
+`a` at 8/11 (`NoScopedStall`, 1,682 distinct, depth 7, exit 12).
+`capacity-split.cfg` (2,660 distinct) and `capacity-skip.cfg` (2,814
+distinct) exited 12 at depth 8 with a seventh grant when publication
+splits or the task check at grant is omitted. In a scratch copy of the
+current config, setting `DropOnRefusal = TRUE` violated `KeepPending`
+at depth 2 (9 distinct, exit 13). See also [eligible FIFO](../scoped-admission/README.md)
 and [retry classification](../executor-throttle-retry/README.md).
 
 ## Ordinary interruptions (THR-461)

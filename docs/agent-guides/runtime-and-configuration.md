@@ -1765,12 +1765,17 @@ when enforcement is unavailable. `effective_admission_cap` includes that
 bound. The active producer envelope includes seven non-task workers.
 The task queue starts workers on demand. A host hold stops preparation.
 An org hold leaves that org’s items pending in order while other orgs
-can proceed. Clearing a hold wakes both queues. The supervisor checks
-agent and session coverage once it knows those identities.
+can proceed. For narrower holds the pump checks current ordinary dispatch
+identity off the loop and leaves known covered items pending. Clearing a
+hold wakes both queues. The supervisor rechecks the actual agent and
+logical session at grant.
 
 The [preparation window](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314)
 allows six workers ahead of task leases. When an existing worker reaches
 a scoped hold, the pump can use spare host room to prepare eligible work.
+Even when all preparation places are occupied by scoped waiters, one
+confirmed eligible task can use the warmed runner with room under both
+limits. It owns that turn until retirement.
 Every waiting worker still counts against the task limit. Existing workers
 keep their places during drain or retry backoff. When a native thread cannot
 start, the item stays queued for retry. An uncertain run remains owned and

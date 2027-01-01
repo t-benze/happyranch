@@ -634,6 +634,7 @@ class AdmissionController:
         self._task_limit: int | None = None
         self._wake_tasks: Callable[[], None] | None = None
         self._busy_tasks = 0
+        self._confirmed_task: object | None = None
         self._task_leases: set[int] = set()
         self._gates = list(gates)
         self._monotonic = monotonic
@@ -668,71 +669,74 @@ class AdmissionController:
             self._task_limit, self._wake_tasks = limit, wake
 
     @contextmanager
-    def _task_selection(self) -> Iterator[bool]:
+    def _task_selection(self) -> Iterator[tuple[frozenset[AdmissionScope], bool] | None]:
         # Queue publication lock -> controller -> accountants, as at grant.
         # No external gate evaluation or dispatcher I/O on this path.
         with self._cv, ExitStack() as locks:
             gates = dict.fromkeys(g for g in self._gates if type(g) is ResidueAccountant)
             for gate in gates:
                 locks.enter_context(gate._lock)
-            yield self._can_take_task_locked(tuple(gates))
+            if (self._shutdown or self._wake_tasks is None or self._task_limit is None
+                    or self._busy_tasks >= self._task_limit
+                    or any(AdmissionScope() in gate._scope_index for gate in gates)):
+                yield None
+                return
+            scopes = frozenset(scope for gate in gates for scope in gate._scope_index)
+            ahead = self._busy_tasks - len(self._task_leases)
+            window = 6
+            if ahead < window:
+                yield scopes, False
+                return
+            free = self._cap - self._active
+            if not scopes or free <= 0:
+                yield None
+                return
+            now = self._monotonic()
+            held = sum(
+                1 for entry in self._queue
+                if entry.request.invocation_kind == "task" and not entry.request.cancellation.cancelled
+                and (entry.deadline is None or entry.deadline > now)
+                and any(not gate._evaluate_locked(entry.request).admit for gate in gates)
+            )
+            if ahead < window + min(held, free, window):
+                yield scopes, False
+            elif ahead == held and self._confirmed_task is None:
+                # All preparations are already waiting under scoped vetoes.
+                # Hand the warmed runner to a confirmed candidate only. This
+                # owner cannot fund another handoff, even if caught by a hold.
+                yield scopes, True
+            else:
+                yield None
 
-    def held_task_orgs_locked(self) -> set[str]:
-        """Called only inside task selection. The queue knows just the org."""
-        held = set()
-        for gate in self._gates:
-            if type(gate) is ResidueAccountant:
-                # Rank order puts orgs before all agent/session causes.
-                for cause in gate._blocks:
-                    if cause.scope.kind != "org":
-                        break  # Host holds already vetoed the whole selection.
-                    held.add(cause.scope.org)
-        return held
-
-    def _can_take_task_locked(self, gates: tuple[ResidueAccountant, ...]) -> bool:
-        if (self._shutdown or self._wake_tasks is None or self._task_limit is None
-                or self._busy_tasks >= self._task_limit
-                or any(AdmissionScope() in gate._scope_index for gate in gates)):
-            return False
-        # Six speculative workers. If a scope caught a worker after pop,
-        # its actual host ticket can account for a replacement, only with
-        # free host room and at most once per original window position.
-        # A replacement that also stalls cannot grow the window recursively.
-        window = 6
-        ahead = self._busy_tasks - len(self._task_leases)
-        if ahead < window:
-            return True
-        if ahead >= window + min(window, self._cap - self._active):
-            return False
-        now = self._monotonic()
-        held = sum(
-            1 for entry in self._queue
-            if entry.request.invocation_kind == "task" and not entry.request.cancellation.cancelled
-            and (entry.deadline is None or entry.deadline > now)
-            and any(not gate._evaluate_locked(entry.request).admit for gate in gates)
-        )
-        return ahead < window + held
+    def task_candidates(self) -> tuple[frozenset[AdmissionScope], bool] | None:
+        """Current coverage and whether speculation has been exhausted."""
+        with self._task_selection() as selection:
+            return selection
 
     def can_take_task(self, has_candidate: Callable[[], bool] | None = None) -> bool:
-        """Advisory only, before starting a native worker outside the locks."""
-        with self._task_selection() as ready:
-            return ready and (has_candidate is None or has_candidate())
+        """Whether unconfirmed work can enter the preparation window."""
+        with self._task_selection() as selection:
+            return selection is not None and not selection[1] and (has_candidate is None or has_candidate())
 
-    def take_task(self, dequeue: Callable[[], Any]) -> Any:
-        """Recheck the window and select under the same locks as publication."""
-        with self._task_selection() as ready:
-            if not ready:
+    def take_task(self, dequeue: Callable[[frozenset[AdmissionScope], bool], Any]) -> Any:
+        """Recheck coverage and actual room under the publication locks."""
+        with self._task_selection() as selection:
+            if selection is None:
                 return None
-            item = dequeue()
+            item = dequeue(*selection)
             if item is not None:
                 self._busy_tasks += 1
+                if selection[1]:
+                    self._confirmed_task = item
             return item
 
-    def retire_task(self) -> None:
+    def retire_task(self, item: object) -> None:
         with self._cv:
             if not self._busy_tasks:
                 raise RuntimeError("task admission underflow")
             self._busy_tasks -= 1
+            if self._confirmed_task is item:
+                self._confirmed_task = None
 
     def close_workers(self) -> None:
         with self._cv:
