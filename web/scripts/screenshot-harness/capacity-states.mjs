@@ -276,14 +276,14 @@ const STATES = [
   // Apply is enabled only with a deliberate edit and a reason. Exercise all
   // pointer phases on both a numeric draft and an acknowledged pending pair.
   {
-    name: 'pending-review', get: () => OK(PENDING_SNAPSHOT()), primaryAction: 'button[type="submit"]',
+    name: 'pending-review', get: () => OK(PENDING_SNAPSHOT()), primaryAction: '#capacity-apply',
     prep: async page => { await pendingDraft(page); await page.click('#capacity-replace');
       await page.check('#capacity-ack'); },
   },
   {
     name: 'dirty-consequence',
     get: () => OK(snapshot()),
-    primaryAction: 'button[type="submit"]',
+    primaryAction: '#capacity-apply',
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
@@ -300,7 +300,7 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await page.waitForSelector('text=Applying changes and checking both limits…', { timeout: 15000 });
     },
   },
@@ -313,7 +313,7 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await page.waitForSelector('text=Applied and saved', { timeout: 15000 });
     },
   },
@@ -333,7 +333,7 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await openReview(page);
     },
   },
@@ -345,7 +345,7 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await page.waitForSelector('text=Result unknown.', { timeout: 15000 });
     },
   },
@@ -425,7 +425,8 @@ const STATES = [
       await page.fill('#capacity-workers', '9007199254740993');
       await page.fill('#capacity-reason', 'attempting an unrepresentable value');
       await page.waitForSelector('#capacity-workers-error');
-      await page.locator('form:has(#capacity-workers)').evaluate(form => form.requestSubmit());
+      await page.locator('#capacity-apply').evaluate(probeDisabledApply);
+      await page.waitForTimeout(180);
       if (countRequests('PUT')) throw new Error('unsafe integer written');
     },
   },
@@ -585,6 +586,13 @@ const sanitized = (_key, value) => typeof value === 'string'
   : value;
 const CHECK_EXPECTED_HEADLINE = 'These are the current values. They can’t confirm the outcome of the earlier request.';
 
+function probeDisabledApply(button) {
+  if (!button.disabled) throw new Error('expected disabled Apply');
+  button.form.requestSubmit();
+  // Reach the delegated handler independently of native disabled behavior.
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+}
+
 async function collectCheckEvidence(page) {
   const hit = await tabToFromStart(page, { text: 'Check both limits' });
   if (!hit) return { reached: false };
@@ -598,7 +606,7 @@ async function collectCheckEvidence(page) {
   const saveStart = requestLog.length;
   const save = page.locator('#capacity-apply');
   const saveReached = await save.isVisible() && await save.isDisabled();
-  await save.evaluate(e => e.form.requestSubmit());
+  await save.evaluate(probeDisabledApply);
   await page.waitForTimeout(180);
   const afterSave = await page.evaluate(READ_EDITOR);
   if (await page.isVisible('#capacity-review')) {
@@ -689,7 +697,7 @@ const KEYBOARD_SCENARIOS = [
       if (!hit) return { op: 'ack-enables-save', ok: false, detail: 'never reached' };
       const read = () => page.evaluate(() => ({
         checked: document.querySelector('#capacity-ack')?.checked ?? null,
-        saveDisabled: document.querySelector('button[type="submit"]')?.disabled ?? null,
+        saveDisabled: document.querySelector('#capacity-apply')?.disabled ?? null,
       }));
       const before = await read();
       await page.keyboard.press('Space');
@@ -720,7 +728,7 @@ const KEYBOARD_SCENARIOS = [
     put: (index) => (index === 0 ? FAIL(500, {}) : OK(SAVED_SNAPSHOT(7, 14, REV_C))),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await page.waitForSelector('text=Result unknown.', { timeout: 15000 });
       await page.fill('#capacity-workers', '7');
       await page.fill('#capacity-cap', '14');
@@ -806,7 +814,7 @@ const KEYBOARD_SCENARIOS = [
     }),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await openReview(page);
     },
     start: '#capacity-keep',
@@ -853,7 +861,7 @@ const KEYBOARD_SCENARIOS = [
       : OK(SAVED_SNAPSHOT(4, 9, REV_C))),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
+      await page.click('#capacity-apply');
       await openReview(page);
     },
     start: '#capacity-keep',
@@ -1811,7 +1819,7 @@ const DECLARED_CONTRAST_EXEMPTIONS = [];
  *   - `transition-colors` animates the fill, so each phase settles before it
  *     is read — a mid-transition sample would report an interpolated colour;
  *   - the button is released OFF-target and the request log is compared before
- *     and after, so the probe cannot fire the form submit it is hovering.
+ *     and after, so the probe cannot activate the button it is hovering.
  */
 const TONE_SAMPLE = (selector) => {
   const channel = (v) => {
@@ -1892,7 +1900,7 @@ async function measurePrimaryActionTone(page, selector) {
   await page.waitForTimeout(TONE_SETTLE_MS);
   const active = await read('active');
   // Release AWAY from the control: a mouseup over the button would be a click,
-  // which on a submit button would fire a write this state never declared.
+  // which on Apply would fire a write this state never declared.
   await page.mouse.move(2, 2);
   await page.mouse.up();
   await page.waitForTimeout(TONE_SETTLE_MS);
@@ -2656,7 +2664,7 @@ try {
     await ctlPage.goto(`${origin}/orgs/${SLUG}/settings/daemon-capacity`, { waitUntil: 'networkidle' });
     await ctlPage.waitForSelector('#capacity-workers');
     await DIRTY_DRAFT(ctlPage);
-    await ctlPage.click('button[type="submit"]');
+    await ctlPage.click('#capacity-apply');
     await ctlPage.waitForSelector('text=Result unknown.', { timeout: 15000 });
     await ctlPage.fill('#capacity-workers', '7');
     await ctlPage.fill('#capacity-cap', '14');

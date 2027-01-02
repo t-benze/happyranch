@@ -140,7 +140,7 @@ async function escapeOnReopen(p, review) {
   assert(restored && trace.returns === 1, 'restore Review focus once');
 }
 
-async function exercise(width, locale, theme, crossing, enter) {
+async function exercise(width, locale, theme, crossing, enter, composition) {
   const tag = [width, locale === 'en' ? 'en' : 'zh', theme].join('-');
   const ctx = await browser.newContext({
     viewport: { width, height: width === 390 ? 844 : 900 }, serviceWorkers: 'block',
@@ -320,21 +320,98 @@ async function exercise(width, locale, theme, crossing, enter) {
         return;
       }
       assert(await apply.isEnabled());
+      await confirmApply(snapshot, counts, previous);
+    };
+    const expectedWrite = snapshot => ({ body: { ...pair(9, 15), apply_live: true,
+      expected_active: snapshot.active, expected_saved: snapshot.next_start },
+      ifMatch: '"' + snapshot.revision + '"', authorized: true, reasonMatches: !crossing, laterReason: !!crossing });
+    const confirmApply = async (snapshot, counts, previous, pointer = false) => {
       const result = { ...applied(9, 15), revision: 'sha256:' + 'c'.repeat(64) };
       const methods = [];
       response = method => { methods.push(method); return ok(result); };
       const read = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
-      await apply.press('Enter');
+      if (pointer) await apply.click();
+      else await apply.press('Enter');
       assert(!!(await read).headers().authorization);
       await id('outcome').filter({ hasText: locale === 'en' ? 'Applied and saved' : '已生效并保存' }).waitFor();
       await valid(9, 15);
       assert(await apply.isDisabled());
       assert.deepEqual(methods, ['PUT', 'GET']);
       assert.deepEqual(counts(), [previous + 1, previous + 1]);
-      assert.deepEqual(writes.at(-1), { body: { ...pair(9, 15), apply_live: true,
-        expected_active: snapshot.active, expected_saved: snapshot.next_start },
-        ifMatch: '"' + snapshot.revision + '"', authorized: true, reasonMatches: !crossing, laterReason: !!crossing });
-      console.log(tag, enter, 'deliberate keyboard Apply', methods, counts(), '9/15 confirmed');
+      assert.deepEqual(writes.at(-1), expectedWrite(snapshot));
+      console.log(tag, enter, pointer ? 'deliberate pointer Apply' : 'deliberate keyboard Apply', methods, counts(), '9/15 confirmed');
+    };
+    // Keep a real Chromium composition open through keyup. A raw key
+    // omits the text event, while committing first exercises ordinary Enter.
+    const checkComposition = async start => {
+      const { field, mode } = composition;
+      const counts = () => [clientPuts, writes.length - start];
+      response = method => method === 'PUT' ? rejected(422, 'unexpected') : ok(initial);
+      await id('keep').press('Enter');
+      await p.waitForSelector('#capacity-workers:focus');
+      await valid(9, 15, why);
+      assert(await apply.isEnabled());
+      const input = id(field);
+      await input.focus();
+      await input.evaluate(el => {
+        el.setSelectionRange(el.value.length - 1, el.value.length);
+        const events = [];
+        window.compositionTrace = () => events.map(({ event, focused }) => ({
+          type: event.type, id: event.target.id, trusted: event.isTrusted, focused,
+          key: event.key, code: event.keyCode, composing: event.isComposing,
+          prevented: event.defaultPrevented, submitter: event.submitter?.id,
+        }));
+        for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput',
+          'input', 'keydown', 'keypress', 'keyup', 'focusin', 'click', 'submit']) {
+          window.addEventListener(type, event => events.push({ event, focused: document.activeElement.id }), true);
+        }
+      });
+      const trace = () => p.evaluate(() => window.compositionTrace());
+      const cdp = await ctx.newCDPSession(p);
+      const text = field === 'workers' ? '9' : '5';
+      const commit = () => cdp.send('Input.insertText', { text });
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
+      const editing = await trace();
+      assert(editing.some(e => e.type === 'compositionstart' && e.trusted));
+      assert(editing.some(e => e.type === 'input' && e.trusted && e.composing));
+      assert(!editing.some(e => e.type === 'compositionend'));
+      if (mode === 'committed') await commit();
+      await valid(9, 15, why);
+      assert(await apply.isEnabled() && await input.evaluate(el => el === document.activeElement));
+      assert.deepEqual(counts(), [0, 0]);
+      if (mode === 'raw') {
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+        await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'rawKeyDown' });
+        await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+      } else await p.keyboard.press('Enter');
+      const released = counts();
+      await p.waitForTimeout(200);
+      const events = await trace();
+      const settled = counts();
+      if (settled[1]) assert.deepEqual(writes[start], expectedWrite(initial));
+      console.log(tag, field, mode, JSON.stringify({ events, released, settled, paired: !!settled[1] }));
+      const keys = events.filter(e => e.type === 'keydown' || e.type === 'keyup');
+      assert.deepEqual(keys.map(e => e.type), ['keydown', 'keyup']);
+      assert(keys.every(e => e.trusted && e.key === 'Enter' && e.id === 'capacity-' + field && e.focused === e.id));
+      assert(keys.every(e => e.composing === (mode !== 'committed')));
+      if (mode === 'active') {
+        assert(!keys[0].prevented);
+        assert(events.some(e => e.type === 'keypress' && e.trusted && e.composing && !e.prevented));
+      }
+      if (mode === 'raw') assert(!events.some(e => e.type === 'keypress'));
+      assert.equal(events.some(e => e.type === 'compositionend'), mode === 'committed');
+      assert.deepEqual([released, settled], [[0, 0], [0, 0]], 'editing must not send');
+      assert(!events.some(e => e.type === 'click' || e.type === 'submit'));
+      if (mode !== 'committed') await commit();
+      const completed = await trace();
+      console.log(tag, field, mode, 'completion', JSON.stringify(completed.slice(events.length)));
+      assert.equal(completed.filter(e => e.type === 'compositionend').length, 1);
+      await valid(9, 15, why);
+      assert(await input.evaluate(el => el === document.activeElement));
+      assert.equal(await id('ack').count(), 0);
+      assert(await apply.isEnabled());
+      assert.deepEqual(counts(), [0, 0]);
+      await confirmApply(initial, counts, 0, field === 'cap');
     };
     if (enter && !crossing) {
       const snapshot = enter === 'pending' ? pending : initial;
@@ -352,7 +429,7 @@ async function exercise(width, locale, theme, crossing, enter) {
         await id('ack').check();
       }
       assert(await apply.isEnabled());
-      if (['held', 'pending', 'review'].includes(enter)) {
+      if (['held', 'pending', 'review', 'composition'].includes(enter)) {
         let warned = false;
         p.once('dialog', d => { warned = d.type() === 'beforeunload'; return d.accept(); });
         const read = p.waitForRequest(r => new URL(r.url()).pathname === path && r.method() === 'GET');
@@ -363,8 +440,9 @@ async function exercise(width, locale, theme, crossing, enter) {
         assert(await apply.isDisabled());
         if (enter !== 'review') await id('review').click();
       }
-      await checkEnter(start, snapshot);
-      note('draft-Enter-' + enter);
+      if (composition) await checkComposition(start);
+      else await checkEnter(start, snapshot);
+      note('draft-Enter-' + (composition ? composition.field + '-' + composition.mode : enter));
       return;
     }
     // Use a fresh context for each sent write. Observe the wire before
@@ -665,6 +743,10 @@ async function exercise(width, locale, theme, crossing, enter) {
     const next = applied(8, 15);
     response = method => method === 'PUT' ? gate.promise : ok(next);
     const priorRequests = clientPuts;
+    assert(await apply.isEnabled());
+    await apply.evaluate(e => e.form.requestSubmit());
+    await p.waitForTimeout(120);
+    assert.deepEqual([clientPuts, writes.length], [priorRequests, start], 'form submission is not Apply');
     await apply.evaluate(e => { e.click(); e.click(); e.form.requestSubmit(); });
     await id('outcome').filter({ hasText: locale === 'en' ? 'Applying changes' : '正在应用' }).waitFor();
     await p.waitForTimeout(120);
@@ -958,14 +1040,20 @@ async function exercise(width, locale, theme, crossing, enter) {
     note('changed-context-and-denied');
 
     await show();
-    const putCount = writes.length;
+    const putCount = writes.length, clientCount = clientPuts;
     for (const invalid of ['01', '0', '1.5', '1e2', '-1', '9007199254740993']) {
       await workers.fill(invalid);
       await reason.fill(why);
       await valid(invalid, 13, why);
       assert(await apply.isDisabled());
-      await apply.evaluate(e => e.form.requestSubmit());
+      await apply.evaluate(e => {
+        e.form.requestSubmit();
+        // Exercise the delegated guard even when native click() is disabled.
+        e.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
     }
+    await p.waitForTimeout(120);
+    assert.equal(clientPuts, clientCount);
     assert.equal(writes.length, putCount);
     const general = p.locator('.settings-row[href$="/settings/organization"]').first();
     await general.focus();
@@ -1572,6 +1660,9 @@ async function exercise(width, locale, theme, crossing, enter) {
 try {
   for (const width of [390, 1440]) for (const locale of ['en', 'zh-CN']) for (const theme of ['light', 'dark']) {
     if (process.env.CAPTURE && process.env.CAPTURE !== [width, locale, theme].join('-')) continue;
+    for (const field of ['workers', 'cap']) for (const mode of ['active', 'committed', 'raw']) {
+      await exercise(width, locale, theme, null, 'composition', { field, mode });
+    }
     for (const crossing of ['uncertain', 'loss', 'late']) await exercise(width, locale, theme, crossing);
     for (const enter of ['held', 'pending', 'review', 'workers', 'cap', 'apply']) await exercise(width, locale, theme, null, enter);
     for (const enter of ['released', 'held']) await exercise(width, locale, theme, 'loss', enter);

@@ -268,6 +268,7 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
   const [reloadRisk, setReloadRisk] = useState(false);
   const [expired, setExpired] = useState(false);
   const [settled, setSettled] = useState(0);
+  const applyButton = useRef<HTMLButtonElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const workers = parseCapacityText(draft.workers);
   const cap = parseCapacityText(draft.cap);
@@ -540,16 +541,11 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
             { cap: String(safety), effective: String(effective), reason: snapshot.effective_admission_reason })}
         </p>
       )}
-      <form noValidate onSubmit={event => { event.preventDefault(); void submit(); }}
-        onKeyDown={event => {
-          // Keep returns focus to Tasks. Enter there implicitly clicks Apply,
-          // with the same submitter as a deliberate activation.
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-          const target = event.target;
-          if (target instanceof HTMLInputElement
-            || (event.repeat && target instanceof HTMLButtonElement && target.type === 'submit')) {
-            event.preventDefault();
-          }
+      <form noValidate onSubmit={event => event.preventDefault()}
+        onClick={event => {
+          // Editing (including IME confirmation) must have no default submit
+          // action. Only native activation of Apply can start a write.
+          if (event.target === applyButton.current) void submit();
         }}>
         {pending && !hold && (
           <div id="capacity-pending" className="bg-attention-soft mt-3.5 flex items-start gap-2.25 rounded-md">
@@ -668,7 +664,12 @@ function CapacityEditor({ read, org, query, deny, restriction, lockContext }: {
           {!checkUsage && refresh}
           {editing && <Button type="button" id="capacity-cancel" variant="outline" className={FOCUS_RING}
             disabled={busy || !!hold} onClick={cancel}>{t('settings.capacity.discard')}</Button>}
-          <Button id="capacity-apply" type="submit" disabled={!canApply} className={`${PRIMARY_TONE} ${FOCUS_RING}`}>{action}</Button>
+          <Button id="capacity-apply" ref={applyButton} type="button" disabled={!canApply}
+            className={`${PRIMARY_TONE} ${FOCUS_RING}`}
+            onKeyDown={event => {
+              // Focus can move here while Enter is still held on another control.
+              if (event.key === 'Enter' && event.repeat) event.preventDefault();
+            }}>{action}</Button>
         </div>
       </form>
       {!pending && !hold && fileValues}
