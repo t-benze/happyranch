@@ -9,9 +9,11 @@ import uuid
 import logging
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable
@@ -41,6 +43,54 @@ def owner_for(db):
         return native_owner_uncommitted(db)
 
 
+@dataclass(frozen=True)
+class RepoFailure:
+    """Ephemeral proof for one escaping error on its original fenced request."""
+
+    error: Exception
+    writer_id: str
+    org_slug: str
+    agent: str
+    team: str
+    journal: str
+    invocation: str
+    verify: Callable[[], dict]
+
+
+@dataclass(frozen=True)
+class ConfirmedRepoFailure:
+    proof: RepoFailure
+    payload: str
+    current: Callable[[], bool]
+
+    def validated(self, state: NativeWriterLifecycle) -> dict:
+        if len(self.payload.encode()) > 4096:
+            raise ValueError('repository failure bound')
+        facts = json.loads(self.payload)
+        expected = dict(outcome="FAILED", writer_id=state.writer_id, org_slug=state.org_slug,
+                        agent=self.proof.agent, team=self.proof.team, attempts=0,
+                        journal=self.proof.journal, invocation=self.proof.invocation)
+        private = facts.get('site') == 'private'
+        digests = ['revision', 'original_revision', 'url_digest', 'digest']
+        if private:
+            digests.append('residue')
+        if (set(facts) != set(expected) | set(digests) | {
+                'action', 'key', 'site', 'reason', 'definition', 'residue', 'refresh', 'generation'}
+                or not all(facts[k] == v and type(facts[k]) is type(v) for k, v in expected.items())
+                or not all(re.fullmatch('[0-9a-f]{64}', facts[k]) for k in digests)
+                or not re.fullmatch('[a-z0-9-]{1,32}', facts['key'])
+                or type(facts['generation']) is not int or facts['generation'] < 1
+                or not re.fullmatch('[A-Za-z0-9_., -]{1,128}', facts['reason'])
+                or (not private and (facts['revision'] != facts['original_revision'] or facts['residue'] is not None))
+                or (facts['site'], facts['action'], facts['definition'], facts['refresh']) not in {
+                    ('veto', 'update', 'unchanged', 'skipped'),
+                    ('veto', 'remove', 'unchanged', 'skipped'),
+                    ('private', 'update', 'saved', 'complete'),
+                }):
+            raise ValueError('invalid repository failure evidence')
+        return facts
+
+
 class NativeWriterDisposition:
     """Only the native caller can establish a validation-only refusal.
 
@@ -49,6 +99,9 @@ class NativeWriterDisposition:
     """
     def __init__(self):
         self.writer_id = None
+        self.repo_failure: RepoFailure | None = None
+        self.repo_effects: ConfirmedRepoFailure | None = None
+        self.naming_entry = self.naming_final = False
         self.no_effect_error = None
         self.uncertain = False
 
@@ -138,8 +191,20 @@ def native_writer(db, *, publisher, agents=(), teams=(), durable=True, settlemen
             # A persistence failure keeps the live reservation and active audit.
             try:
                 if durable:
-                    unknown = disposition.uncertain or (primary is not None and primary is not disposition.no_effect_error)
-                    admission.write_writer(state.model_copy(update={'state': 'unknown' if unknown else 'settled'}))
+                    proof = disposition.repo_failure
+                    if (proof is not None and publisher == 'manage_repo' and not disposition.uncertain
+                            and primary is proof.error and disposition.no_effect_error is None
+                            and disposition.writer_id == proof.writer_id == key
+                            and (proof.org_slug, (proof.agent,), (proof.team,)) ==
+                                (state.org_slug, state.agents, state.teams)
+                            and disposition.repo_effects is not None and disposition.repo_effects.proof is proof):
+                        admission.write_writer(state.model_copy(update={'state': 'settled'}),
+                                               failure=disposition.repo_effects)
+                    else:
+                        if proof is not None:
+                            disposition.uncertain = True
+                        unknown = disposition.uncertain or (primary is not None and primary is not disposition.no_effect_error)
+                        admission.write_writer(state.model_copy(update={'state': 'unknown' if unknown else 'settled'}))
             except BaseException as settlement:
                 if primary is None:
                     raise
@@ -446,12 +511,39 @@ class ProducerMoveAdmission:
         self.sessions = None
         self.writer_epoch = 0
 
-    def write_writer(self, state):
+    def _repo_rows(self, state: NativeWriterLifecycle) -> list[tuple[str, str, str]]:
+        rows = self.db.execute(
+            "SELECT agent,action,payload FROM audit_log WHERE task_id=? ORDER BY id LIMIT 4",
+            ('config:team-move-writer:' + state.writer_id,),
+        ).fetchall()
+        return [tuple(row) for row in rows]
+
+    def write_writer(self, state: NativeWriterLifecycle, *, failure: ConfirmedRepoFailure | None = None) -> None:
         if self.db._conn.in_transaction:
             raise DeferredTeamMove('team_move_writer_sql_owner_unavailable')
         try:
             self.db._conn.execute('BEGIN IMMEDIATE')
+            if failure is not None:
+                active = state.model_copy(update={'state': 'active'})
+                owner = dict(owner_id=state.writer_id, publisher=state.publisher,
+                             agents=state.agents, teams=state.teams)
+                rows = self._repo_rows(state)
+                native = ('native_writer', 'team_move_native_writer')
+                if (state.publisher != 'manage_repo' or state.state != 'settled'
+                        or self.writers.get(state.writer_id) != owner
+                        or rows != [(*native, json.dumps(json.loads(active.model_dump_json())))]
+                        or not self.db._lock._is_owned()):
+                    raise ValueError('repository failure owner or evidence changed')
+                facts = failure.validated(state)
+                self.db.insert_audit_log_uncommitted('config:team-move-writer:' + state.writer_id,
+                                                     'native_writer', 'manage_repo_failed', facts)
             self.writer_store.save_uncommitted(state)
+            if failure is not None:
+                if not failure.current() or self._repo_rows(state) != [
+                    *rows, ('native_writer', 'manage_repo_failed', failure.payload),
+                    (*native, json.dumps(json.loads(state.model_dump_json()))),
+                ]:
+                    raise ValueError('incomplete repository terminal evidence')
             self.db._conn.commit()
         except BaseException:
             self.db._conn.rollback()

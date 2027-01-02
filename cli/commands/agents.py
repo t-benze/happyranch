@@ -99,7 +99,7 @@ def _manage_repo_payload_from_file(path: str) -> tuple[str, dict]:
     if missing:
         raise ValueError(f"manage-repo file missing keys: {missing}")
     body = {"action": data["action"], "repo_name": data["repo_name"]}
-    if data.get("url"):
+    if data["action"] != "remove" and data.get("url"):
         body["url"] = data["url"]
     return data["agent"], body
 
@@ -126,13 +126,16 @@ def cmd_manage_repo(args: argparse.Namespace) -> None:
     else:
         agent = args.agent
         body = {"action": args.action, "repo_name": args.repo_name}
-        if args.url:
+        if args.action != "remove" and args.url:
             body["url"] = args.url
 
     r = client.post(f"/api/v1/orgs/{args.org}/agents/{agent}/repos", json=body)
+    if r.status_code == 500 and body["action"] in ("update", "remove"):
+        print("Save, checkout and refresh outcomes are uncertain. Inspect the current agent "
+              "definition and repository path read-only before any further action.")
     if not _ok(r):
         return
-    print(f"ok: {args.action or body['action']} {body['repo_name']}")
+    print(f"ok: {body['action']} {body['repo_name']}")
 
 
 
@@ -527,7 +530,32 @@ def register(sub) -> None:
                         help="Specific agent to initialize (default: all)")
     p_init_agent.set_defaults(func=cmd_init_agent)
 
-    p_repo = sub.add_parser("manage-repo", help="Add, remove, or update a repo in an agent's config")
+    p_repo = sub.add_parser(
+        "manage-repo", help="Add a repository or recover a missing checkout",
+        description=(
+            "Update and remove require a configured key and a missing repos/<name>. "
+            "Presence (even empty) or uncertainty at the final pre-save check gives 409 "
+            "without changing settings. Update saves the URL, checks the private clone "
+            "and publishes exclusively. An empty remote is valid. Detached or incomplete "
+            "checkouts and those with skip-worktree or assume-unchanged entries stay private. "
+            "An inserted checkout can fail final origin verification. "
+            "Remove drops only the entry and runs no Git. A later arrival "
+            "is preserved and the save may stand. After failure or disconnect inspect "
+            "org/agents/<agent-id>.md, the path, generated instruction pair and applicable settings "
+            "read-only. A returned settings write can still lack final verification. "
+            "Check links, origin and private residue. A verified veto or private refusal "
+            "can finish as a failure. A saved URL stays saved. Unresolved writer history "
+            "can keep the entire org offline at startup, including launches and replies, "
+            "even after repair. See docs/agent-guides/contracts/runtime-lifecycle.md. "
+            "Do not retry automatically."
+        ),
+        epilog=(
+            "Until either command finishes, even after disconnect, pause direct definition "
+            "edits and keep workspace and generated files in place. On update also keep "
+            "existing repos/ and private staging in place. These conditions are unenforced. "
+            "Edits can be lost and writes redirected. Normal repository work may continue."
+        ),
+    )
     p_repo.add_argument("--org", required=True, help="Org slug (required for agent callbacks)")
     p_repo.add_argument("action", nargs="?", default=None, choices=["add", "remove", "update"],
                          help="Action to perform")
@@ -535,7 +563,7 @@ def register(sub) -> None:
     p_repo.add_argument("--repo-name", dest="repo_name", default=None, help="Repository name")
     p_repo.add_argument("--url", default=None, help="Repository URL (required for add/update)")
     p_repo.add_argument("--from-file", dest="from_file", default=None,
-                         help="Path to JSON file with action/agent/repo_name/url keys")
+                         help="JSON file with action, agent, repo_name and (for add/update) url")
     p_repo.set_defaults(func=cmd_manage_repo)
 
     p_ma = sub.add_parser("manage-agent", help="Enroll, update, or terminate an agent")

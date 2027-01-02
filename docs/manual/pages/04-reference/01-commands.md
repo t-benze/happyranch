@@ -526,12 +526,45 @@ happyranch manage-repo --org <slug> remove --agent <name> --repo-name docs
 happyranch manage-repo --org <slug> update --agent <name> --repo-name docs --url https://github.com/user/docs-v2.git
 ```
 
-An add can save the repository entry before Git fails. HTTP 502 reports
-that the entry was saved and workspace metadata refreshed. An exception
-can leave the saved entry without that refresh. Inspect both the definition
-and the clone before taking action. If the URL is correct and access was
-temporarily unavailable, restore access and use the [setup checks](#checking-repository-setup)
-with `init-agent`. Repeating a saved add returns 409.
+Use update or remove only for a configured key with a missing checkout.
+Remove drops just that entry without Git. Update saves the new URL and
+publishes a fresh clone exclusively. Neither command disposes of existing
+files. Even a clean clone or empty folder blocks recovery.
+
+An empty remote is valid. If a remote supplies only a detached HEAD,
+update leaves the clone private even when the files are present. This also
+applies if the default branch cannot be checked out, Git marks paths
+skip-worktree or assume-unchanged, or the index check exceeds its limit.
+The saved URL can also differ from the effective Git origin at the final
+location. If verification fails after insertion, preserve the checkout
+for inspection.
+
+Until either command finishes, including after disconnect, pause direct edits
+to the agent definition. Operators and outside tools must avoid moving,
+replacing or redirecting the workspace and generated files. For update this
+also applies to existing `repos/` and private staging. Neither condition is
+enforced. Edits can be lost and writes redirected. Normal repo work may
+continue and missing paths can appear.
+
+Presence or uncertainty at the final pre-save check gives 409 with no settings
+change. A later arrival stays untouched but a save may already be in progress.
+Read the error for a saved URL, dropped key or partial refresh. Check for
+regular `AGENTS.md` and the relative `CLAUDE.md -> AGENTS.md` link even if
+the provider settings look current. If instructions are incomplete, check
+whether the settings step was skipped, returned before final verification,
+or did not apply. A returned
+clone/pull failure on add or update with successful refresh gives 502.
+After failure or disconnect inspect `org/agents/<agent-id>.md` and the actual
+`repos/<name>` path read-only. Avoid automatic retries and assumptions of
+rollback. Duplicate add refuses only while configured. With verified absence
+a separately authorized update or remove can recover the saved entry.
+Check links, origin and private residue. Preserve remnants. A verified veto
+before writes or a private refusal before publication with verified refresh
+can finish as a recorded failure. A saved URL stays saved. HTTP 409 still
+means CLI exit 1. [Unresolved history](../../../agent-guides/contracts/runtime-lifecycle.md)
+can keep the whole org offline at startup, including launches and replies,
+even after successful repair. For a correct URL after access is restored, use the
+[setup checks](#checking-repository-setup) with `init-agent`.
 
 ## Enrolling new agents
 
