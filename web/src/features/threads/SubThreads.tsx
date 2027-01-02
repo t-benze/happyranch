@@ -267,6 +267,11 @@ function DiscussionViewer({ row, stop, consume, subject, status, label, notice, 
   const factsId = useId();
   const hide = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  // Give each uninterrupted offer its own native button. A held Space or
+  // pointer press must not finish on a replacement, even at the same version.
+  const [opening, setOpening] = useState({ stop, key: 0 });
+  if (opening.stop !== stop) setOpening({ stop, key: opening.key + 1 });
+
   const [prompt, setPrompt] = useState<StopControl>();
   // Discard the old choice in the accepting render, even for an identical
   // transcript. A later offer cannot restore a dismissed confirmation.
@@ -278,7 +283,7 @@ function DiscussionViewer({ row, stop, consume, subject, status, label, notice, 
     if (previous.current && !prompt) {
       const target = previous.current === stop ? trigger : hide;
       target.current?.focus({ preventScroll: true });
-    } else if (offered.current && !stop && document.activeElement === document.body) {
+    } else if (offered.current && offered.current !== stop && document.activeElement === document.body) {
       hide.current?.focus({ preventScroll: true });
     }
     previous.current = prompt;
@@ -304,7 +309,9 @@ function DiscussionViewer({ row, stop, consume, subject, status, label, notice, 
 
   // The portal mounts after the first render. On subsequent updates preserve
   // the top of the unchanged prefix, including when a summary arrives.
-  useLayoutEffect(restorePosition, [restorePosition, row, details, locale]);
+  // Stop can arrive separately and change the height of a wrapping header.
+  const showStop = !!stop;
+  useLayoutEffect(restorePosition, [restorePosition, row, details, locale, showStop]);
 
   const summary = row.summary;
   const citations = summary?.[2].map(id => {
@@ -336,7 +343,8 @@ function DiscussionViewer({ row, stop, consume, subject, status, label, notice, 
             </DialogTitle>
             <div data-area="actions" className="flex gap-1">
               {stop && (
-                <Button type="button" ref={trigger} aria-haspopup="dialog" variant="secondary"
+                <Button key={opening.key} type="button" ref={trigger} aria-haspopup="dialog" variant="secondary"
+                  onTouchStartCapture={guardDetachedTap}
                   className={'discussion-stop text-danger min-h-11 gap-1.5! px-2.25! py-1.5! sm:px-3.5! sm:py-2! ' + stopFocus}
                   onClick={() => setPrompt(stop)}>
                   {t('threads.stop.open')}
@@ -431,6 +439,20 @@ function DiscussionViewer({ row, stop, consume, subject, status, label, notice, 
 
 const stopFocus = 'transition-none focus-visible:outline-solid focus-visible:outline-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:ring-0 focus-visible:ring-offset-0';
 
+// A compatibility click can land on whatever replaced a tapped control.
+// Touchend still goes to the original target, even after it was detached.
+function guardDetachedTap(event: React.TouchEvent) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const finish = (end: Event) => {
+    target.removeEventListener('touchend', finish);
+    target.removeEventListener('touchcancel', finish);
+    if (!target.isConnected) end.preventDefault();
+  };
+  target.addEventListener('touchend', finish, { passive: false });
+  target.addEventListener('touchcancel', finish);
+}
+
 function StopConfirmation({ cancel, confirm }: { cancel: () => void; confirm: () => void }) {
   const { t } = useTranslation();
   const warning = useId();
@@ -446,19 +468,7 @@ function StopConfirmation({ cancel, confirm }: { cancel: () => void; confirm: ()
           className="discussion-confirm bg-surface-overlay text-text-primary border-border-default text-body fixed inset-0 z-50 m-auto flex h-fit max-w-lg flex-col overflow-hidden rounded-lg border font-sans wrap-anywhere"
           onOpenAutoFocus={event => { event.preventDefault(); keep.current?.focus({ preventScroll: true }); }}
           onCloseAutoFocus={event => event.preventDefault()}
-          onTouchStartCapture={event => {
-            // A tap can generate a click on the page underneath a removed
-            // prompt. Touchend still goes to its original (detached) target.
-            const target = event.target;
-            if (!(target instanceof Element)) return;
-            const finish = (end: Event) => {
-              target.removeEventListener('touchend', finish);
-              target.removeEventListener('touchcancel', finish);
-              if (!target.isConnected) end.preventDefault();
-            };
-            target.addEventListener('touchend', finish, { passive: false });
-            target.addEventListener('touchcancel', finish);
-          }}
+          onTouchStartCapture={guardDetachedTap}
           onKeyDown={event => event.stopPropagation()}>
           <header className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2 pb-2 pl-4 sm:pt-4 sm:pr-3 sm:pb-2.5 sm:pl-6">
             <DialogTitle className="font-sans text-base leading-6 font-semibold tracking-normal">{t('threads.stop.title')}</DialogTitle>
