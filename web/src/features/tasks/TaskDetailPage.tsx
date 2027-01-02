@@ -1,3 +1,4 @@
+import { taskFailureNote } from '@/shared/tasks/failure';
 import { EscalationText } from '@/shared/EscalationText';
 import { childWaitState, resolveTaskWaitingQualifier, taskWaitingLabels } from '@/shared/tasks/child-wait';
 import { finishedJobsQualifier, partitionJobsByLifecycle, type BlockedJobEntry } from '@/shared/tasks/finished-jobs';
@@ -165,7 +166,9 @@ function SubtaskRow({ node, depth = 0 }: SubtaskRowProps): JSX.Element {
   const ml = DEPTH_PL[Math.min(depth, DEPTH_PL.length - 1)];
   // Prompt/summary excerpts — backed excerpts only; omitted when absent.
   const brief = snippet(node.brief, 88);
-  const summary = snippet(node.output_summary, 96);
+  const summary = snippet(node.status === 'failed'
+    ? taskFailureNote(node.output_summary, t('tasks.group.status.failed'))
+    : node.output_summary, 96);
   return (
     <div className={`${ml}`}>
       <div className="flex flex-wrap items-start gap-2 py-1.5 pl-3 text-sm sm:flex-nowrap">
@@ -1067,7 +1070,7 @@ export function TaskDetailPage(): JSX.Element {
   const isTerminal = task.data ? TERMINAL_STATUSES.has(task.data.status) : false;
   const isFailed = task.data?.status === 'failed';
   const note = task.data ? (task.data as { note?: unknown }).note : undefined;
-  const failureNote = isFailed && typeof note === 'string' && note ? note : null;
+  const failureNote = isFailed ? taskFailureNote(note, t('tasks.group.status.failed')) : null;
   const escalationNote =
     isEscalated && typeof note === 'string' && note ? note : null;
   const projectedEscalation = chainQuery.data?.escalationReason ?? null;

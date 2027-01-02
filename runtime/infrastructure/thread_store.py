@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from runtime.orchestrator.task_failure import task_failure_detail
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.output import current_snapshot, mask, mask_rendered
 
@@ -148,6 +149,9 @@ def _transcript_parts(messages: list, *, guest_labels: dict[str, str] | None,
                     if reason:
                         parts.append((f" · {reason}", False))
                 else:
+                    detail = task_failure_detail(payload)
+                    if detail:
+                        parts.append((f" · {prose(detail)}", False))
                     annotations: list[tuple[str, bool]] = []
                     if payload.get("cancelled"):
                         annotations.append(("founder-cancelled", False))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from runtime.orchestrator.task_failure import task_failure_detail
 from runtime.models import ThreadMessage, ThreadMessageKind
 
 _MAX_QUOTED_BYTES = 4096
@@ -63,6 +64,9 @@ def build_forward_body_from_thread(
                 label = f"Task {tid} failed" + (
                     f" (chain root {orig})" if orig and orig != tid else ""
                 )
+                detail = task_failure_detail(payload)
+                if detail:
+                    label += f": {detail}"
                 annotations: list[str] = []
                 if payload.get("cancelled"):
                     annotations.append("founder-cancelled")
