@@ -168,3 +168,48 @@ revision 5a47802, one worker, seed 1 and fingerprint polynomial 0.
 The four reachability runs deliberately violate negated witnesses. Only the
 last run disables a model check on publication and violates `NoLate`.
 No TLC run is a CI gate.
+
+## T1 private withdrawal before service authority
+
+`SourceWithdrawal` starts at the last monitored stage publication with
+four inert files. Launch 1 holds both locks. Launch 2 shares the port and
+owner 3 represents a packaged claimant. Only a complete stage supplies
+identities. Fencing a suspended writer leads to blocked residue on drain.
+After publication, `Prepare` witnesses the next exact intent. `Unlink`
+requires renewed proof and `Record` includes checked unlink, sync and
+fresh absence. One crash can leave a recoverable checkpoint or a torn
+publication. Absence without a durable result blocks recovery.
+
+`Verify` and `Release` abstract clean readback and durable terminal
+publication. Loss before release blocks it. A veto during a forward read
+precedes `Publish` and prevents it. Loss during a final source read
+precedes `Unlink` or `Release`. The owner must serialize each effect
+with loss after the read and keep the grant until the effect finishes.
+The model has no policy clock. Expiry alone does not block `Recover`
+or `Repeat` for an inert setup with intact evidence.
+
+`Repeat` represents fresh observation after completion, including a lost
+reply. `Take` requires release. The model assumes an independent owner
+enforcing continuous
+inhibition and history, serialized writers, exact identities and reliable
+detection of lost proof. Weak fairness of `Progress` assumes enabled
+cleanup or refusal eventually runs. It guarantees settlement after the
+fence, which can mean blocked residue. It does not force publication,
+failure, or a successful retry. Pair writes, late native activity, parent
+changes and reply loss inside the abstract steps are covered separately
+in `scripts/test_source_withdrawal.py`. No service, revoke or Off is modeled.
+
+Use the pinned command above with module `SourceWithdrawal`, one fresh
+scratch metadir per config, OpenJDK 21.0.13.1, TLC 2.19 revision 5a47802,
+one worker, seed 1 and fingerprint polynomial 0.
+
+| Config | Exit | Generated / distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| withdraw-safety.cfg | 0 | 182 / 146 | 20 | Exclusive, Count, NoStale and Settles hold |
+| withdraw-success.cfg | 12 | 160 / 133 | 18 | Four results, verify, release and repeat |
+| withdraw-recovery.cfg | 12 | 176 / 144 | 20 | Cut after first result, recover, finish and repeat |
+| withdraw-residue.cfg | 12 | 21 / 20 | 6 | Cut after first unlink, three files and zero results |
+| withdraw-stale.cfg | 12 | 19 / 18 | 6 | With Recheck false, loss after Prepare allows stale unlink |
+
+The first three counterexamples violate deliberately negated witnesses.
+Only the last changes the model's recheck and violates `NoStale`.

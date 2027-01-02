@@ -1613,7 +1613,8 @@ directories that allow both 0700 and 0755 are the service-owned
 Only the same live, verified and authorized operation with a new empty-effect
 inventory can change intent to abandoned. Keep that pair so an old Enable
 capture cannot match restored absence. There is no offline retirement,
-adoption, repair or post-provision cleanup here. Keep release records separate.
+adoption, repair or cleanup of a serving installation here.
+Keep release records separate.
 
 **Private inert staging.** `_SourceStore.stage` holds both exclusive locks.
 The trusted caller must independently prove the same live launch and fresh
@@ -1635,10 +1636,13 @@ verification. Neither ownership lock prevents native jobs from queuing.
 These observations cannot make native state and publication atomic.
 
 Before creating a destination or writing any member, replace the intent and
-witness under CAS with `source-stage@1` in phase `staging` and its matching
-anchor. The root-only record (at most 4096 bytes) embeds the exact original
+witness under CAS with a `staging` record and its matching anchor.
+Unmonitored staging uses `source-stage@1`. Monitored staging uses
+`source-stage@2` from the first publication, as described below.
+The root-only record (at most 4096 bytes) embeds the exact original
 claim, tenant, issue time, service IDs, directory and input identities, and
-the four intended digests. It contains no bearer bytes. A pending entry,
+the four intended digests. It contains no bearer bytes. The 64-byte
+witness has a separate 1024-byte read limit. A pending entry,
 torn pair or either stage excludes abandonment and both new writers. Check
 the pair and inventory under the same locks. Only an absent or empty
 root-owned 0755 `/etc/happyranch` qualifies. Observe any creation through
@@ -1662,6 +1666,67 @@ interruption leaves the fence in place. Preserve the named residue. There
 is no replay, activation, trust initialization or serving path. The existing
 `source-intent` inspection result includes both stages. Unproved records
 remain `source-uncertain` when reached by inspection.
+
+**Private withdrawal before service authority.** Only the installed cleanup
+owner can select and independently authorize a failed setup. Its watcher
+must control starts, including socket activation, before any staging effect.
+It must persist a generation veto outside the busy store before waiting for
+writers, deny further forward verification, drain writers and hold exclusion
+through durable retirement. Contention leaves withdrawal pending. The
+installed producer, its supervision and actual inhibition are prerequisites
+for integration. No such caller is wired here. Without that owner,
+`_SourceStore.withdraw()` refuses. Neither an old stage nor a partial stage
+can be certified later.
+
+The monitored record retains the watch epoch and parent identity. Protected
+history binds the original claim, record and witness identities and bytes
+through each checkpoint. Require uninterrupted proof that no connector
+authority, trust, sidecar execution or persistent sidecar state ever
+existed. Independently check the matching package, fragments, links,
+accounts, paths, members and inactive services including the timer under
+both locks. Reject gaps, starts, jobs, restarts, processes, cgroups, UID
+holders, sockets or transports. Renew proof after delays and before
+effects. Native observations are sequential. The 4 MiB and four-second
+limits apply to each query, with no aggregate or NSS deadline.
+
+Keep source data reads and native queries outside the watcher's per-effect
+grant so a veto can persist during a stalled read. After those reads, the
+watcher must serialize each mutation, including history advancement, with
+the veto and any loss of authority. It must provide fresh evidence on
+entry and maintain inhibition and authority through the effect. Recheck
+the claim, epoch, checkpoint, source descriptor and literal names after
+waiting for the grant. A veto during a read leaves a pending publication
+unpublished. Lost history before unlink or terminal rename blocks that
+effect even if the protected checkpoint has already advanced.
+
+Only a complete monitored stage supplies the original four identities.
+Work backwards from the service copy through policy, sidecar and connector.
+For each file, witness `removing` with its identity before unlink. Check
+the pinned inode lost its link, sync the directory and verify fresh absence
+before witnessing `withdrawing` with the incremented count. Keep every
+identity. Resume only with matching protected history, pair, parents,
+original input and exact remaining prefix. Withdrawal and retired readback
+reconstruct the original inert bytes at their recorded issue time. They
+still check schema, artifacts, bindings, digests and agreement across files.
+Policy expiry alone cannot prevent cleanup or a repeat. Forward staging
+and staged readback still require a current policy.
+
+Retry an intact removal intent only while its member still exists.
+An unexplained absence, pending publication, torn pair or lost proof
+retains the fence. Report
+`partial_cleanup` with a redacted stage or member class.
+
+Even four witnessed results exclude new writers. Sync and verify the
+empty destination, then checkpoint the terminal pair in protected history
+while the pending witness still blocks admission. Repeat delayed checks
+before publishing the `retired` witness. A lost reply after publication
+allows fresh same-operation verification and sync without another unlink.
+Release readers must sync the state directory and recheck the pair before
+using that generation. Keep the pair to fence stale claims and require a
+fresh successor. Generation exhaustion at `2^63 − 1` blocks another source
+claim without wrapping. Preserve the original daemon, data, token, accounts,
+package, audit and unrelated files. This path cannot revoke, delete trust
+or report Turn off.
 
 Direct installer mutation, replacement, cleanup, system connector lifecycle,
 helper dispatch, recovery, renewal and publication all respect exclusion.
