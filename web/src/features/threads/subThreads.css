@@ -24,14 +24,23 @@
   }
 }
 
-/* Keep the title and actions visible when the setup body needs to scroll. */
-.discussion-setup {
+.discussion-stop, .discussion-keep { border-color: var(--color-border-strong); }
+.discussion-stop:hover, .discussion-keep:hover, .discussion-confirm header button:hover {
+  background: var(--color-surface-canvas);
+  color: var(--color-text-primary);
+}
+.discussion-confirm footer button:last-child:hover {
+  background: color-mix(in oklab, var(--color-danger), black 12%);
+}
+
+/* Keep the title and actions visible when the dialog body needs to scroll. */
+.discussion-confirm, .discussion-setup {
   color-scheme: light;
   width: calc(100% - 8 * var(--spacing));
   max-height: calc(100dvh - 8 * var(--spacing));
   box-shadow: var(--shadow-pasture-lg);
 }
-:root[data-theme="dark"] .discussion-setup { color-scheme: dark; }
+:root[data-theme="dark"] :is(.discussion-confirm, .discussion-setup) { color-scheme: dark; }
 .discussion-setup fieldset > label:hover { background-color: var(--color-surface-sunken); }
 .discussion-setup fieldset > label + label { margin-top: calc(1.5 * var(--spacing)); }
 .discussion-setup summary::-webkit-details-marker { display: none; }

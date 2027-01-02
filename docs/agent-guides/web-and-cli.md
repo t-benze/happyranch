@@ -6182,6 +6182,20 @@ withhold denied or unverified rows, reject late responses and unmount the
 section on a scope change. A version orders updates to a present row only.
 It cannot establish access or authorize a return.
 
+Stop requires a separate entry in the private `stops` map for that child
+and the exact integer version on display. Keep the same control object for
+one uninterrupted offer. Withdraw it on loss and supply a fresh object on
+reauthorization. Inspections alone and terminal rows never offer Stop.
+
+Keep discussing, Close and Escape dismiss only the confirmation and return
+focus to Stop. Moving the row or ignoring an older or duplicate inspection
+keeps the choice open. A newer version, replacement control or loss of Stop
+discards the choice and focuses Hide without losing the reader's place.
+A deliberate confirmation consumes that offer once and passes its child
+and version to the local recipient. The viewer waits for verified facts
+to show a stopped prefix, with no summary. The issuer remains responsible
+for continuous authorization, admission and receipt.
+
 The optional private launcher opens a blank question and unchecked
 invitees. Only a sole eligible lead is preselected. Choose a lead by
 permanent ID to review the permitted text and select from the invitees

@@ -107,6 +107,13 @@ function focusDiscussion(target: HTMLElement) {
   }
 }
 
+// The supplying owner keeps this object stable for one uninterrupted offer.
+// Inspection data alone never enables Stop.
+type StopControl = {
+  readonly version: number;
+  readonly confirm: (child: string, version: number) => void;
+};
+
 type Views = readonly Discussion[] | 'loading' | 'error' | 'unavailable' | 'denied';
 
 /**
@@ -114,8 +121,9 @@ type Views = readonly Discussion[] | 'loading' | 'error' | 'unavailable' | 'deni
  * for one uninterrupted scope. It must drop unverified rows, reject late
  * returns and unmount the section on scope change, even for the same child.
  */
-export function SubThreads({ views, subject, setup }: {
+export function SubThreads({ views, subject, setup, stops }: {
   views: Views;
+  stops?: ReadonlyMap<string, StopControl>;
   subject: string;
   setup?: { source: SetupSource; latest: number };
 }) {
@@ -124,6 +132,16 @@ export function SubThreads({ views, subject, setup }: {
   const restore = useCallback(() => {
     if (heading.current) focusDiscussion(heading.current);
   }, []);
+  // Radix normally restores focus after unmount. If a row disappears with
+  // its viewer, return to the section in this commit, before the next input.
+  const active = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (active.current && !active.current.isConnected) {
+      active.current = null;
+      if (document.activeElement === document.body) restore();
+    }
+  });
+
   const rows = typeof views === 'string' ? [] : views;
   return (
     <section className="min-w-0 shrink-0">
@@ -136,9 +154,15 @@ export function SubThreads({ views, subject, setup }: {
       {views === 'unavailable' && <p className="text-body-sm text-text-muted">{t('threads.view.unavailable')}</p>}
       {views === 'denied' && <p className="text-body-sm text-text-secondary leading-4.5">{t('threads.view.denied')}</p>}
       {rows.length > 0 && (
-        <div className="-mx-1 mt-1 -mb-1 flex flex-col gap-1.5 p-1 discussion-list md:max-h-73.5 md:overflow-auto any-pointer-coarse:max-h-none any-pointer-coarse:overflow-visible" aria-live="polite">
+        <div
+          onKeyDownCapture={event => {
+            // A held key can outlive a dialog and land on another button.
+            if (event.repeat && event.target instanceof HTMLButtonElement
+              && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+          }}
+          className="-mx-1 mt-1 -mb-1 flex flex-col gap-1.5 p-1 discussion-list md:max-h-73.5 md:overflow-auto any-pointer-coarse:max-h-none any-pointer-coarse:overflow-visible" aria-live="polite">
           {rows.map(row => (
-            <DiscussionRow key={row.child} incoming={row} subject={subject} restore={restore} />
+            <DiscussionRow key={row.child} incoming={row} control={stops?.get(row.child)} active={active} subject={subject} restore={restore} />
           ))}
         </div>
       )}
@@ -146,9 +170,15 @@ export function SubThreads({ views, subject, setup }: {
   );
 }
 
-type RowProps = { incoming: Discussion; subject: string; restore: () => void };
+type RowProps = {
+  incoming: Discussion;
+  control?: StopControl;
+  active: { current: HTMLButtonElement | null };
+  subject: string;
+  restore: () => void;
+};
 
-function DiscussionRow({ incoming, subject, restore }: RowProps) {
+function DiscussionRow({ incoming, control, active, subject, restore }: RowProps) {
   const { t } = useTranslation();
   // A version orders updates only while this keyed row is present. A
   // committed result and a stopped prefix are both final.
@@ -157,8 +187,16 @@ function DiscussionRow({ incoming, subject, restore }: RowProps) {
   const finished = row.phase === 'finished' || row.phase === 'unresolved';
   if (!stopped && !finished && incoming.version > row.version) setRow(incoming);
 
-  const [open, setOpen] = useState(false);
+  const [consumed, setConsumed] = useState<StopControl>();
+  const stop = !finished && !stopped && control && control !== consumed
+    && Number.isSafeInteger(row.version) && control.version === row.version ? control : undefined;
+
+  const [open, setVisible] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  function setOpen(next: boolean) {
+    active.current = next ? opener.current : null;
+    setVisible(next);
+  }
   const position = useRef<number | null>(null); // null follows the end
   useLayoutEffect(() => {
     const button = opener.current;
@@ -196,14 +234,17 @@ function DiscussionRow({ incoming, subject, restore }: RowProps) {
       {open && (
         <DiscussionViewer
           row={row}
+          stop={stop}
+          consume={setConsumed}
           subject={subject}
           status={status}
           label={label}
           notice={stopped || row.reason ? outcome : ''}
           position={position}
           restore={() => {
+            if (document.activeElement !== document.body) return;
             if (opener.current?.isConnected) focusDiscussion(opener.current);
-            else if (document.activeElement === document.body) restore();
+            else restore();
           }}
         />
       )}
@@ -211,8 +252,10 @@ function DiscussionRow({ incoming, subject, restore }: RowProps) {
   );
 }
 
-function DiscussionViewer({ row, subject, status, label, notice, position, restore }: {
+function DiscussionViewer({ row, stop, consume, subject, status, label, notice, position, restore }: {
   row: Discussion;
+  stop?: StopControl;
+  consume: (control: StopControl) => void;
   subject: string;
   status: string;
   label: string;
@@ -223,6 +266,25 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
   const { t, locale } = useTranslation();
   const factsId = useId();
   const hide = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [prompt, setPrompt] = useState<StopControl>();
+  // Discard the old choice in the accepting render, even for an identical
+  // transcript. A later offer cannot restore a dismissed confirmation.
+  if (prompt && prompt !== stop) setPrompt(undefined);
+
+  const previous = useRef(prompt);
+  const offered = useRef(stop);
+  useLayoutEffect(() => {
+    if (previous.current && !prompt) {
+      const target = previous.current === stop ? trigger : hide;
+      target.current?.focus({ preventScroll: true });
+    } else if (offered.current && !stop && document.activeElement === document.body) {
+      hide.current?.focus({ preventScroll: true });
+    }
+    previous.current = prompt;
+    offered.current = stop;
+  }, [prompt, stop]);
+
   const feed = useRef<HTMLElement>(null);
   const [details, setDetails] = useState(false);
   const [behind, setBehind] = useState(position.current !== null);
@@ -273,6 +335,13 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
               {row.question}
             </DialogTitle>
             <div data-area="actions" className="flex gap-1">
+              {stop && (
+                <Button type="button" ref={trigger} aria-haspopup="dialog" variant="secondary"
+                  className={'discussion-stop text-danger min-h-11 gap-1.5! px-2.25! py-1.5! sm:px-3.5! sm:py-2! ' + stopFocus}
+                  onClick={() => setPrompt(stop)}>
+                  {t('threads.stop.open')}
+                </Button>
+              )}
               <DialogClose asChild>
                 <Button
                   ref={hide}
@@ -346,8 +415,77 @@ function DiscussionViewer({ row, subject, status, label, notice, position, resto
             </button>
           ) : <span>{summary ? t('threads.view.included') : notice || t('threads.view.running')}</span>}
         </footer>
+        {prompt && (
+          <StopConfirmation
+            cancel={() => setPrompt(undefined)}
+            confirm={() => {
+              consume(prompt);
+              prompt.confirm(row.child, prompt.version);
+            }}
+          />
+        )}
       </DialogSurface>
     </DialogPortal>
+  );
+}
+
+const stopFocus = 'transition-none focus-visible:outline-solid focus-visible:outline-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:ring-0 focus-visible:ring-offset-0';
+
+function StopConfirmation({ cancel, confirm }: { cancel: () => void; confirm: () => void }) {
+  const { t } = useTranslation();
+  const warning = useId();
+  const accepted = useRef(false);
+  const keep = useRef<HTMLButtonElement>(null);
+  const action = 'min-h-11 gap-1.5! px-2.5! py-1.5! sm:min-h-9.5 sm:px-3.5! sm:py-2! ' + stopFocus;
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
+      <DialogPortal>
+        <DialogOverlay className="motion-reduce:animate-none" />
+        <DialogSurface aria-modal="true" aria-describedby={warning}
+          className="discussion-confirm bg-surface-overlay text-text-primary border-border-default text-body fixed inset-0 z-50 m-auto flex h-fit max-w-lg flex-col overflow-hidden rounded-lg border font-sans wrap-anywhere"
+          onOpenAutoFocus={event => { event.preventDefault(); keep.current?.focus({ preventScroll: true }); }}
+          onCloseAutoFocus={event => event.preventDefault()}
+          onTouchStartCapture={event => {
+            // A tap can generate a click on the page underneath a removed
+            // prompt. Touchend still goes to its original (detached) target.
+            const target = event.target;
+            if (!(target instanceof Element)) return;
+            const finish = (end: Event) => {
+              target.removeEventListener('touchend', finish);
+              target.removeEventListener('touchcancel', finish);
+              if (!target.isConnected) end.preventDefault();
+            };
+            target.addEventListener('touchend', finish, { passive: false });
+            target.addEventListener('touchcancel', finish);
+          }}
+          onKeyDown={event => event.stopPropagation()}>
+          <header className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2 pb-2 pl-4 sm:pt-4 sm:pr-3 sm:pb-2.5 sm:pl-6">
+            <DialogTitle className="font-sans text-base leading-6 font-semibold tracking-normal">{t('threads.stop.title')}</DialogTitle>
+            <DialogClose asChild>
+              <Button type="button" variant="ghost" aria-label={t('common.close')} className={'size-9 min-h-9.5 gap-1.5! p-1.5! ' + stopFocus}>
+                <X className="size-4.25!" strokeWidth={1.8} aria-hidden="true" />
+              </Button>
+            </DialogClose>
+          </header>
+          <section id={warning} className="min-h-0 overflow-auto overscroll-contain px-4 pb-3.5 sm:px-6 sm:pb-5">
+            {t('threads.stop.warning')}
+          </section>
+          <footer className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-5.5">
+            <div className="flex flex-wrap justify-end gap-1 sm:gap-2">
+              <DialogClose asChild>
+                <Button ref={keep} type="button" variant="secondary" className={'discussion-keep ' + action}>{t('threads.stop.keep')}</Button>
+              </DialogClose>
+              <Button type="button" variant="destructive" className={action} onClick={() => {
+                if (accepted.current) return;
+                accepted.current = true;
+                confirm();
+              }}>{t('threads.stop.confirm')}</Button>
+            </div>
+          </footer>
+        </DialogSurface>
+      </DialogPortal>
+    </Dialog>
   );
 }
 
