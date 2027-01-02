@@ -35,7 +35,7 @@ function okCapacity<T>(data: T, revision: string): CapacityQueryLike<T> {
     isLoading: false,
     isError: false,
     error: null,
-    refetch: () => Promise.resolve(data),
+    refetch: () => Promise.resolve({ status: 'success', data }),
     isFetching: false,
     observation: {
       issuedSeq: 1,
@@ -114,6 +114,7 @@ const NEXT_WAKES_FIXTURE: NextWakesResponse = {
 };
 
 const DAEMON_CAPACITY_FIXTURE: DaemonCapacitySnapshot = {
+  live_apply_supported: false,
   running_at_daemon_start: { queue_workers: 6, host_global_session_cap: 13 },
   running_provenance: 'Resolved when the HappyRanch service started',
   persisted_yaml: { queue_workers: null, host_global_session_cap: null },

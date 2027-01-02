@@ -1565,20 +1565,82 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   // @w2c-end:executors
 
   // --- W2c: settings/capacity (anchor; keys go below) ---
-  'settings.capacity.field.queue_workers': '任务会话上限',
-  'settings.capacity.field.host_global_session_cap': '受监管会话总上限',
-  'settings.capacity.fieldJoiner': '和',
-  'settings.capacity.consequence.below':
-    '会话总上限（{cap}）低于工作槽位总数（{total}）。需求较高时，部分会话可能需要等待。你仍可保存此设置。',
-  'settings.capacity.consequence.above':
-    '会话总上限（{cap}）高于工作槽位总数（{total}）。仅提高此上限不会增加工作槽位。',
-  'settings.capacity.consequence.aligned':
-    '这些上限一致。HappyRanch 或服务提供方的其他限制仍可能减少并发工作量。',
-  'settings.capacity.notSetInFile': '未明确保存',
-  'settings.capacity.guidance.queue_workers':
-    '建议起始范围：{low}–{high}。请根据任务等待时间调整。这只是建议，并非必须遵守的范围。',
-  'settings.capacity.guidance.host_global_session_cap':
-    '建议起始范围：{low}–{high}。此范围适用于 HappyRanch 受监管会话，而不是本机上的所有进程。该范围不会被强制执行。',
+  'settings.capacity.field.queue_workers': "同时运行的任务数",
+  'settings.capacity.field.host_global_session_cap': "会话总数",
+  'settings.capacity.increase': "{field}加一",
+  'settings.capacity.decrease': "{field}减一",
+  'settings.capacity.workersHelp': "增加同时运行的任务或减轻负载。",
+  'settings.capacity.capHelp': "任务和其他活动共用此上限。",
+  'settings.capacity.intro': "选择「{apply}」后，两项上限同时生效。无需重启。正在运行的工作会继续完成。",
+  'settings.capacity.current': "生效中 · {value}",
+  'settings.capacity.preview': "应用后 · ",
+  'settings.capacity.fit': {"other": "最多可同时运行 {count} 个任务。"},
+  'settings.capacity.ready': "有足够的就绪任务时，{fit}",
+  'settings.capacity.limited': {"other": "只能容纳 {count} 个任务。"},
+  'settings.capacity.others': {"other": "共 {count} 个会话，其他活动占用 {others} 个。"},
+  'settings.capacity.suggest': {"other": "总数设为 {needed} 可容纳 {count} 个。"},
+  'settings.capacity.wait': {"other": "或等其他 {count} 个会话结束。"},
+  'settings.capacity.running': {"other": "正在运行 {count} 个会话。"},
+  'settings.capacity.drain': "这些会话都会继续完成。运行数降至 {below} 个或更少时，才可启动新会话。",
+  'settings.capacity.full': "目前没有空位。运行数降至 {below} 个或更少时，才可启动新会话。",
+  'settings.capacity.runningTasks': {"other": "正在运行的 {count} 个任务都会继续完成。"},
+  'settings.capacity.taskDrain': "任务数降至 {below} 个或更少时，才可启动新任务。",
+  'settings.capacity.otherRoom': "其他会话仍可启动。",
+  'settings.capacity.room': "还可启动 1 个会话。",
+  'settings.capacity.taskRoom': "还可启动 1 个任务。",
+  'settings.capacity.fifo': "排队顺序不变。",
+  'settings.capacity.unavailable': "当前用量不可用。请重新查看用量，了解能同时运行多少个任务。",
+  'settings.capacity.safety': "安全上限 · {cap}。当前有效上限 · {effective}。{reason}",
+  'settings.capacity.effective': "当前有效上限 · {effective}。{reason}",
+  'settings.capacity.loading': "正在加载容量设置…",
+  'settings.capacity.loadError': "无法加载容量设置。",
+  'settings.capacity.retry': "重试",
+  'settings.capacity.readonly': "仅可查看。请联系有编辑权限的人员修改上限。",
+  'settings.capacity.legacy': "此版本不支持即时应用更改。请先检查服务版本。",
+  'settings.capacity.override': "环境变量覆盖了配置文件。请先联系主机管理员核对设置。",
+  'settings.capacity.file': "文件中的值",
+  'settings.capacity.active': "当前生效",
+  'settings.capacity.base': '编辑前',
+  'settings.capacity.submitted': '已提交',
+  'settings.capacity.saved': "已保存",
+  'settings.capacity.draft': "你的草稿",
+  'settings.capacity.pending': "之前的更改尚未生效",
+  'settings.capacity.pendingHint': "调整任一上限都会同时改写两项已保存的值。请先核对。",
+  'settings.capacity.activate': "采用已保存的值",
+  'settings.capacity.replace': "用草稿替换两项",
+  'settings.capacity.ackActivate': "我确认两项已保存的上限将对所有组织生效。",
+  'settings.capacity.ackReplace': "我确认将替换所有组织的两项已保存上限。",
+  'settings.capacity.pendingPair': "{workers} 个任务 · 共 {cap} 个会话",
+  'settings.capacity.occupied': {"other": "其他活动占用 {others}/{count} 个会话。"},
+  'settings.capacity.pair': "{workersLabel} {workers} · {capLabel} {cap}",
+  'settings.capacity.review': "核对已保存的值",
+  'settings.capacity.keep': "保留我的草稿",
+  'settings.capacity.replaceDraft': "替换草稿",
+  'settings.capacity.reviewHelp': "保留草稿时，只有未修改的上限会更新。替换草稿会改用下次启动的两项上限，并清空变更原因。两种操作都不会应用更改。",
+  'settings.capacity.limit': "上限",
+  'settings.capacity.draftReason': "草稿中的变更原因",
+  'settings.capacity.reason.label': "变更原因",
+  'settings.capacity.required': "（必填）",
+  'settings.capacity.reason.placeholder': "为什么要调整上限？",
+  'settings.capacity.audit': "原因发往 {org}。令牌无法核实身份，变更前后审计都可能失败。",
+  'settings.capacity.unsent': "保存失败，未发送请求。草稿已保留，请重试。",
+  'settings.capacity.reviewLimits': '核对上限',
+  'settings.capacity.resolved': "下次启动",
+  'settings.capacity.save': "应用更改",
+  'settings.capacity.saving': "正在应用更改并核对两项上限…",
+  'settings.capacity.discard': "取消",
+  'settings.capacity.refreshUsage': "刷新当前用量",
+  'settings.capacity.refresh': "刷新",
+  'settings.capacity.success': "已生效并保存",
+  'settings.capacity.newer': "之后的修改仍为草稿。",
+  'settings.capacity.check': "核对两项上限",
+  'settings.capacity.unknownOutcome': "结果未知。尚未确认生效值和已保存的值。请先核对再重试。",
+  'settings.capacity.checked': "这些是当前值，无法据此确认之前的请求是否成功。",
+  'settings.capacity.conflict': "其他人已更改容量。请先核对最新值，再决定如何处理。",
+  'settings.capacity.recovered': "已恢复草稿。请先核对两项上限，再应用更改。",
+  'settings.capacity.memory': "请保持页面打开。重新加载可能会丢失修改。",
+  'settings.capacity.lastKnown': "上次读取的上限",
+  'settings.capacity.notSetInFile': '未设置',
   'settings.capacity.receipt': '值接收于 {time}（你的设备时间）',
   'settings.capacity.numeric.blank': '{field}为必填项。',
   'settings.capacity.numeric.grammar': '{field}必须是大于零的整数，并以普通数字书写。',
@@ -1589,12 +1651,9 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'settings.capacity.refreshFailed': '无法刷新，因此当前值未经验证。',
   'settings.capacity.readBlockedSave':
     'HappyRanch 无法确认当前保存的版本，因此未发送任何内容。请刷新这些值后再保存。',
-  'settings.capacity.unknownOutcome':
-    'HappyRanch 无法确认保存是否完成。你的编辑仍保留在此处。请重新连接，检查已保存的值后再重试。',
   'settings.capacity.artifact.present': '仍有临时保存文件。清理前请让管理员检查。',
   'settings.capacity.artifact.unknown': 'HappyRanch 无法确定是否仍有临时保存文件。清理前请让管理员检查配置存储。',
   'settings.capacity.error.unauthorized': '保存这些设置需要有效的守护进程访问令牌。此请求未更改任何值。',
-  'settings.capacity.error.confirmOverride': '保存前请确认环境覆盖。',
   'settings.capacity.error.rejectedValues':
     '守护进程拒绝了这些值。{workersLabel}和{capLabel}都必须是大于零的整数，且原因不能为空。',
   'settings.capacity.error.ifMatch':
@@ -1603,139 +1662,15 @@ export const zhCN: Record<MessageKey, MessageValue> = {
     'HappyRanch 无法创建所需的更改记录，因此此请求未更改配置。',
   'settings.capacity.error.configWriteFailed': 'HappyRanch 无法写入配置。此请求未保存新值。',
   'settings.capacity.error.publicationUncertain':
-    'HappyRanch 已替换配置文件，但无法完成保存验证或清理。请勿假定下次启动会使用新值。重试前请检查已保存的值。',
-  'settings.capacity.ackReset': '环境覆盖已更改；保存前请重新确认。',
-  'settings.capacity.writeLocked':
-    '再次保存前请查看最新保存的值。你可以基于最新版本保留编辑，也可以放弃编辑并使用最新保存的值。',
+    '配置文件已替换，但无法确认更改是否生效。请先核对生效值和已保存的值，再重试。',
   'settings.capacity.reasonRequired': '更改原因为必填项。',
   'settings.capacity.reasonTooLong': '更改原因不得超过 {max} 个字符。',
-  'settings.capacity.checkFields': '保存前请检查高亮的字段。未发送任何内容。',
-  'settings.capacity.conflict.representation':
-    '最新保存的值超出了此编辑器可精确表示的范围。',
-  'settings.capacity.conflict.unreadable': '无法读取最新保存的值。',
-  'settings.capacity.conflict.changed': '已保存的设置在别处发生了更改。你的编辑仍保留在此处。',
   'settings.capacity.title': '容量',
-  'settings.capacity.description':
-    '设置 HappyRanch 启动和允许工作会话时使用的上限。保存不会改变正在运行的工作；HappyRanch 服务下次启动时才会考虑新值。',
-  'settings.capacity.pill.allOrgs': '所有组织',
-  'settings.capacity.pill.restartRequired': '不应用于运行中的会话',
-  'settings.capacity.bearer':
-    '需要守护进程访问令牌。HappyRanch 无法将该令牌关联到经过验证的个人。这些设置会影响所有组织。',
-  'settings.capacity.loading': '正在加载守护进程容量…',
-  'settings.capacity.loadError': '无法加载守护进程容量。未显示任何值。{detail}',
-  'settings.capacity.initialRepresentation':
-    '容量值超出了此编辑器可精确表示的范围。未显示任何值，编辑不可用。',
-  'settings.capacity.latestRepresentation':
-    '最新容量值超出了此编辑器可精确表示的范围。基于此次读取无法编辑。',
-  'settings.capacity.lastKnownPointer': '先前接收的值显示在下方“最近已知”中。',
-  'settings.capacity.editingUnavailableRead': '基于此次读取无法编辑。',
-  'settings.capacity.refreshFailedKept':
-    '你的草稿、原因和确认均已保留。在成功读取并确认已保存的修订版本之前，保存被阻止。',
-  'settings.capacity.running.noteLastKnown':
-    '——先前接收的值；最新刷新未确认这些值',
-  'settings.capacity.running.noteObserved': '——从运行中的服务观测；保存不会改变这些值',
-  'settings.capacity.running.lastKnown': '最近已知',
-  'settings.capacity.running.now': '当前生效的上限',
-  'settings.capacity.card.workersLabel': '启动时的任务会话容量',
-  'settings.capacity.card.workersDescription': 'HappyRanch 启动时设置的任务会话容量。所有组织共享；这不是当前运行会话数。',
-  'settings.capacity.card.capLabel': '当前生效的受监管会话总上限',
-  'settings.capacity.card.unavailable': '不可用',
-  'settings.capacity.card.capUnavailableDescription':
-    '不可用——{reason}。无法从此页面验证已保存值的运行时效果。',
-  'settings.capacity.card.capDescription':
-    'HappyRanch 同时允许的受监管会话最大数量。这是上限，不是正在使用或可用的会话数。',
-  'settings.capacity.effectiveDiffers':
-    '启动时配置：{startup}。当前生效上限：{effective}。{reason} 这些都是上限，不是正在使用或可用的会话数。',
-  'settings.capacity.table.title': '当前和已保存的上限',
-  'settings.capacity.table.setting': '设置',
-  'settings.capacity.table.running': '自启动以来生效',
-  'settings.capacity.table.saved': '已保存的配置',
-  'settings.capacity.table.next': '下次启动后的预期值',
-  'settings.capacity.table.note':
-    '预计下次启动值为尽力估算，基于此守护进程观测到的配置，并假设环境和工作者拓扑不变。这不是保证。',
-  'settings.capacity.restartPending': '已保存的更改需要重启',
-  'settings.capacity.noRestartPending': '已保存值与运行值一致',
-  'settings.capacity.restartPendingNote':
-    '已保存的值与当前生效值不同。保存不会把它应用到运行中的会话，而且此页面无法重启 HappyRanch。',
-  'settings.capacity.runningMatches':
-    '已保存值与启动时运行值一致。这只能确认数值相等，不能说明它们何时或为何变得相等。',
-  'settings.capacity.change.title': '更改已保存的设置',
-  'settings.capacity.workersHelp':
-    'HappyRanch 在所有组织中可同时运行的任务会话最大数量。HappyRanch 或服务提供方的其他限制可能会减少实际运行数量。',
-  'settings.capacity.capHelp':
-    '任务、线程、梦境、唤醒和计划工作的会话总数上限。它不会限制机器上的所有进程，也不包括作业进程。',
-  'settings.capacity.draft.changes': '你的编辑与已保存的值不同',
-  'settings.capacity.draft.matches': '你的输入与已保存的值一致',
-  'settings.capacity.draft.capLabel': '会话总上限',
-  'settings.capacity.draft.poolTotal': '工作槽位总数',
-  'settings.capacity.draft.poolBreakdown': '{task} 个任务槽位 + {other} 个其他工作槽位',
-  'settings.capacity.draft.poolRepresentation':
-    '工作槽位总数超出了此编辑器可精确表示的范围。',
-  'settings.capacity.rationaleOnly': '这些值与已保存的文件相同；只有原因不同。',
-  'settings.capacity.reason.label': '更改原因',
-  'settings.capacity.reason.limitReached': '——已达上限',
-  'settings.capacity.reason.help': '简要说明你为何要更改这些上限。你的原因会随保存请求一起发送。',
-  'settings.capacity.reason.placeholder': '例如：新增第二个团队后队列延迟增加；提高任务槽位。',
-  'settings.capacity.override.heading': '环境设置会覆盖已保存的值',
-  'settings.capacity.override.shadowed': {
-    other: '{fields}由环境设置。',
-  },
-  'settings.capacity.override.preview':
-    '使用此草稿的预计下次启动值：{workersLabel} {workers}，{capLabel} {cap}。假设环境和工作者拓扑不变。',
-  'settings.capacity.override.noPreview':
-    '无法基于当前读取预览预计的下次启动值。你的确认将按输入保留。',
-  'settings.capacity.override.ack':
-    '我了解重启后，环境设置仍会覆盖已保存的值。',
-  'settings.capacity.save': '保存到下次启动',
-  'settings.capacity.saving': '正在保存…',
-  'settings.capacity.discard': '放弃草稿',
-  'settings.capacity.refresh': '刷新容量值',
-  'settings.capacity.unsaved': '有未保存的更改。如果离开或重新加载，这些编辑将会丢失。',
-  'settings.capacity.outcome.saving': '正在保存到下次启动…',
-  'settings.capacity.outcome.savedPending': '已保存到下次启动。当前生效的上限没有改变。',
-  'settings.capacity.outcome.savedNoPending': '已保存。这些值已与当前生效的上限一致。',
-  'settings.capacity.outcome.overridden': {
-    other: '环境设置优先：{fields}将继续使用环境值。下次启动后的预期值：{workersLabel} {workers}，{capLabel} {cap}。',
-  },
-  'settings.capacity.submitted': '上次保存尝试使用配置版本 {revision} 发送了 {workersLabel} {workers} 和 {capLabel} {cap}。',
-  'settings.capacity.draftHeld':
-    '此后你已将字段改为 {workersLabel} {workers}，{capLabel} {cap}。这些编辑不属于上次保存尝试。',
-  'settings.capacity.checkSaved': '检查已保存的值',
-  'settings.capacity.conflictUnusableSuffix':
-    '无法读取最新保存的值，因此更新选项不可用。请先成功刷新再保存。',
-  'settings.capacity.changedElsewhere': '配置已在别处更改。',
-  'settings.capacity.compare.acceptedBase': '你开始时的版本',
-  'settings.capacity.compare.yourDraft': '你的编辑',
-  'settings.capacity.compare.currentlySaved': '当前已保存',
-  'settings.capacity.compare.pair': '{workersLabel} {workers}，{capLabel} {cap}',
-  'settings.capacity.compare.couldNotBeRead': '无法读取',
-  'settings.capacity.rebase': '保留我的编辑并使用最新保存版本',
-  'settings.capacity.acceptLatest': '放弃我的编辑并使用最新保存版本',
-  'settings.capacity.details.summary': '容量详情',
-  'settings.capacity.details.configurationKeys': '配置键',
-  'settings.capacity.details.producerEnvelope': '工作槽位总数',
-  'settings.capacity.details.producerComponents': '工作槽位明细',
-  'settings.capacity.details.componentsValue':
-    '任务 {task} · 线程 {thread} · 梦境 {dream} · 唤醒 {wake} · 计划 {schedule}',
-  'settings.capacity.details.runningProvenance': '运行值的来源',
-  'settings.capacity.details.revision': '配置版本',
-  'settings.capacity.details.audit': '更改记录',
-  'settings.capacity.details.auditBody':
-    '你的原因会随保存请求一起发送。审计日志记录组织和守护进程访问令牌，而不是经过验证的个人。此页面无法保证每次失败或结果不确定的保存都会生成完整的审计条目。',
   'settings.capacity.dialog.title': '放弃未保存的容量更改？',
   'settings.capacity.dialog.description':
     '你的草稿尚未保存。留在此页继续编辑，或放弃草稿并继续导航。',
   'settings.capacity.dialog.stay': '留在此页',
   'settings.capacity.dialog.discardContinue': '放弃并继续',
-  'settings.capacity.headline.notSet':
-    '这些值未被明确保存，因此与下方显示的任何明确值都不相等。',
-  'settings.capacity.headline.matchesSubmitted':
-    '当前保存的值与上次保存尝试一致（{workers} / {cap}）。这不能证明该尝试导致了此更改。',
-  'settings.capacity.headline.matchesDraft':
-    '当前保存的值与你当前的编辑一致（{draftWorkers} / {draftCap}），但与上次保存尝试（{workers} / {cap}）不同。此比较不能确认其中任何一个是由你的请求保存的。',
-  'settings.capacity.headline.unchanged':
-    '已保存的值仍与你开始时的版本一致。HappyRanch 仍无法确认保存尝试的结果。',
-  'settings.capacity.headline.differs': '已保存的值仍与你提交的值不同。',
   // @w2c-end:capacity
 
   // --- W3a: shared thread error mapping (lib/threadErrors) ---------------
