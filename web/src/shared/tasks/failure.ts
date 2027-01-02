@@ -10,10 +10,19 @@ export function codexFailureDetail(value: unknown): string | null {
 
 export function taskFailureNote(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || !value.trim()) return fallback;
+  // _carrier_fail_immediate copies the entire leaf note after its provenance.
+  const marker = '; causal_reason=';
+  let start = 0;
+  while (value.startsWith('carrier chain leg ', start)) {
+    const boundary = value.indexOf(marker, start);
+    if (boundary < 0) break;
+    start = boundary + marker.length;
+  }
+  const reason = value.slice(start);
   // Legacy session previews have no reliable provider attribution. Preserve
   // unrelated failure notes, including ordinary authored task results.
-  if (/^\s*(agent session failed|cyber_policy|Codex exit)/i.test(value)) {
-    return codexFailureDetail(value) ?? fallback;
+  if (/^\s*(agent session failed|cyber_policy|Codex exit)/i.test(reason)) {
+    return value.slice(0, start) + (codexFailureDetail(reason) ?? fallback);
   }
   return value;
 }

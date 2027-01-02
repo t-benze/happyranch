@@ -640,11 +640,13 @@ def _codex_task_code(stdout: str) -> str | None:
         return json.loads(line, object_pairs_hook=unique, parse_constant=invalid)
 
     try:
-        for line in reversed(stdout.split("\n")):
-            if not line.strip(" \t\r"):
-                continue
-            if "\r" in line.removesuffix("\r"):
+        for index, line in enumerate(reversed(stdout.split("\n"))):
+            if index:  # Only a record followed by LF can end in CRLF.
+                line = line.removesuffix("\r")
+            if "\r" in line:
                 return None
+            if not line.strip(" \t"):
+                continue
             event = decode(line)
             if not isinstance(event, dict) or event.get("type") not in ("turn.failed", "turn.completed"):
                 continue
@@ -1513,7 +1515,19 @@ def _run_command(
         _record_communicate_deadline(on_deadline, sid, proc.pid, communicate_timeout)
         try:
             binary = provider == "codex" and not getattr(proc, "text_mode", True)
-            if binary:
+            if provider == "codex" and getattr(proc, "text_mode", False):
+                # Both task launch paths require text pipes. On POSIX communicate
+                # reads the descriptors directly and translates newlines afterwards.
+                # Defer that translation without replacing the supervisor's pipes.
+                stdin = input_text.encode(proc.stdin.encoding, proc.stdin.errors) if input_text is not None else None
+                proc.universal_newlines = False
+                try:
+                    stdout, stderr = proc.communicate(input=stdin, timeout=communicate_timeout)
+                finally:
+                    proc.universal_newlines = True
+                stdout = stdout.decode(proc.stdout.encoding, proc.stdout.errors)
+                stderr = stderr.decode(proc.stderr.encoding, proc.stderr.errors)
+            elif binary:
                 encoding = locale.getpreferredencoding(False)
                 stdin = input_text.encode(encoding) if input_text is not None else None
                 stdout, stderr = proc.communicate(input=stdin, timeout=communicate_timeout)
@@ -1561,12 +1575,12 @@ def _run_command(
                 thread_owner.direct_terminal()
         full_stdout = stdout or ""
         full_stderr = stderr or ""
-        if binary:
+        if provider == "codex":
             # Match Popen's universal newlines for every existing stream consumer.
             full_stdout = full_stdout.replace("\r\n", "\n").replace("\r", "\n")
             full_stderr = full_stderr.replace("\r\n", "\n").replace("\r", "\n")
         codex_thread_error = (
-            _codex_thread_error(stdout or "", full_stderr)
+            _codex_thread_error(stdout if binary else full_stdout, full_stderr)
             if provider == "codex" and proc.returncode != 0 else None
         )
         codex_task_code = _codex_task_code(stdout or "") if provider == "codex" and proc.returncode != 0 else None

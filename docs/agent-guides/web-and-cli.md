@@ -3231,7 +3231,10 @@ language defaulting; W5b supersedes the unset/invalid-English default.
 For a failed leg, the step row checks the complete summary before folding
 whitespace. The row and its tooltip use the same failure diagnostic
 or localized failure label for missing or unsafe session details. A completed
-leg keeps its result even when its carrier failed. Stored history is unchanged.
+leg keeps its result even when its carrier failed. Task alerts, recursive
+recall and human `happyranch details` preserve the carrier's causal fields
+and check the entire `causal_reason` just like the failed leaf note, before
+shortening or expanding it. Stored history and `details --json` are unchanged.
 
 **Workflow chain timeline removed (THR-358).** Task detail no longer renders the 'Workflow chain — step N of M' timeline section for any task (roots with an active then-chain, fan-out/retry carriers or others). Display-only: the API `active_chain` field, `happyranch tasks show` chain output and orchestration are unchanged, and Task detail still reads the chain query for the escalation banner, fan-out band, job waits and lineage links.
 

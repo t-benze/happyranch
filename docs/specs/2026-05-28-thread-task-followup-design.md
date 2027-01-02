@@ -135,8 +135,10 @@ The renderers in `src/infrastructure/thread_store.py` and `src/daemon/thread_for
 
 For a failed task the transcript, CLI forward and initial Web chip show the
 [closed Codex diagnostic](../agent-guides/contracts/observability.md) after
-the task label and before annotations. Validate the entire summary before
-display. Unknown and legacy raw summaries keep the generic failure label.
+the task label and before annotations. Only a physical stdout JSONL record
+can supply the code. A bare carriage return does not separate records.
+Validate the entire summary before display. Unknown and legacy raw
+summaries keep the generic failure label.
 Cancellation also uses `task_failed` and never adds a provider diagnosis.
 Keep existing links, cancellation and revisit annotations and stored rows.
 

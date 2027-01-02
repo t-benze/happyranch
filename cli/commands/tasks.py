@@ -16,6 +16,7 @@ from cli.client.client import DaemonNotRunning, DaemonStateInconsistent, OpcClie
 from runtime.infrastructure.db.task_reconciliation import (
     ReconciliationError, ReconciliationResponse, identifier, request_body, require, strict_json,
 )
+from runtime.orchestrator.task_failure import task_failure_note
 
 
 def _lineage_response(response: httpx.Response) -> None:
@@ -744,7 +745,8 @@ def cmd_details(args: argparse.Namespace) -> None:
         if escalation_reason.get("secondary"):
             print(f"Automatic escalation: {escalation_reason['secondary']}")
     elif task.get("note"):
-        print(f"Note:       {task['note']}")
+        note = task_failure_note(task["note"]) if task["status"] == "failed" else task["note"]
+        print(f"Note:       {note}")
     if body.get("results"):
         print(f"\nResults ({len(body['results'])}):")
         full = getattr(args, "full", False)

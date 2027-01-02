@@ -86,14 +86,17 @@ metrics and readiness use current state; history permits an empty store.
 **Failure diagnostics (THR-220).** Failed thread-invocation audits retain capped raw stdout/stderr tails as additive payload keys. For failed Codex thread turns with a nonzero exit and no callback, the timeline [prefers the masked `turn.failed` message](../features-and-invariants.md#thread-agent-session-resume). Signal exits keep this display text in the audit reason and the original classification with its signed exit in the invocation. Except for Codex task failures below, other task, thread, and dream reports select one bounded human cause from complete stderr before tailing. They ignore exact known benign launcher/trust lines and retain meaningful stderr, including lookalikes. The proven API-error/session-limit envelope separately retains its bounded reset notice on those existing surfaces. This is not a comprehensive redaction guarantee and does not alter raw classifier, rate-limit, exact-eviction, retry-owner, or breaker inputs. Claude's session-limit notice is terminal but is not a short-backoff rate-limit retry signal.
 
 **Codex task failures (THR-472).** For workers and managers, read complete stdout
-JSONL before truncation. Only the last turn outcome can supply a cause. For
+JSONL before newline conversion or truncation. LF and CRLF separate records.
+A bare CR cannot introduce a new event. Other stream consumers keep their
+existing newline handling. Only the last turn outcome can supply a cause. For
 `turn.failed`, use `error.code` or, only if absent, decode the whole
 `error.message` once for nested `error.code`. The only mapped diagnostic is
 `cyber_policy — Provider policy restriction`. Otherwise show Codex and the
 observed exit status, or state that the status is unavailable. Neither provider
 prose nor stream excerpts belong in this note. Recall and eligible thread
-failures use the same note. Task detail and recall hide historical raw session
-previews without rewriting them. This display rule leaves direct thread
+failures use the same note. Web task detail, recall and human CLI details
+hide historical raw session previews, including those copied into a carrier's
+`causal_reason`. Stored notes and JSON responses stay intact. This leaves direct thread
 invocations, classification, callback acceptance and recovery unchanged.
 
 
