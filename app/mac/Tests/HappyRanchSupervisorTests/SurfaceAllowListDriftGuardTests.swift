@@ -103,6 +103,12 @@ struct SurfaceAllowListDriftGuardTests {
     private static let memoryOperations = [
         ("GET", "status"), ("POST", "test"), ("POST", "confirm"),
         ("POST", "change"), ("POST", "remove"), ("POST", "disable"),
+        ("POST", "preview"),
+        ("POST", "cancel"),
+        ("POST", "start"),
+        ("POST", "progress"),
+        ("POST", "stop"),
+        ("POST", "retry"),
     ]
 
     private static let localMemory = Set(memoryOperations.map {

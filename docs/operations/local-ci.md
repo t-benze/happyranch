@@ -1830,8 +1830,30 @@ For rotation and addition, they hold a single definition read past timeout
 and verify task allocation, resolving replies, consumed invocations and audit
 from a separate SQLite connection before release. They also check cold
 consent after drain, refuse ambiguous migration states and check
-that stale Tests preserve a fresh proof on both transports. Native macOS
-transport execution needs a Mac. Run in a disposable, loopback-only
+that stale Tests preserve a fresh proof on both transports. The same runner
+exercises private note indexing, grant cutoffs, preview and retry proofs,
+concurrent edits, queued and late sends, changed sensitivity, cold reads,
+interrupted work, purge and index capacity. The ordering checks race an
+independent Org Secrets writer against the TLS handoff and ledger rename,
+poll between and after successive audited edits, verify both SQLite
+audits and the final note at the receiver, and interrupt replacement of
+usable vectors. They also retire a queued or sent predecessor after the
+PUT audit and before admission, compare both progress orders and check
+current GET, keyword search and cold vector credit. In a two-note history
+batch, the first request hits a local deadline or receives HTTP 504.
+The audited PUT queues ahead of settlement or waits until the second
+request starts. Both orders must send just the original two notes and
+credit only the second. After normal retirement and a progress poll,
+deleting the ledger before admission must leave the edit unsent and
+the ledger absent. A poll that leaves an empty ledger still allows a
+valid successor. The checks also hold a
+Memory key read, an Org Secrets status probe and first secret creation
+on the fake OS service. Disable or removal must
+persist before release, even with a progress poll or receipt waiting for
+screening. A fresh process checks the tombstone or encrypted ledger
+before progress can reconcile it. The runner enters the Memory router
+lifespan separately for restart cases. Native macOS transport execution
+needs a Mac. Run in a disposable, loopback-only
 environment. No daemon lifespan, external provider, paid request or additional
 CI check is involved.
 

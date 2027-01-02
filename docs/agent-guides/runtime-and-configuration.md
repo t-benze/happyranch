@@ -1713,8 +1713,24 @@ a one-use proof. Only Test sends a fixed sample. Read status again after
 an interrupted save or `check_status` before taking further action. Confirm,
 change, remove and disable operate locally. The encrypted per-org snapshot
 starts absent, has its own OS account and never enters the general Settings
-snapshot, agent environment or `org_settings`. No startup work or automatic
-sharing is enabled by these APIs.
+snapshot, agent environment or `org_settings`. After confirmation, eligible
+new notes and their edits may incur charges. Each agent needs a separate
+preview and confirmation for earlier notes. Use the
+[private index controls](../specs/2026-12-27-memory-connection.md#per-agent-index)
+to inspect progress, stop unfinished work, retry failures or rebuild damaged
+vectors. During a rebuild, a valid vector still counts as usable while its
+replacement is pending, failed or unfinished. Review interrupted replacements
+in reindex mode. An eligible edit can replace work still queued or already
+sent. If that work retires after the edit is audited, the latest linked
+edit remains eligible with or without a progress poll while the ledger
+remains valid. Losing the ledger also loses that eligibility. Old credit
+is lost in either case. Interrupted work cannot establish eligibility.
+A known timeout ends eligibility immediately, even before the transfer
+settles or the next note starts.
+The saved note remains available by keyword. Review history to enroll it again.
+A stalled OS service can delay a key read or content screening during
+progress and transfer. Disable can still revoke the grant. Restart cleans
+revoked files without resuming sends. Task briefs stay local on this path.
 
 A stale Test leaves the current review usable. A cancelled save can veto
 queued work until the worker starts the rename. After an uncertain outcome,

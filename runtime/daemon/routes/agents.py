@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, Iterator, Literal, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
 from sse_starlette.sse import EventSourceResponse
 
@@ -31,6 +31,7 @@ from runtime.identities.registry import (
 )
 from runtime.identities.schema import NamingError
 
+from runtime.daemon import memory_index
 from runtime.daemon.agent_config import (
     load_agent_config,
 )
@@ -3781,12 +3782,14 @@ def _memory_workspace_write(
 
 @router.post("/agents/{agent_name}/learnings/entries/", status_code=201, include_in_schema=False)
 async def add_learning(
-    slug: str, agent_name: str, body: LearningAddBody, org: OrgDep,
+    slug: str, agent_name: str, body: LearningAddBody, org: OrgDep, request: Request = None,
 ) -> dict:
     await admit_async(org.root, *fields(body, 'slug', 'title', 'topic', 'tags', 'body'))
     store = _workspace_memory_store(org, agent_name)
 
-    async def write_and_audit() -> dict:
+    grant = await memory_index.witness(request, org, agent_name)
+
+    async def write_and_audit() -> tuple[dict, MemoryItem]:
         new_id = store.next_id()
         entry = MemoryItem(
             id=new_id,
@@ -3830,11 +3833,14 @@ async def add_learning(
             source_task=written.source_task,
         )
         rel_path = f"memory/{written.id}-{written.slug}.md"
-        return {"id": written.id, "path": rel_path, "authored_at": written.authored_at}
+        return {"id": written.id, "path": rel_path, "authored_at": written.authored_at}, written
 
     async with org.db_lock:
         # Cancellation must not release serialization before writes and audits.
-        return await _finish_consumer_write(write_and_audit())
+        result, written = await _finish_consumer_write(write_and_audit())
+        receipt = memory_index.audited(org, store, agent_name, grant, written)
+    await memory_index.committed(request, org, store, agent_name, grant, written, receipt)
+    return result
 
 
 @router.put("/agents/{agent_name}/memory/entries/{id}")
@@ -3842,7 +3848,7 @@ async def add_learning(
 
 @router.put("/agents/{agent_name}/learnings/entries/{id}", include_in_schema=False)
 async def update_learning(
-    slug: str, agent_name: str, id: str, body: LearningUpdateBody, org: OrgDep,
+    slug: str, agent_name: str, id: str, body: LearningUpdateBody, org: OrgDep, request: Request = None,
 ) -> dict:
     await admit_async(org.root, *fields(body, 'slug', 'title', 'topic', 'tags', 'body'))
     store = _workspace_memory_store(org, agent_name)
@@ -3857,9 +3863,15 @@ async def update_learning(
         related_to=list(body.related_to),
         supersedes=body.supersedes,
     )
+    grant = await memory_index.witness(request, org, agent_name)
+    prior = None
     async with org.db_lock:
         try:
             prior_slug = store.read_entry(id).slug
+            if grant:
+                prior = memory_index.previous(store, id)
+                if prior is None:
+                    grant = None
         except InvalidLearningEntry as e:
             raise _invalid_entry_to_http(e)
         except LearningNotFound:
@@ -3895,6 +3907,8 @@ async def update_learning(
             id=written.id,
             slug_changed=prior_slug is not None and prior_slug != written.slug,
         )
+        receipt = memory_index.audited(org, store, agent_name, grant, written, prior)
+    await memory_index.committed(request, org, store, agent_name, grant, written, receipt)
     return _entry_to_dict(written)
 
 
@@ -3954,6 +3968,7 @@ async def promote_learning(
             id=written.id,
             kb_slug=body.kb_slug,
         )
+    await memory_index.invalidate(org, agent_name, [written.id])
     return _entry_to_dict(written)
 
 
@@ -4002,6 +4017,7 @@ async def patch_lifecycle(
             reason=body.reason.strip(),
             source="manual",
         )
+    await memory_index.invalidate(org, agent_name, [updated.id])
     result = _entry_to_dict(updated)
     result["previous_lifecycle"] = prior
     return result
@@ -4058,7 +4074,10 @@ async def compact_memory(
         }
 
     async with org.db_lock:
-        return await _finish_consumer_write(compact_and_audit())
+        report = await _finish_consumer_write(compact_and_audit())
+    if not body.dry_run and report["evicted"]:
+        await memory_index.invalidate(org, agent_name, report["evicted"])
+    return report
 
 
 def _validate_reasoning_selection(

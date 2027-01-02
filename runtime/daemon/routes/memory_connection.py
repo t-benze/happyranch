@@ -1,4 +1,4 @@
-"""Local owner Memory Settings. Only an explicit Test calls the provider."""
+"""Local owner Memory Settings. Test and private note indexing."""
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from runtime.daemon.memory_index import Progress, index_for, lifespan
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure import memory_consent as store
 from runtime.infrastructure.async_work import joined_thread
@@ -203,7 +204,7 @@ class _ConnectionRoute(APIRoute):
 _ERRORS = {code: {"description": "Refused with a safe detail.code"}
            for code in (401, 404, 409, 422, 500, 503, 504)}
 _BODY_ERRORS = {400: {"description": "Disconnected"}, 413: {"description": "Request too large"}}
-router = APIRouter(route_class=_ConnectionRoute, responses=_ERRORS)
+router = APIRouter(route_class=_ConnectionRoute, responses=_ERRORS, lifespan=lifespan)
 
 
 async def _screen(request: Request, root: Path, selection: _Selection, current: Consent | None) -> Destination:
@@ -242,7 +243,7 @@ async def _test(request: Request, org: OrgDep, selection: _Selection, ticket: in
         current, _ = await asyncio.to_thread(store.open_consent, org.root, data)
         target = await _screen(request, org.root, selection, current)
 
-    async def before_send() -> None:
+    async def dispatch(write: Callable[[], None]) -> None:
         await reviews.settle()
         # Writers and superseding Tests also take this lock. No suspension
         # between releasing it and writer.write on the same event loop.
@@ -252,7 +253,9 @@ async def _test(request: Request, org: OrgDep, selection: _Selection, ticket: in
             if current is not None:
                 await asyncio.to_thread(store.open_consent, org.root, data)
 
-    width = len(await embed(target, selection.api_key, _SAMPLE, before_send=before_send))
+        write()
+
+    width = len(await embed(target, selection.api_key, _SAMPLE, dispatch=dispatch))
     await reviews.settle()
     async with reviews.lock:
         if reviews.latest != ticket or await asyncio.to_thread(store.snapshot, org.root) != data:
@@ -363,6 +366,10 @@ async def memory_status(request: Request, org: OrgDep) -> MemoryStatus:
             current, _ = await asyncio.to_thread(store.open_consent, org.root, data)
         except ConsentError:
             return _status(reviews, data, None).model_copy(update={"issue": "storage_unavailable"})
+        index = index_for(org)
+        if not index.recovered:
+            async with index.lock:
+                await index.recover(current)
         return _status(reviews, data, current)
 
 
@@ -510,7 +517,16 @@ async def _save(request: Request, org: OrgDep, model: type[_Revision]) -> Memory
         stack = ExitStack()
         try:
             staged = await joined_thread(stack.enter_context, store.stage(org.root, data, updated, cipher))
-            await _publish(request, org, body, reviews, staged, inventory)
+            index = index_for(org)
+            async with index.lock:
+                try:
+                    await _publish(request, org, body, reviews, staged, inventory)
+                finally:
+                    if staged.replaced:
+                        try:
+                            await index.recover(updated)
+                        except Exception:
+                            raise ConsentError("check_status", 503) from None
             return _status(reviews, staged.data, updated)
         finally:
             await joined_thread(stack.close)
@@ -548,3 +564,59 @@ async def remove_memory_agent(request: Request, org: OrgDep) -> MemoryStatus:
 async def disable_memory_connection(request: Request, org: OrgDep) -> MemoryStatus:
     """Revoke all grants and erase the encrypted credential, even while locked."""
     return await _save(request, org, _Revision)
+
+
+class _Preview(_Remove):
+    mode: Literal["history", "reindex"] = "history"
+
+
+class _Retry(_Remove):
+    proof: _Token
+
+
+class _Start(_Preview):
+    proof: _Token
+
+
+async def _control(request: Request, org: OrgDep, operation: str,
+                   model: type[_Remove] = _Remove) -> Progress:
+    body = await _body(request, TypeAdapter(model))
+    reviews = _reviews(org)
+    # The index writer compares these exact bytes again before acting.
+    # No review or consent mutation needs to wait for content screening.
+    data = await asyncio.to_thread(store.snapshot, org.root)
+    reviews.check(data, body.revision)
+    return await index_for(org).control(
+        request.app.state.daemon, body.agent, operation,
+        body.proof if isinstance(body, (_Start, _Retry)) else None,
+        body.mode if isinstance(body, _Preview) else "history", data)
+
+
+@router.post("/settings/memory/preview", responses=_BODY_ERRORS, openapi_extra=_schema(_Preview))
+async def preview_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "preview", _Preview)
+
+
+@router.post("/settings/memory/cancel", responses=_BODY_ERRORS, openapi_extra=_schema(_Remove))
+async def cancel_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "cancel")
+
+
+@router.post("/settings/memory/start", responses=_BODY_ERRORS, openapi_extra=_schema(_Start))
+async def start_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "start", _Start)
+
+
+@router.post("/settings/memory/progress", responses=_BODY_ERRORS, openapi_extra=_schema(_Remove))
+async def progress_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "progress")
+
+
+@router.post("/settings/memory/stop", responses=_BODY_ERRORS, openapi_extra=_schema(_Remove))
+async def stop_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "stop")
+
+
+@router.post("/settings/memory/retry", responses=_BODY_ERRORS, openapi_extra=_schema(_Retry))
+async def retry_memory_index(request: Request, org: OrgDep) -> Progress:
+    return await _control(request, org, "retry", _Retry)
