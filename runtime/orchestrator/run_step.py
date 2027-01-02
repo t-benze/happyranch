@@ -529,9 +529,19 @@ def _root_worktree_protection(orch, members, budget):
     sessions = getattr(orch, '_sessions', None)
     if sessions is None:
         raise ValueError('session_tracker_unavailable')
+
+    def project(task_id):
+        from runtime.workflows.sequential_cancel_clock import retain_worktree
+        with orch._db.coherent_read_view() as conn:
+            held = retain_worktree(conn, orch._slug, task_id,
+                min(budget.deadline, time.monotonic() + 0.5 - budget.db_seconds))
+            return (orch._db.terminal_worktree_task_projection(task_id),
+                    orch._db.terminal_worktree_protection(task_id), held)
+
     for tid, task in members.items():
-        current, projection = budget.database(orch._db, lambda: (
-            orch._db.terminal_worktree_task_projection(tid), orch._db.terminal_worktree_protection(tid)))
+        current, projection, held = budget.database(orch._db, lambda: project(tid))
+        if held:
+            reasons[tid] = 'cancellation_cleanup_pending'
         if current != task:
             raise ValueError('task_projection_changed')
         projections[tid] = projection
@@ -955,6 +965,11 @@ def _reclaim_terminal_task_worktree(
         return TerminalWorktreeReclaimOutcome("preserved", "original_root_transition_unavailable")
     deadline = time.monotonic() + _TERMINAL_WORKTREE_TIMEOUT_SECONDS
 
+    def cancellation_pending():
+        from runtime.workflows.sequential_cancel_clock import retain_worktree
+        with orch._db.coherent_read_view() as conn:
+            return retain_worktree(conn, orch._slug, task_id, deadline)
+
     def preserve(reason: str) -> TerminalWorktreeReclaimOutcome:
         logger.info("terminal worktree %s preserved: %s", task_id, reason)
         return TerminalWorktreeReclaimOutcome("preserved", reason)
@@ -984,6 +999,8 @@ def _reclaim_terminal_task_worktree(
             return preserve("task-missing")
         if task.status not in _TERMINAL_WORKTREE_STATUSES:
             return preserve("status-ineligible")
+        if cancellation_pending():
+            return preserve("cancellation_cleanup_pending")
         agent = task.assigned_agent
         if not agent or agent not in orch.teams.all_agents():
             return preserve("agent-unregistered")
@@ -1106,6 +1123,8 @@ def _reclaim_terminal_task_worktree(
             ):
                 return preserve("recorded-deferral")
 
+        if cancellation_pending():
+            return preserve("cancellation_cleanup_pending")
         removed = run(
             ["git", "worktree", "remove", str(candidate)],
             primary,
@@ -1303,6 +1322,9 @@ def _run_step_owned(orch: "Orchestrator", task_id: str, metadata: dict | None = 
         return _run_step_body(orch, task_id, metadata)
     task = orch._db.get_task(task_id)
     if task is None or task.cancelled_at is not None or task.status in TERMINAL_STATES:
+        if task is not None and task.cancelled_at is not None:
+            from runtime.workflows.sequential_cancel_prepared import handoff
+            handoff(orch, task_id)
         return
     from runtime.workflows.recovery import classify_task, route_owned_task
     if classify_task(orch._db, task_id, org_slug=orch._slug).kind not in ("legacy", "seq_source_wait_set"):
@@ -4760,7 +4782,9 @@ def _blocked_jobs_resume_header_if_applicable(
     autoincrement, so id-ordering is equivalent to chronological ordering.
     Once the agent produces its first decision after resume,
     `log_orchestration_step` writes a row with a higher id and this helper
-    returns None on every subsequent call.
+    returns None on every subsequent call. A plural Start has its own
+    receipt instead of a step. For an adopted manager only the resume
+    recorded in the current admission journal belongs to this prompt.
 
     Spec: §6.4.
     """
@@ -4779,6 +4803,22 @@ def _blocked_jobs_resume_header_if_applicable(
         return None
     if last_step is not None and last_step["id"] > last_resumed["id"]:
         return None
+
+    from runtime.workflows.recovery import classify_task
+    db = orch._db
+    store = getattr(db, "_task_pause_store", None)
+    if store is not None and classify_task(db, task_id, org_slug=orch._slug).kind == "seq_source_wait_set":
+        with db.coherent_read_view():
+            current = db.get_task(task_id)
+            control = store.row_uncommitted(store.root_uncommitted(task_id)["id"])
+            if current is None or current.block_kind is not None or not control or not any(
+                entry["task_id"] == task_id and entry["agent"] == current.assigned_agent
+                and entry["session_id"] == current.current_session_id and entry["owner"] == "ordinary"
+                and entry["fingerprint"]["block_kind"] == "blocked_on_job"
+                and last_resumed["id"] in entry["context"].get("audit_ids", ())
+                for entry in control["journal"]["entries"]
+            ):
+                return None
 
     payload = last_resumed["payload"] or {}
     if isinstance(payload, str):
@@ -6170,6 +6210,17 @@ def _maybe_resume_blocked_task(
             return False
         from runtime.workflows.sequential_jobs import notify
         return notify(sequential, task_id, orch._queue)
+    if ownership.kind == 'seq_source_wait_set':
+        # A manager can still own a job submitted before first adoption.
+        # A pending notice alone never qualifies this native jobs park.
+        task = db.get_task(task_id)
+        queue = orch._queue
+        if (queue is None or getattr(db, '_task_pause_store', None) is None
+                or task is None or task.task_type != 'task' or db.ordinary_wait_outcomes(task) is None):
+            return False
+        return queue.enqueue_if_absent(orch._slug, task_id, publisher=lambda: _enqueue_task_generation_aware(
+            orch, task_id, queue=queue, legacy='enqueue',
+            metadata={'trigger': trigger, 'triggering_job_id': triggering_job_id}))
     if ownership.kind != 'legacy':
         return False
     audit = orch._audit

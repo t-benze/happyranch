@@ -111,3 +111,46 @@ This is design review evidence, not a new CI gate or proof of Python refinement.
 Author TLC2.19 / Java21.0.13.1 results (2026-12-12): scope-safe.cfg exit 0,
 133 generated / 68 distinct states, depth 8; scope-unsafe-group-proof.cfg exit
 12 at ScopeCoversEscape, 90 generated / 51 distinct states, depth 6.
+
+## Cancellation across wait generations
+
+`VisitDeadline` extends `VisitJobWait`. Use the pinned TLC recipe above
+with this module and a fresh metadir for each configuration. The original
+transitions reach a running cancellation via either wait generation,
+including Pause, preparation and the interval between binding and launch.
+Immediate Held cancellation keeps its original semantics.
+
+After the fence, stale publication and admission actions still use their
+original predicates. Generation, consumed waits and node result must stay
+fixed. Closing a wait can leave a pending host expectation, including
+when both host publications were lost before the fence. Loss of the
+expectation leaves the dependency recorded by the close outstanding.
+Only matching original evidence discharges it. A closed predecessor cannot retire a newly prepared reservation
+or the bound owner. Both job bits and positive original retirement are
+required for release, including after expiry. The model collapses time to
+before and due, with the successful original observation and decision in
+one writer. [SettlementDeadline](../task-lifecycle/README.md#original-settlement)
+separates receipt, observation and publication. Weak fairness applies to
+clock, writer and eligible release. Jobs and Stop can remain stuck.
+
+TLC 2.19 and OpenJDK 21.0.13.1, 2026-12-31. Counts are generated / distinct.
+See `dev_agent/output/TASK-25056/tlc.txt` for the visit runs.
+Separate faults allow a borrowed predecessor, ignore a pending host or
+trust the absence of a stripped expectation.
+
+| Configuration without .cfg | Exit | States | Result |
+| --- | --- | --- | --- |
+| visit-deadline-safe | 0 | 2777 / 797 | Complete at depth 21 |
+| visit-deadline-borrow | 12 | 1124 / 307 | OriginalOnly, reserved preparation borrows a closed receipt |
+| visit-deadline-host | 12 | 704 / 211 | OriginalOnly, release with host recovery still pending |
+| visit-deadline-stripped | 12 | 990 / 280 | OriginalOnly, release after losing the expectation before recovery |
+| visit-deadline-rotated | 13 | 2700 / 781 | NoRotatedDrain witness, both waits consumed before the fence, Failed persists across release at depth 19 |
+
+The rotated witness negates a reachable transition in the safe model.
+The original `VisitJobWait` configurations retained their results.
+`visit-safe` exited 0 (579 / 225). The `unsafe-visit-` cases exposed
+SIDPairConsistent in double-consume (12, 404 / 142), a closed wait with
+both jobs terminal in no-rediscovery (13, 377 / 123), and
+WaitIsNotNodeResult in node-result (12, 241 / 97). These checks abstract
+the original evidence and scheduler. They cannot establish host custody,
+database atomicity or queue reachability.

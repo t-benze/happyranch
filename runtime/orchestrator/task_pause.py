@@ -55,6 +55,10 @@ class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
 
+class CancelledBeforePreparation(DeferredRootPause):
+    """The queued step was stamped before this shell acquired any custody."""
+
+
 _invocation: ContextVar[TaskInvocation | None] = ContextVar("task_pause_invocation", default=None)
 
 
@@ -276,11 +280,18 @@ class TaskInvocation:
             raise
 
     def _prepare(self) -> None:
+        queued_step = self.owner == "sequential" and self.metadata.get("engine_version") == 2
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
+                if queued_step:
+                    self.workflow_dispatcher.check_queue_cancellation(self)
                 raise DeferredRootPause("sequential_queue_unavailable")
         with self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
             self.store.held_uncommitted(self.task.id)
+            if queued_step:
+                # Serialize with both cancellation writers. Until this point
+                # a queue shell alone cannot prevent a pristine finish.
+                self.workflow_dispatcher.check_queue_cancellation(self)
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)
@@ -384,15 +395,50 @@ class TaskInvocation:
             raise
 
     def _business_uncommitted(self, entry: dict) -> float | None:
+        from contextlib import nullcontext
         from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
         db = self.orch._db
-        recovery_deadline = None
         audit_ids: list[int] = []
         current = db.get_task(self.task.id)
         if (current is None or fingerprint(current) != entry["fingerprint"]
                 or _owns_passive_chain(self.orch, current)
                 or (self.owner != "recovery" and not eligible(self.orch, current))):
             raise DeferredRootPause("preparation owner changed")
+        from runtime.workflows.recovery import classify_task
+        delivery = nullcontext()
+        if classify_task(db, self.task.id, org_slug=self.orch._slug).kind == 'seq_source_wait_set':
+            continuation = getattr(self.orch, '_workflow_continuation', None)
+            if continuation is None:
+                raise DeferredRootPause('workflow_continuation_unavailable')
+            delivery = continuation.admitted_uncommitted(self, current)
+        with delivery:
+            recovery_deadline = self._claim_and_bind_uncommitted(entry, audit_ids)
+        # The ordinary claim already recorded its resume in this transaction.
+        if self.owner != "ordinary" and self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
+            ids = json.loads(self.task.blocked_on_job_ids or "[]")
+            audit_ids.append(db.insert_audit_log_uncommitted(
+                self.task.id, "orchestrator", "task_resumed_from_jobs",
+                {"blocking_job_ids": ids, "trigger": self.metadata.get("trigger", "unknown"),
+                 "triggering_job_id": self.metadata.get("triggering_job_id"),
+                 "job_outcomes": {jid: db.get_job_status(jid) or "unknown" for jid in ids}}))
+        from runtime.orchestrator.workflow_continuation import fanout_join_ready
+        if self.task.active_fanout is not None and fanout_join_ready(self.orch, self.task):
+            from runtime.orchestrator.run_step import _prepare_fanout_join_payload
+            payload = _prepare_fanout_join_payload(self.orch, self.task.id, self.task.active_fanout)
+            if payload is not None:
+                audit_ids.append(db.insert_audit_log_uncommitted(self.task.id, "orchestrator", "fanout_join", payload))
+                db._conn.execute("UPDATE tasks SET active_fanout=NULL WHERE id=? AND active_fanout=?",
+                                 (self.task.id, self.task.active_fanout))
+        entry["context"]["audit_ids"] = audit_ids
+        if self.admission_effects is not None:
+            self.admission_effects()
+        if self.owner == "sequential":
+            self.workflow_dispatcher._session_bound_uncommitted(self)
+        return recovery_deadline
+
+    def _claim_and_bind_uncommitted(self, entry: dict, audit_ids: list[int]) -> float | None:
+        db = self.orch._db
+        recovery_deadline = None
         if self.owner == "recovery":
             import time
             if "authority_v2_generation" in entry["owner_identity"]:
@@ -442,34 +488,6 @@ class TaskInvocation:
             raise PauseControlError("pause_control_unavailable")
         db.execute("UPDATE tasks SET assigned_agent=?,current_session_id=? WHERE id=?",
                    (self.agent, self.session_id, self.task.id))
-        from runtime.workflows.recovery import classify_task
-        if classify_task(db, self.task.id, org_slug=self.orch._slug).kind == 'seq_source_wait_set':
-            continuation = getattr(self.orch, '_workflow_continuation', None)
-            if continuation is None:
-                raise DeferredRootPause('workflow_continuation_unavailable')
-            continuation.admitted_uncommitted(self)
-        # Only the ordinary claim writes its own receipt. Other launch owners
-        # still need the native resume receipt here, before journal binding.
-        if self.owner != "ordinary" and self.task.block_kind == BlockKind.BLOCKED_ON_JOB:
-            ids = json.loads(self.task.blocked_on_job_ids or "[]")
-            audit_ids.append(db.insert_audit_log_uncommitted(
-                self.task.id, "orchestrator", "task_resumed_from_jobs",
-                {"blocking_job_ids": ids, "trigger": self.metadata.get("trigger", "unknown"),
-                 "triggering_job_id": self.metadata.get("triggering_job_id"),
-                 "job_outcomes": {jid: db.get_job_status(jid) or "unknown" for jid in ids}}))
-        from runtime.orchestrator.workflow_continuation import fanout_join_ready
-        if self.task.active_fanout is not None and fanout_join_ready(self.orch, self.task):
-            from runtime.orchestrator.run_step import _prepare_fanout_join_payload
-            payload = _prepare_fanout_join_payload(self.orch, self.task.id, self.task.active_fanout)
-            if payload is not None:
-                audit_ids.append(db.insert_audit_log_uncommitted(self.task.id, "orchestrator", "fanout_join", payload))
-                db._conn.execute("UPDATE tasks SET active_fanout=NULL WHERE id=? AND active_fanout=?",
-                                 (self.task.id, self.task.active_fanout))
-        entry["context"]["audit_ids"] = audit_ids
-        if self.admission_effects is not None:
-            self.admission_effects()
-        if self.owner == "sequential":
-            self.workflow_dispatcher._session_bound_uncommitted(self)
         return recovery_deadline
 
     def commit(self, ctx: Any = None) -> bool:
@@ -853,6 +871,9 @@ class TaskInvocation:
                 row["journal"]["entries"] = [e for e in row["journal"]["entries"] if e["id"] != self.identity]
                 removed = True
             final = deepcopy(entry)
+            if removed and getattr(self, '_cancelled_preparation', None) is not None:
+                from runtime.workflows.sequential_cancel_prepared import record_close
+                record_close(self, final, cleanup)
             self.store.save_journal_uncommitted(row)
         return dict(removed=removed, invocation=final)
 

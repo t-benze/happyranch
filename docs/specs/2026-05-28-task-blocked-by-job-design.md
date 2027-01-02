@@ -15,6 +15,14 @@ the step with one ordered IDs/outcomes/trigger receipt. Installed Pause
 commits the new SID and journal together. The separate direct path clears
 the previous SID before binding. Duplicate hints grant no second claim.
 
+For an adopted initiator under Pause, the ordinary writer also owns the
+resume receipt for jobs submitted before adoption. Its integer ID goes
+into the new session's admission journal with the addressed delivery.
+The header requires that ID and the original job-wait fingerprint. This
+supersedes the step-only header rule below because a plural Start can
+return before the ordinary step audit. See
+[initiator delivery](../agent-guides/contracts/reusable-workflows.md).
+
 For an accepted ordinary recovery wait, an unreadable dispatch classification
 ends that attempt without recording a report or entering another consumer. The ledger
 stays accepted. Inline exit leaves the full report to the park writer even

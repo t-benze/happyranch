@@ -59,6 +59,12 @@ The host supervisor listed above also owns host session supervision.
 
 | Path | Why protected |
 | --- | --- |
+| `runtime/daemon/cancellation_deadlines.py` | Rediscovers elapsed shutdowns, retained cleanup and manager notices on independent bounded passes. |
+| `runtime/workflows/sequential_cancel_clock.py` | Brackets cancellation commits and gates workspace and worktree release on authenticated original custody. |
+| `runtime/workflows/sequential_cancel_cleanup.py` | Charges bounded retries against original Stop ownership and records verified late drain. |
+| `runtime/workflows/sequential_cancel_prepared.py` | Binds prepared close, release and queue retirement to the original reservation. |
+| `runtime/workflows/sequential_cancel_teardown.py` | Binds definitive host failures to their original visit. |
+| `runtime/workflows/sequential_cancel_legacy.py` | Recovers existing cancellation intents without renewing their deadlines. |
 | `runtime/daemon/task_cleanup_recovery.py` | Publishes prior-boot task-producer closure or checks a prepared Git child's existing startup closure before retirement. |
 | `runtime/daemon/host_cleanup_recovery.py` | Reports discovery failures across orgs, retries cleanup obligations, reacquires proof for scope narrowing and clears only proven cause generations. |
 | `runtime/infrastructure/host_cleanup_store.py` | Persists cleanup obligations and revalidates directory trust through discovery exhaustion. Missing or unreadable evidence must never look empty. |

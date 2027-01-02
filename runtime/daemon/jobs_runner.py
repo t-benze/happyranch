@@ -17,6 +17,7 @@ import shutil
 import signal
 import sys
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -136,6 +137,7 @@ class _JobRegistration:
     process_stderr_path: str = ''
     shutdown_term_at: float | None = None
     scope_unit: str | None = None
+    cancel_owner: Any = None
 
     @property
     def key(self):
@@ -535,8 +537,8 @@ def retry_terminal_job_waiter(org: Any, task_id: str, raw: str | None) -> None:
             admission.check_uncommitted(agents=(task.assigned_agent,), teams=(task.team,))
     from runtime.workflows.recovery import classify_task
     ownership = classify_task(db, task_id, org_slug=org.slug)
-    if ownership.kind == 'seq_visit':
-        # Sequential notify owns its sole reservation; never nest publishers.
+    if ownership.kind in ('seq_visit', 'seq_source_wait_set'):
+        # Both owners reserve their own publication. Never nest reservations.
         _maybe_resume_blocked_task(orch, task_id, trigger='startup_recovery', triggering_job_id=None)
         return
     if ownership.kind != 'legacy':
@@ -580,7 +582,24 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
             error = None if done.cancelled() else done.exception()
             # Failed/ambiguous persistence keeps the actual uncertain registration.
             if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
-                del _RUNNER_TASKS[key]
+                with _REGISTRATION_LOCK:
+                    if _RUNNER_TASKS.get(key) is not r:
+                        return
+                    owner = r.cancel_owner
+                    if owner is None:
+                        del _RUNNER_TASKS[key]
+                    else:
+                        # The callback itself witnesses completion. Preserve that
+                        # exact handoff if the off-loop wake is lost.
+                        pending = getattr(db, '_cancelled_job_retirements', None)
+                        if pending is None:
+                            pending = db._cancelled_job_retirements = OrderedDict()
+                        pending[r] = owner
+                if owner is not None:
+                    # A captured job can supply the final cancellation proof.
+                    # Keep it registered until the off-loop observer owns the DB.
+                    from runtime.workflows.sequential_jobs import retire_cancelled_job
+                    retire_cancelled_job(owner, r)
                 if error is not None:
                     logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
             elif _RUNNER_TASKS.get(key) is r:

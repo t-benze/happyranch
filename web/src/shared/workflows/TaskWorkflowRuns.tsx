@@ -10,7 +10,7 @@ import type { SequentialRunLinkV2, GenericHoldCause } from '@/lib/api/workflowSe
 import { taskRunView, type RunStep } from '@/lib/taskRunPresentation';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { HOLD_CAUSE, isProjectionUnavailable, Pill, PROGRESS } from './SequentialTaskBanner';
-import { useRecordedToken } from './SequentialRunPresentation';
+import { CancellationFacts, useRecordedToken } from './SequentialRunPresentation';
 import { VisitHistory, WorkflowRunSteps, useOutcomeLabel, useStepName } from './WorkflowRunSteps';
 import type { MessageKey } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
@@ -178,7 +178,7 @@ const CHIP: Record<ChipTone, string> = {
 /** The actual path in visit order: forward visits green, returns amber with the outcome, the active visit blue,
  * a recorded terminal failure red. No future placeholder or progress fraction. After four visits a grey
  * "N earlier visits" chip replaces all but the last two. */
-function RunPath({ view, kind, runLabel }: { view: View; kind: RunKind; runLabel: string }): JSX.Element | null {
+function RunPath({ view, kind, run }: { view: View; kind: RunKind; run: LoadedRun }): JSX.Element | null {
   const { t } = useTranslation();
   const stepName = useStepName();
   const outcomeLabel = useOutcomeLabel();
@@ -196,8 +196,10 @@ function RunPath({ view, kind, runLabel }: { view: View; kind: RunKind; runLabel
     // Once the run is no longer held (e.g. cancelled): the recorded visit state shows the chosen return never started.
     const refused = step.held && kind === 'held' && view.cancelOnlyTarget ? view.cancelOnlyTarget
       : kind !== 'held' && step.returnNotStarted && d?.kind === 'node' ? d.node_id : null;
-    if (step.current) return { tone: 'run', icon: <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3 shrink-0"><circle cx="6" cy="6" r="3.5" fill="currentColor" /></svg>, sr: 'taskRuns.pathActive', text: node };
-    if (d?.kind === 'fail' || kind === 'failed' && step === last) return { tone: 'fail', icon: <CircleX {...icon} />, sr: 'taskRuns.pathFailed', text: step.outcome ? `${node} · ${outcome}` : node };
+    if ('cancellation' in run && run.cancellation?.step_task_id === step.taskId && !step.outcome)
+      return { tone: 'none', icon: <Ban {...icon} />, sr: 'taskRuns.pathNoOutcome', text: node };
+    if (step.current && kind !== 'cancelling') return { tone: 'run', icon: <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3 shrink-0"><circle cx="6" cy="6" r="3.5" fill="currentColor" /></svg>, sr: 'taskRuns.pathActive', text: node };
+    if (d?.kind === 'fail' || kind === 'failed' && !view.cancellation && step === last) return { tone: 'fail', icon: <CircleX {...icon} />, sr: 'taskRuns.pathFailed', text: step.outcome ? `${node} · ${outcome}` : node };
     if (refused) return { tone: 'ret', icon: <Lock {...icon} />, sr: kind === 'held' ? 'taskRuns.pathHeld' : 'taskRuns.pathReturnRequested', text: t('taskRuns.pathReturnNotStarted', { node: `${node} → ${view.nodeTitles[refused] ?? stepName(visits.find(v => v.nodeId === refused) ?? { role: refused })}` }) };
     if (!step.outcome && step.held && (d?.kind === 'node' && d.is_return || view.heldCause === 'revision_limit_exhausted'))
       return { tone: 'ret', icon: <Lock {...icon} />, sr: 'taskRuns.pathHeld', text: t('taskRuns.pathReturnNotStarted', { node }) };
@@ -209,7 +211,7 @@ function RunPath({ view, kind, runLabel }: { view: View; kind: RunKind; runLabel
   const arrow = <span className="text-text-muted text-overline font-normal" aria-hidden="true">→</span>;
   const chipClass = 'text-caption inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border py-px pr-2 pl-1.5';
   const complete = kind === 'completed';
-  return <ol className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1" aria-label={t('taskRuns.pathAria', { run: runLabel })}>
+  return <ol className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1" aria-label={t('taskRuns.pathAria', { run: run.display_id })}>
     {earlier > 0 && <li className="contents"><span className={`${chipClass} ${CHIP.sum}`}>{t('taskRuns.earlierVisits', { count: earlier })}</span>{arrow}</li>}
     {shown.map((step, i) => {
       const c = chip(step);
@@ -238,6 +240,11 @@ function RunStatusLine({ kind, view, run }: { kind: RunKind; view: View; run: Lo
   const index = visits.findIndex(s => s.current);
   const current = index >= 0 ? visits[index] : visits.at(-1);
   const at = index >= 0 ? index : visits.length - 1;
+  if (kind === 'cancelling') return line(<Clock {...icon} />, <>
+    {current && <strong>{t('taskRuns.nowVisit', { node: stepName(current), count: at + 1 })} · </strong>}
+    {t('taskRuns.cancellingLine')}
+    {'cancellation' in run && run.cancellation && <CancellationFacts value={run.cancellation} />}
+  </>);
   const previous = at > 0 ? visits[at - 1] : undefined;
   const fixing = current && previous?.destination?.kind === 'node' && previous.destination.is_return && previous.destination.node_id === current.nodeId ? previous : null;
   const progress = 'progress' in run && run.progress && run.progress !== 'cancelling' ? PROGRESS[run.progress] : undefined;
@@ -246,7 +253,6 @@ function RunStatusLine({ kind, view, run }: { kind: RunKind; view: View; run: Lo
     {current ? t('taskRuns.nowVisit', { node: stepName(current), count: at + 1 }) : null}
     {progress && <>{current ? ' · ' : ''}{t(progress)}</>}
     {current?.agent && <> · {render(fixing ? 'taskRuns.nowFixing' : 'taskRuns.nowHas', { agent: <IdentityName canonicalId={current.agent} />, node: fixing ? stepName(fixing) : '' })}</>}
-    {kind === 'cancelling' && <> {t('taskRuns.cancellingLine')}</>}
   </>);
 }
 export interface WorkflowRunRowProps {
@@ -292,6 +298,8 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
   const { run } = loaded.detail;
   const view = loaded.view;
   const kind = runKind(run);
+  const requestedBy = 'controls' in loaded.detail
+    ? loaded.detail.controls.find(control => control.action === 'cancel')?.actor_principal : undefined;
   const title = [view.workflowName ?? workflowName(run.definition), view.scope].filter(Boolean).join(' · ');
   const runPage = `${base}/workflows/runs/${encodeURIComponent(run.id)}`;
   return <RowShell kind={kind}>
@@ -314,7 +322,7 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
               </span>
             </button>
           </h3>
-          <div className="ml-5"><RunPath view={view} kind={kind} runLabel={run.display_id} /></div>
+          <div className="ml-5"><RunPath view={view} kind={kind} run={run} /></div>
         </div>
         <div className="ml-5 flex min-w-0 flex-wrap items-center gap-2.5 pt-px @2xl:ml-0 @2xl:shrink-0 @2xl:justify-end">
           {shownStaleAt && <span className="text-overline text-text-secondary border-border-strong inline-flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5">
@@ -328,11 +336,13 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
       <p aria-live="polite" className="sr-only">{t('taskRuns.updated', { run: run.display_id, state: t(KIND[kind].label) })}</p>
       <div className="min-w-0 px-1.5 pb-3 pl-7">
         {detailStale && <div className="mb-2 [&>div]:mt-0"><WorkflowUnavailable scope="runStale" retry={() => loaded.query.refetch()} /></div>}
-        {kind === 'held' || kind === 'failed' || kind === 'cancelled' ? <RunCause kind={kind} view={view} run={run} /> : <RunStatusLine kind={kind} view={view} run={run} />}
+        {kind === 'held' || kind === 'failed' || kind === 'cancelled' ? <RunCause kind={kind} view={view} run={run} requestedBy={requestedBy} /> : <RunStatusLine kind={kind} view={view} run={run} />}
       </div>
       <div id={`${id}-history`} hidden={!open} className="mb-2.5 ml-1.5 pl-2.5 sm:ml-3 sm:pl-4">
         {open && <>
           <VisitHistory runLabel={run.display_id} visits={view.visits} base={base} heldCause={kind === 'held' ? view.heldCause : null} progress={'progress' in run ? run.progress : null}
+            cancellingTask={kind === 'cancelling' ? view.visits.at(-1)?.taskId : null}
+            recalledSteps={fallbackSteps}
             nodeTitles={view.nodeTitles} cancelOnlyTarget={kind === 'held' ? view.cancelOnlyTarget ?? null : null} />
           <div className="mt-1 flex justify-end">
             <Link className="text-accent-text inline-flex min-h-11 min-w-11 items-center text-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default" to={runPage}>{t('taskRuns.view')}</Link>
@@ -362,7 +372,7 @@ function recoveryExhausted(view: View, run: LoadedRun): boolean {
   return run.recoveries >= limits.max_recoveries || run.visits >= limits.max_visits || run.result_events >= limits.max_events;
 }
 /** Shown whether or not the row is expanded: the recorded cause, the owner and what can happen next. */
-function RunCause({ kind, view, run }: { kind: 'held' | 'failed' | 'cancelled'; view: View; run: LoadedRun }): JSX.Element {
+function RunCause({ kind, view, run, requestedBy }: { kind: 'held' | 'failed' | 'cancelled'; view: View; run: LoadedRun; requestedBy?: string }): JSX.Element {
   const { t, render } = useTranslation();
   const stepName = useStepName();
   const recordedToken = useRecordedToken();
@@ -381,7 +391,10 @@ function RunCause({ kind, view, run }: { kind: 'held' | 'failed' | 'cancelled'; 
   return <div className={`${tone} flex min-w-0 gap-2 rounded-md px-3 py-2 text-sm wrap-anywhere`}>
     {icon}
     <div className="min-w-0 space-y-1">
-      {kind === 'cancelled' ? <p><strong><CancelledBy view={view} /></strong></p>
+      {'cancellation' in run && run.cancellation ? <>
+        {requestedBy && <p>{render('seqwf.v2.cancelRequestedBy', { agent: <IdentityName canonicalId={requestedBy} /> })}</p>}
+        <CancellationFacts value={run.cancellation} />
+      </> : kind === 'cancelled' ? <p><strong><CancelledBy view={view} /></strong></p>
         : <p><strong>{t(kind === 'held' ? 'taskRuns.causeHeld' : 'taskRuns.causeFailed')}</strong>{' '}
           {kind === 'held' ? stopped?.outcome === 'BLOCK' ? t('taskRuns.causeBlocked', { node: stepName(stopped) })
             : causeKey ? t(causeKey) : view.heldCause ? recordedToken(view.heldCause) : t('taskRuns.causeNone')
@@ -420,5 +433,6 @@ export function WorkflowStepContext({ runId, taskId, base }: { runId: string; ta
     </nav>
     <p className="text-text-secondary flex flex-wrap items-center gap-x-1">{render('taskRuns.partOf', { run: runLink, workflow: view.workflowName ?? workflowName(run.definition), task: source })}</p>
     <div className="mt-1"><span className="text-text-secondary mr-2">{t('seqwf.banner.runState')}</span><TaskRunStatus run={run} /></div>
+    {'cancellation' in run && run.cancellation && <CancellationFacts value={run.cancellation} />}
   </div>;
 }

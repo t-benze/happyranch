@@ -3263,7 +3263,8 @@ def interruption_rows(db: Any) -> dict:
         conn.execute("BEGIN").close()
         return {name: conn.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall()
                 for name in ("tasks", "task_results", "audit_log", "workflow_task_ownership",
-                             "task_completion_recoveries", "jobs")
+                             "task_completion_recoveries", "jobs", "task_pause_controls",
+                             "workflow_seq_inbox_deliveries")
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone()}
 
 
@@ -3380,6 +3381,45 @@ async def test_park_atomic(org_client: OrgClient, kind: str) -> None:
         assert db.execute("SELECT state FROM task_completion_recoveries").fetchone()[0] == "callback_consumed"
         consume()
         assert len(audit(org, "completion_report")) == len(audit(org, "task_blocked_on_jobs")) == 1
+        from runtime.daemon.jobs_runner import fire_resume_check_for_job
+        from runtime.orchestrator.run_step import _blocked_jobs_resume_header_if_applicable
+        loop = asyncio.get_running_loop()
+        queue = TaskQueue()
+        queue.bind_loop(loop)
+        org.orchestrator.attach_queue(queue)
+        for jid in ids:
+            assert queue._queue.empty()
+            terminate_job(db, jid)
+            fire_resume_check_for_job(org, jid)
+        slug, task_id, metadata = queue._queue.get_nowait()
+        assert (slug, task_id) == (org.slug, PREDECESSOR) and queue._queue.empty()
+        assert metadata == dict(trigger="job_terminal", triggering_job_id=ids[-1])
+        assert db.get_task(task_id) == parked and not audit(org, "task_resumed_from_jobs")
+
+        def finish(current: str) -> None:
+            assert current not in ("original", sid) and current_invocation().owner == "ordinary"
+            assert not org.sessions.is_recovery_session(task_id, "worker", current)
+            task = db.get_task(task_id)
+            assert task.current_session_id == current and task.block_kind is task.blocked_on_job_ids is None
+            assert task.orchestration_step_count == parked.orchestration_step_count + 1
+            resume, = audit(org, "task_resumed_from_jobs")
+            assert resume["payload"] == dict(**metadata, blocking_job_ids=ids,
+                                             job_outcomes={job: "completed" for job in ids})
+            with closing(sqlite3.connect(db.path)) as reader:
+                claim, = reader.execute("SELECT recovery_session_id,accepted_result_id,state FROM task_completion_recoveries")
+                assert claim == (sid, row["id"], "callback_consumed")
+                journal, = reader.execute("SELECT admission_journal_json FROM task_pause_controls WHERE root_task_id=?",
+                                          (task_id,))
+                entry, = [e for e in json.loads(journal[0])["entries"] if e["session_id"] == current]
+                assert entry["context"]["audit_ids"] == [resume["id"]]
+            header = _blocked_jobs_resume_header_if_applicable(org.orchestrator, task_id)
+            assert header.count("BLOCKED-JOBS-RESULTS") == 1 and all(job in header for job in ids)
+            assert callback(client, loop, None, org.slug, "worker", current, decision={"action": "done"},
+                            output_summary="Jobs finished").status_code == 200
+
+        await launch_step(org, "worker", finish, metadata=metadata)
+        assert db.get_task(task_id).status == TaskStatus.COMPLETED
+        assert len(audit(org, "task_resumed_from_jobs")) == 1
 
 
 @pytest.mark.parametrize("kind", ["audit", "commit", "duplicate", "wrong", "sid", "cancel"])
@@ -3495,11 +3535,17 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
         for jid in ids:
             add_job(db, jid)
         assert (await submit(client, "original", dict(status="blocked", output_summary="Hold",
-                                                     waiting_on_job_ids=ids))).status_code == 200
+                                                     waiting_on_job_ids=[ids[1], ids[0], ids[1]]))).status_code == 200
+        from runtime.daemon.jobs_runner import fire_resume_check_for_job
         from runtime.orchestrator.run_step import _consume_completion_report
+        queue = TaskQueue()
+        queue.bind_loop(asyncio.get_running_loop())
+        orch.attach_queue(queue)
         _consume_completion_report(orch, PREDECESSOR, orch._read_completion_from_db(PREDECESSOR, "worker", "original"),
                                     result_row_id=db.get_task_results(PREDECESSOR)[0]["id"])
         terminate_job(db, ids[0])
+        fire_resume_check_for_job(org, ids[0])
+        assert queue._queue.empty()
         parked = db.get_task(PREDECESSOR)
         assert json.loads(parked.blocked_on_job_ids) == ids
         with patch.object(orch, "_run_agent") as early:
@@ -3507,11 +3553,25 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
         assert not early.called and db.get_task(PREDECESSOR) == parked
         terminate_job(db, ids[1], JobStatus.FAILED)
         metadata = {"trigger": "job_terminal", "triggering_job_id": ids[1]}
+        if gap == "finish":
+            barrier = threading.Barrier(2, timeout=10)
+
+            def publish() -> None:
+                barrier.wait()
+                fire_resume_check_for_job(org, ids[1])
+
+            await asyncio.gather(asyncio.to_thread(publish), asyncio.to_thread(publish))
+            first, second = queue._queue.get_nowait(), queue._queue.get_nowait()
+            assert first == second == (org.slug, PREDECESSOR, metadata) and queue._queue.empty()
+            metadata = first[2]
+            duplicate = second[2]
+        else:
+            duplicate = metadata
         if gap == "identity":
             db.insert_task(TaskRecord(id="other", brief="Other", status="completed"))
             add_job(db, "foreign", task="other")
             terminate_job(db, "foreign")
-            for raw in (None, "[", '["missing"]', '["foreign"]', '["JOB-1", "JOB-1"]'):
+            for raw in (None, "[", '["missing"]', '["foreign"]', '["JOB-1", "JOB-1"]', json.dumps(ids[::-1])):
                 db.update_task(PREDECESSOR, blocked_on_job_ids=raw)
                 damaged = db.get_task(PREDECESSOR)
                 with patch.object(orch, "_run_agent") as launch:
@@ -3519,6 +3579,45 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
                 assert not launch.called and db.get_task(PREDECESSOR) == damaged
                 assert not audit(org, "task_resumed_from_jobs")
             db.update_task(PREDECESSOR, blocked_on_job_ids=parked.blocked_on_job_ids)
+            current = db.get_task(PREDECESSOR)
+            for mismatch in (dict(team="engineering"), dict(parent_task_id="other"), dict(task_type="subtask"),
+                             dict(blocked_on_job_ids=json.dumps(ids, indent=1))):
+                snapshot = interruption_rows(db)
+                assert not db.try_claim_for_step(PREDECESSOR, current.status, current.block_kind, 2,
+                    expected=current.model_copy(update=mismatch), metadata=metadata)
+                assert interruption_rows(db) == snapshot
+
+            # Vary only the job after readiness. Ownership drift preserves
+            # terminal status and must reach the ordinary writer itself.
+            for column, bad, original in (("agent_name", "keeper", "worker"),
+                                          ("task_id", "other", PREDECESSOR), ("status", "running", "failed")):
+                assert db.ordinary_wait_outcomes(current) == {ids[0]: "completed", ids[1]: "failed"}
+                contender = TaskInvocation(orch, current, "worker", f"stale-{column}", metadata=metadata)
+                if installed:
+                    contender.prepare()
+                try:
+                    with closing(sqlite3.connect(db.path)) as other, other:
+                        assert other.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (bad, ids[1])).rowcount == 1
+                    snapshot = interruption_rows(db)
+                    with patch.object(db, "ordinary_wait_outcomes", wraps=db.ordinary_wait_outcomes) as check:
+                        if installed:
+                            message = "preparation owner changed" if column == "status" else "ordinary claim refused"
+                            with pytest.raises(DeferredRootPause, match=message):
+                                contender.commit()
+                            assert not contender.admitted
+                        else:
+                            assert not db.try_claim_for_step(PREDECESSOR, current.status, current.block_kind, 2,
+                                                             expected=current, metadata=metadata)
+                        if installed and column == "status":
+                            check.assert_not_called()  # Eligibility failed before claim.
+                        else:
+                            check.assert_called_once_with(current)
+                    assert interruption_rows(db) == snapshot
+                finally:
+                    with closing(sqlite3.connect(db.path)) as other, other:
+                        assert other.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (original, ids[1])).rowcount == 1
+                    if installed:
+                        release_live(contender)
             for changes in [dict(orchestration_step_count=8), dict(current_session_id="later"),
                             dict(assigned_agent="manager"), dict(cancelled_at=OLD.isoformat()),
                             dict(blocked_on_job_ids='["JOB-3"]')]:
@@ -3545,6 +3644,25 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
                 assert not audit(org, "task_resumed_from_jobs")
                 assert db.get_task(PREDECESSOR).block_kind == "blocked_on_job"
                 db.update_task(PREDECESSOR, **{k: getattr(before, k) for k in changes})
+        if installed and gap == "commit":
+            abort = TaskInvocation(orch, parked, "worker", "aborted", metadata=metadata)
+            abort.prepare()
+            try:
+                prepared = interruption_rows(db)
+
+                def after_bind() -> None:
+                    assert db.get_task(PREDECESSOR).current_session_id == abort.session_id
+                    assert len(audit(org, "task_resumed_from_jobs")) == 1
+                    assert interruption_rows(db) == prepared
+                    raise RuntimeError("abort after resume binding")
+
+                abort.admission_effects = after_bind
+                with pytest.raises(RuntimeError, match="abort after resume binding"):
+                    abort.commit()
+                assert not abort.admitted and interruption_rows(db) == prepared
+                assert org.sessions.get_active(PREDECESSOR, "worker") is None
+            finally:
+                release_live(abort)
         if gap in ("audit", "commit"):
             if installed:
                 invocation = TaskInvocation(orch, parked, "worker", "winner", metadata=metadata)
@@ -3566,8 +3684,9 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
         launched = []
         def done(sid: str) -> None:
             current = db.get_task(PREDECESSOR)
-            assert current.block_kind is None and current.blocked_on_job_ids is None
+            assert current.block_kind is current.blocked_on_job_ids is current.note is None
             assert current.orchestration_step_count == 2 and current.current_session_id == sid
+            assert org.sessions.get_active(PREDECESSOR, "worker") == sid
             header = _blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR)
             assert header.count("BLOCKED-JOBS-RESULTS") == 1 and all(j in header for j in ids)
             assert "completed" in header and "failed" in header
@@ -3604,12 +3723,33 @@ async def test_resume_claim(org_client: OrgClient, tmp_path: Path, installed: bo
             return (ExecutorResult(success=True, returncode=0, duration_seconds=1, session_id=runtime_session_id),
                     orch._read_completion_from_db(task_id, agent, runtime_session_id))
         if installed:
-            await launch_step(org, "worker", done, metadata=metadata)
+            bind = TaskInvocation._claim_and_bind_uncommitted
+            committed = []
+
+            def observe(inv: TaskInvocation, entry: dict, audit_ids: list[int]) -> float | None:
+                assert not audit_ids
+                with patch.object(db, "_try_claim_for_step_uncommitted",
+                                  wraps=db._try_claim_for_step_uncommitted) as writer:
+                    deadline = bind(inv, entry, audit_ids)
+                writer.assert_called_once()
+                passed = writer.call_args.kwargs
+                assert passed["audit_ids"] is audit_ids and passed["expected"] is inv.task
+                assert passed["metadata"] is inv.metadata
+                receipt, = audit(org, "task_resumed_from_jobs")
+                assert type(receipt["id"]) is int and audit_ids == [receipt["id"]]
+                committed.append((entry, audit_ids))
+                return deadline
+
+            with patch.object(TaskInvocation, "_claim_and_bind_uncommitted", observe):
+                sid, _ = await launch_step(org, "worker", done, metadata=metadata)
+            (entry, audit_ids), = committed
+            assert entry["context"]["audit_ids"] is audit_ids and entry["session_id"] == sid
+            assert audit_ids == [audit(org, "task_resumed_from_jobs")[0]["id"]]
         else:
             with patch.object(orch, "_run_agent", direct):
                 await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
         assert db.get_task(PREDECESSOR).status == TaskStatus.COMPLETED
-        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, metadata)
+        await asyncio.to_thread(run_step_impl, orch, PREDECESSOR, duplicate)
         assert len(launched) == len(audit(org, "task_resumed_from_jobs")) == 1
         assert len(db.get_task_results(PREDECESSOR)) == 2
         assert _blocked_jobs_resume_header_if_applicable(orch, PREDECESSOR) is None
@@ -4245,6 +4385,10 @@ async def test_resume_prelaunch_cut(org_client: OrgClient, tmp_path: Path, cut: 
             if cut == "result":
                 org.sessions.set_active(PREDECESSOR, "worker", "next", org_slug=org.slug)
                 assert (await submit(client, "next", dict(output_summary="Done", decision=dict(action="done")))).is_success
+        resume, = audit(org, "task_resumed_from_jobs")
+        assert type(resume["id"]) is int
+        unrelated = db.insert_audit_log("other", "keeper", "progress", {"message": "unrelated"})
+        assert unrelated > resume["id"]
         path = tmp_path / "committed.db"
         with closing(sqlite3.connect(db.path)) as src, closing(sqlite3.connect(path)) as dst:
             src.backup(dst)
@@ -4257,10 +4401,19 @@ async def test_resume_prelaunch_cut(org_client: OrgClient, tmp_path: Path, cut: 
             if installed:
                 from runtime.infrastructure.task_pause_controls import TaskPauseStore
                 saved._task_pause_store = TaskPauseStore(saved, org.slug)
-                with saved.coherent_read_view():
-                    entry, = saved._task_pause_store.row_uncommitted(PREDECESSOR)["journal"]["entries"]
-                assert entry["session_id"] == "next" and entry["phase"] == "possible_launch"
-                assert entry["context"]["audit_ids"] == [audit(org, "task_resumed_from_jobs")[0]["id"]]
+
+            def check_receipt(phase: str) -> None:
+                event, = (row for row in saved.get_audit_logs(PREDECESSOR)
+                          if row["action"] == "task_resumed_from_jobs")
+                assert type(event["id"]) is int and event == resume
+                assert saved.get_audit_logs("other")[-1]["id"] == unrelated
+                if installed:
+                    with saved.coherent_read_view():
+                        entry, = saved._task_pause_store.row_uncommitted(PREDECESSOR)["journal"]["entries"]
+                    assert entry["session_id"] == "next" and entry["phase"] == phase
+                    assert entry["context"]["audit_ids"] == [event["id"]]
+
+            check_receipt("possible_launch")
             fresh = Orchestrator(saved, orch._settings, orch._paths, org.slug, org.teams)
             queue = TaskQueue()
             fresh.attach_queue(queue)
@@ -4271,6 +4424,8 @@ async def test_resume_prelaunch_cut(org_client: OrgClient, tmp_path: Path, cut: 
             with patch.object(fresh, "_run_agent") as launch:
                 for _ in range(2):
                     await asyncio.to_thread(_sweep_on_startup, saved, queue, org.slug, fresh)
+                    # The startup sweep retains the uncertain launch, never a new grant.
+                    check_receipt("unknown")
             assert not launch.called and queue._queue.empty()
             current = saved.get_task(PREDECESSOR)
             assert current.status == {"pause": TaskStatus.IN_PROGRESS, "result": TaskStatus.COMPLETED}.get(

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,9 @@ from typing import Callable, Generator, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from runtime.platform.session_backend import CleanupIdentity, CleanupObservation, CleanupTarget
+from runtime.platform.session_backend import (
+    CleanupIdentity, CleanupObservation, CleanupStatus, CleanupTarget, Receipt, RunningHandle,
+)
 
 MAX_RECORD_BYTES = 32768
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -94,6 +97,100 @@ class CleanupCause(BaseModel):
     generation: int = Field(ge=1)
 
 
+class TaskFinish(BaseModel):
+    """Original Linux task finish only. Never synthesized from a later probe."""
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    version: int = Field(ge=1, le=1)
+    generation: int = Field(ge=2)
+    task_id: str | None = Field(default=None, min_length=1, max_length=128)
+    request_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    handle_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @staticmethod
+    def digest(target: CleanupTarget, request_id: str) -> str:
+        handle = dict(backend=target.backend, request_id=request_id, token=target.unit)
+        return hashlib.sha256(json.dumps(handle, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    @staticmethod
+    def matches(record: HostCleanupRecord, running: RunningHandle) -> bool:
+        target = record.target
+        return (record.phase == "bound" and target is not None and target.invocation_id is not None
+                and record.owner.thread_id is None and running.invocation_kind == "task"
+                and (running.backend, running.token) == (target.backend, target.unit)
+                and re.fullmatch(r"[0-9a-f]{64}", running.request_id) is not None
+                and any((p.pid, p.start_identity) == (running.root_pid, running.start_identity)
+                        for p in target.original_processes))
+
+
+class TaskCleanFinish(TaskFinish):
+    task_id: str = Field(min_length=1, max_length=128)
+
+    @staticmethod
+    def covers(target: CleanupTarget, observation: CleanupObservation | None) -> bool:
+        if (observation is None or not observation.quiescent or observation.unit != target.unit
+                or observation.boot_id != target.boot_id
+                or tuple(check.original for check in observation.original_checks) != target.original_processes):
+            return False
+        if observation.unit_result == "not_found":
+            return observation.cgroup_result == "absent"
+        return (observation.invocation_id == target.invocation_id
+                and (observation.cgroup_result == "absent" or
+                     (observation.control_group, observation.cgroup_device, observation.cgroup_inode) ==
+                     (target.expected_cgroup, target.cgroup_device, target.cgroup_inode)))
+
+    @classmethod
+    def observe(cls, record: HostCleanupRecord, running: RunningHandle, receipt: Receipt,
+                task_id: str) -> TaskCleanFinish | None:
+        observation = receipt.cleanup_observation
+        if (not cls.matches(record, running) or receipt.backend != running.backend
+                or receipt.cleanup_status not in (CleanupStatus.CLEAN, CleanupStatus.TERM, CleanupStatus.KILL)
+                or receipt.survivors or not receipt.quiescent or not cls.covers(record.target, observation)):
+            return None
+        return cls(version=1, generation=record.generation + 1, task_id=task_id,
+                   request_id=running.request_id, handle_digest=cls.digest(record.target, running.request_id))
+
+
+class TaskTeardownFailure(TaskFinish):
+    code: Literal["task_teardown_exception", "task_teardown_survivors"]
+
+    @staticmethod
+    def survivors(target: CleanupTarget, observation: CleanupObservation | None) -> set[tuple[int, str]]:
+        if (observation is None or not observation.identity_matches or observation.unit != target.unit
+                or observation.boot_id != target.boot_id):
+            return set()
+        # An original identity can outlive its unit. New members need the
+        # original bound cgroup, never just a recycled path or PID.
+        live = {p.original for p in observation.original_checks
+                if p.result == "live" and p.original in target.original_processes}
+        if ((observation.invocation_id, observation.control_group,
+             observation.cgroup_device, observation.cgroup_inode) ==
+                (target.invocation_id, target.expected_cgroup, target.cgroup_device, target.cgroup_inode)):
+            live.update(observation.members)
+            live.update(p.original for p in observation.survivor_checks if p.result == "live")
+        return {(p.pid, p.start_identity) for p in live}
+
+    @classmethod
+    def observe(cls, record: HostCleanupRecord, running: RunningHandle, receipt: Receipt | None,
+                *, teardown_raised: bool) -> TaskTeardownFailure | None:
+        target = record.target
+        if not cls.matches(record, running):
+            return None
+        if receipt is None:
+            if not teardown_raised:
+                return None
+            code = "task_teardown_exception"
+        else:
+            if (receipt.backend != target.backend or receipt.quiescent
+                    or receipt.cleanup_status != CleanupStatus.INCOMPLETE or not receipt.survivors):
+                return None
+            live = cls.survivors(target, receipt.cleanup_observation)
+            if not any(s.backend == target.backend and (s.pid, s.start_identity) in live for s in receipt.survivors):
+                return None
+            code = "task_teardown_survivors"
+        return cls(version=1, generation=record.generation + 1, code=code,
+                   request_id=running.request_id, handle_digest=cls.digest(target, running.request_id))
+
+
 class HostCleanupRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     version: int = Field(default=1, strict=True, ge=1, le=1)
@@ -107,7 +204,9 @@ class HostCleanupRecord(BaseModel):
     prelaunch_closed: bool = False
     remembered_processes: tuple[CleanupIdentity, ...] = Field(default=(), max_length=1024)
     remembered_complete: bool = True
-    causes: tuple[CleanupCause, ...] = Field(default=(), max_length=16)
+    task_clean: TaskCleanFinish | None = None
+    binding_pending: bool = False
+    causes: tuple[CleanupCause | TaskTeardownFailure, ...] = Field(default=(), max_length=16)
     original_observation: CleanupObservation | None = None
     latest_observation: CleanupObservation | None = None
     retry_index: int = Field(default=0, ge=0, le=5)
@@ -130,6 +229,29 @@ class HostCleanupRecord(BaseModel):
             raise ValueError("duplicate remembered identity")
         if len(set((c.code, c.generation) for c in self.causes)) != len(self.causes):
             raise ValueError("duplicate cleanup cause")
+        failures = [c for c in self.causes if isinstance(c, TaskTeardownFailure)]
+        if self.binding_pending and not (self.task_clean or (failures and failures[0].task_id)):
+            raise ValueError("missing interrupted binding owner")
+        clean = self.task_clean
+        if clean is not None:
+            if (failures or self.owner.thread_id is not None or self.target is None
+                    or not self.target.invocation_id or self.phase != "retiring" or self.prelaunch_closed
+                    or clean.generation > self.generation or not clean.covers(self.target, self.original_observation)
+                    or clean.generation == self.generation and (self.causes or self.original_observation != self.latest_observation)
+                    or clean.digest(self.target, clean.request_id) != clean.handle_digest):
+                raise ValueError("invalid original clean task finish")
+        if failures:
+            failure = failures[0]
+            raised = failure.code == "task_teardown_exception"
+            why = "cleanup_exception" if raised else "cleanup_incomplete"
+            if (len(failures) != 1 or self.owner.thread_id is not None or self.target is None
+                    or not self.target.invocation_id or self.phase not in ("unresolved", "publish_pending", "retiring")
+                    or failure.generation > self.generation
+                    or CleanupCause(code=why, generation=failure.generation) not in self.causes
+                    or failure.digest(self.target, failure.request_id) != failure.handle_digest
+                    or (self.original_observation is not None if raised else
+                        not failure.survivors(self.target, self.original_observation))):
+                raise ValueError("invalid original task teardown")
         for observation in (self.original_observation, self.latest_observation):
             if observation is not None and (self.target is None or observation.unit != self.target.unit):
                 raise ValueError("foreign cleanup observation")
@@ -151,7 +273,12 @@ class HostCleanupRecord(BaseModel):
     def to_bytes(self) -> bytes:
         # UNKNOWN snapshots discard optional latest data. Omitting its null
         # fields leaves room for the coverage marker even at the old byte cap.
-        data = json.dumps(self.model_dump(mode="json", exclude_none=not self.remembered_complete), sort_keys=True,
+        value = self.model_dump(mode="json", exclude_none=not self.remembered_complete)
+        if self.task_clean is None:
+            value.pop("task_clean", None)
+        if not self.binding_pending:
+            value.pop("binding_pending")
+        data = json.dumps(value, sort_keys=True,
                           separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(data) > MAX_RECORD_BYTES:
             raise HostCleanupError("cleanup record exceeds byte budget")
@@ -555,6 +682,18 @@ class HostCleanupStore:
                 or not set(old.remembered_processes).issubset(set(new.remembered_processes))
                 or not set(old.causes).issubset(set(new.causes))):
             raise HostCleanupError("invalid cleanup transition")
+        if old.task_clean != new.task_clean and (
+                old.task_clean is not None or old.phase != "bound" or new.phase != "retiring"
+                or new.task_clean.generation != new.generation or new.causes
+                or new.original_observation != new.latest_observation):
+            raise HostCleanupError("changed original clean finish")
+        if old.binding_pending != new.binding_pending and (
+                old.phase != "bound" or not new.binding_pending or new.phase not in ("retiring", "unresolved")):
+            raise HostCleanupError("changed task binding state")
+        for cause in new.causes:
+            if isinstance(cause, TaskTeardownFailure) and cause not in old.causes and (
+                    old.phase != "bound" or new.phase != "unresolved" or cause.generation != new.generation):
+                raise HostCleanupError("late task teardown cause")
         if old.target != new.target:
             if old.target is None:
                 if new.target is None or new.target.unit != old.reserved_unit or new.target.invocation_id is not None:

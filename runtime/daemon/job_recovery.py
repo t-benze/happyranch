@@ -39,7 +39,9 @@ class _Cursor:
     priority_offset: int = 0
     waiter: str = ''
     lane: int = 0
-    waiter_first: bool = False
+    first: int = 0
+    pending: int = 0
+    pending_upper: int = 0
 
 
 class JobRecovery:
@@ -61,13 +63,16 @@ class JobRecovery:
 
     def _next_job(self, org: Any, cursor: _Cursor, deadline: float) -> str | None:
         db = org.db
-        priority = cursor.lane != 3
-        cursor.lane = (cursor.lane + 1) % 4
-        if priority:
-            # At most four projections/status lookups per priority slot.
+        lane = cursor.lane
+        cursor.lane = (lane + 1) % 4
+        if lane != 3:
+            # Per org: 4+3+3 priority probes (two rows each), up to four
+            # general fallbacks and four selections, two waiter projections
+            # and two pending pairs (upper and key). An empty priority page
+            # costs no row, so each fallback there replaces a probe pair.
             # Terminal-job waiters belong to the independent retry lane; they
             # must not occupy all running slots while their hints are queued.
-            for _ in range(4):
+            for _ in range(4 if lane == 0 else 3):
                 if time.monotonic() >= deadline:
                     return None
                 rows = self._waiter_page(db, cursor.priority)
@@ -118,20 +123,28 @@ class JobRecovery:
             org = orgs[slug]
             db = org.db
             cursor = self._cursors.setdefault(db, _Cursor())
-            waiter_first = cursor.waiter_first
-            cursor.waiter_first = not waiter_first
             with org._runner_lifetime() as admitted:
                 if not admitted:
                     continue
                 # Alternate which independent lane owns the first opportunity;
                 # a slow positive candidate cannot starve durable waiter retries.
                 failure_logged = False
-                for lane in (('waiter', 'running') if waiter_first else ('running', 'waiter')):
+                lanes = ('running', 'waiter', 'pending', 'retire')
+                first = cursor.first
+                cursor.first = (first + 1) % len(lanes)
+                for lane in lanes[first:] + lanes[:first]:
                     seen: set[str] = set()
-                    for _ in range(2 if lane == 'waiter' else 4):
+                    for _ in range({'waiter': 2, 'running': 4, 'pending': 2, 'retire': 1}[lane]):
                         if time.monotonic() >= deadline or jobs_runner._JOBS_SHUTTING_DOWN:
                             break
                         try:
+                            if lane == 'pending':
+                                if not await joined_thread(self._pending_one, org, cursor, deadline):
+                                    break
+                                continue
+                            if lane == 'retire':
+                                await self._retire_one(org)
+                                continue
                             if lane == 'waiter':
                                 await joined_thread(self._retry_waiter, org, cursor)
                                 continue
@@ -144,6 +157,48 @@ class JobRecovery:
                             if not failure_logged:
                                 logger.exception('Job recovery %s unavailable in org %s', lane, slug)
                                 failure_logged = True
+
+    @staticmethod
+    def _pending_one(org: Any, cursor: _Cursor, deadline: float) -> bool:
+        """Seek one never-started job. Advance past damage and freeze the sweep."""
+        from runtime.workflows.sequential_jobs import retire_pending_job
+        db = org.db
+        if not cursor.pending_upper:
+            rows = db.fetch_all_readonly(
+                "SELECT rowid FROM jobs INDEXED BY jobs_status_idx WHERE status='pending' ORDER BY rowid DESC LIMIT 1")
+            if not rows:
+                return False
+            cursor.pending_upper = rows[0][0]
+        rows = db.fetch_all_readonly(
+            "SELECT rowid, CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 512 THEN id END, "
+            "CASE WHEN typeof(task_id)='text' AND length(CAST(task_id AS BLOB)) BETWEEN 1 AND 128 THEN task_id END "
+            "FROM jobs INDEXED BY jobs_status_idx WHERE status='pending' AND rowid>? AND rowid<=? "
+            "ORDER BY rowid LIMIT 1", (cursor.pending, cursor.pending_upper))
+        if not rows:
+            cursor.pending = cursor.pending_upper = 0
+            return False
+        cursor.pending, jid, task_id = rows[0]
+        more = cursor.pending < cursor.pending_upper
+        if not more:
+            cursor.pending = cursor.pending_upper = 0
+        if jid and task_id and org.db is db and time.monotonic() < deadline:
+            retire_pending_job(org, task_id, jid, deadline=deadline)
+        return more
+
+    @staticmethod
+    async def _retire_one(org: Any) -> None:
+        # Only the original done callback can enqueue a released registration.
+        # No asyncio task inspection or scan of unrelated live registrations.
+        from runtime.workflows.sequential_jobs import _retire_original, cancel_recheck
+        with jobs_runner._REGISTRATION_LOCK:
+            pending = getattr(org.db, '_cancelled_job_retirements', None)
+            if not pending:
+                return
+            original = next(iter(pending))
+            owner = pending[original]
+            pending.move_to_end(original)
+        if owner.org is org and await joined_thread(_retire_original, owner, original):
+            await joined_thread(cancel_recheck, org, original.task_id)
 
     def _retry_waiter(self, org: Any, cursor: _Cursor) -> None:
         rows = self._waiter_page(org.db, cursor.waiter)

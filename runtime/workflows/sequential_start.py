@@ -805,6 +805,8 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         # The batch is prepared before its rows are inserted. Reserve distinct
         # prospective numbers under this same SQLite writer, then commit all
         # task/visit/run/outbox rows together. No other writer can advance MAX.
+        from runtime.workflows.sequential_cancel_clock import require_workspace
+        checked_workspaces: set[str] = set()
         first_task_number = int(db.next_task_id()[5:])
         for command_value, capture in zip(value['workflows'], captures, strict=True):
             raw = _bytes(command_value)
@@ -827,6 +829,12 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
                 original_limits=storage.limits, authority=authority, capture=capture.authority,
                 assignments=capture, budget=budget, wait_set_id=wait_id, pins=(compiled, setting, storage),
                 targeted_ownership=narrow))
+            # No writes between preparations. Charge the same cancellation
+            # history once per workspace in this writer snapshot only.
+            principal = prepared[-1]['entry']['principal']
+            if principal not in checked_workspaces:
+                require_workspace(conn, org_slug, principal, budget)
+                checked_workspaces.add(principal)
             limits = generic_limits(compiled, storage.limits, command.lower_limits)
             if isinstance(remaining, tuple):
                 ceiling = remaining[len(prepared) - 1]

@@ -2279,6 +2279,12 @@ preemption.
 
 ## Forward-only terminal task worktrees
 
+The child hook and root batch recheck original sequential cancellation
+custody before removal. A pending shutdown or missing verified drain after
+shutdown failure retains the step worktree with
+`cancellation_cleanup_pending`. Unreadable evidence prevents removal.
+A later release cannot replay a spent terminal hook or root batch.
+
 The existing child hook remains a one-task, five-second attempt and honors maker
 `worktree-deferred:` evidence. A newly committed structural root (`parent_task_id
 IS NULL`, including workflow tasks) reaching `completed`, `failed`, `cancelled`
@@ -6868,6 +6874,10 @@ dispatch, and an ended attempt is not relabeled running during retry backoff.
 The ordinary manager owner may receive a bounded stored event page while its
 workflow runs and ordinary work continue. Event readiness is separate from
 ordinary join readiness and from dispatch terminality to its own parent.
+A Pending manager still carries its predecessor SID. Preliminary prompt
+assembly omits the workflow page. Admission stages delivery and binds
+the new SID atomically. The final executable prompt reads only that
+session's committed delivery, on both classic and Pending layouts.
 Unfinished chains/fanouts are retained at entry. The shared terminal reader
 excludes workflow start/control/wait callbacks, including after their last run
 returns; a later genuine ordinary done closes the task after an admission-fence

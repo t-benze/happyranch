@@ -1640,6 +1640,9 @@ class Orchestrator:
                 scratch_creation.discard_if_unstarted(
                     session_started=pause_invocation is None or pause_invocation.admitted,
                 )
+                if (pause_invocation is not None and pause_invocation.owner == 'sequential'
+                        and scratch_creation.removed_empty and not pause_invocation.admitted):
+                    pause_invocation._discarded_scratch = scratch_creation.identity
             if pause_invocation is not None:
                 pause_invocation.phase("unknown" if pause_invocation.unsettled else "result_processing",
                                        started_at=None, captured_generation=None)

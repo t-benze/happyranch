@@ -16,7 +16,7 @@ import type { SequentialProjectionUnavailable } from '@/lib/api/types';
 import type { MessageKey } from '@/lib/i18n';
 import { deriveRun, parseDefinition, pluralTaskLinks } from '@/lib/workflowSequentialView';
 import { TONE_CLASS, type Tone } from '@/design-system/patterns/semanticTone';
-import { RunHeadlineText, RunStateBadge } from './SequentialRunPresentation';
+import { CancellationFacts, RunHeadlineText, RunStateBadge } from './SequentialRunPresentation';
 
 export function isAccessRefusal(error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status;
@@ -169,6 +169,7 @@ function GenericLinkedRun({ run, taskId, base, relationships }: { run: GenericSe
       <GenericRunState run={run} />
       <span className="text-text-muted">{t('seqwf.versionLink', { identity: run.definition.identity, version: run.definition.version })}</span>
     </div>
+    {run.cancellation && <CancellationFacts value={run.cancellation} />}
     <ul className="mt-1">{relationships.length ? relationships.map((r, i) => <li key={`${i}:${r.relationship}:${r.visit_id ?? ''}`}>
       {r.relationship === 'visit' ? render('seqwf.v2.banner.relVisit', { run: runLink, visit: <span className="font-mono">{r.visit_id ?? '—'}</span> })
         : Object.prototype.hasOwnProperty.call(REL, r.relationship) ? render(REL[r.relationship], { run: runLink, task }) : <>{r.relationship} {runLink}</>}
