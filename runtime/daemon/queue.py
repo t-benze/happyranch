@@ -10,7 +10,7 @@ forwarded unchanged to ``run_step`` and defaults to ``None`` when omitted.
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 if TYPE_CHECKING:
     from runtime.daemon.metrics import MetricsRegistry
+    from runtime.orchestrator.host_supervisor import AdmissionController, AdmissionScope
     from runtime.daemon.org_state import OrgState
 
 logger = logging.getLogger("happyranch.daemon.queue")
@@ -36,6 +37,9 @@ PUBLICATION_TIMEOUT_SECONDS = 5.0
 
 class _Dispatcher(Protocol):
     def task_attachment(self, slug: str) -> OrgState | None: ...
+    def task_dispatch_scope(
+        self, slug: str, task_id: str, metadata: dict | None = None, *, attachment: OrgState,
+    ) -> tuple[str, str] | None: ...
     def run_step(self, slug: str, task_id: str, metadata: dict | None = None, **kwargs: object) -> None: ...
     def heartbeat(self, slug: str, task_id: str, queue_owner: object = None, **kwargs: object) -> None: ...
     def worker_started(self, slug: str, task_id: str, **kwargs: object) -> object: ...
@@ -54,6 +58,7 @@ class _NativeWork:
     dispatcher: _Dispatcher
     item: _QueueItem
     attachment: OrgState | None = None
+    runner: ThreadPoolExecutor | None = None
     task: asyncio.Task | None = None
     preparation: asyncio.Future | None = None
     run: asyncio.Future | None = None
@@ -81,12 +86,20 @@ class _TrackedAsyncQueue(asyncio.Queue[_QueueItem]):
         self._admission_lock = admission_lock
         self._on_remove = on_remove
 
-    def _get(self) -> _QueueItem:
+    def first_eligible(self, held: set[str]) -> int | None:
+        # No copy, rotation or temporary removal of covered deliveries.
+        return next((i for i, item in enumerate(self._queue) if item[0] not in held), None)
+
+    def _get(self, index: int = 0) -> _QueueItem:
         # asyncio.Queue.get/get_nowait both remove through this synchronous
         # hook. Holding the same lock as enqueue_if_absent makes "pending"
         # end at the exact dequeue operation, without a taken-item gap.
         with self._admission_lock:
-            item = super()._get()
+            if index:
+                item = self._queue[index]
+                del self._queue[index]
+            else:
+                item = super()._get()
             self._on_remove(item)
             return item
 
@@ -174,10 +187,13 @@ class TaskQueue:
         # Native async redelivery needs an insertion receipt that
         # survives dequeue while its native generation acknowledgement runs.
         self._native_publication_puts: dict[tuple[str, str], bool] = {}
-        self._queue: asyncio.Queue[_QueueItem] = _TrackedAsyncQueue(
+        self._queue = _TrackedAsyncQueue(
             self._admission_lock, self._record_dequeue,
         )
         self._worker_tasks: list[asyncio.Task] = []
+        self._ready = asyncio.Event()
+        self._rediscovery_scheduled = False
+        self._workers: AdmissionController | None = None
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
         self._native_work: set[_NativeWork] = set()
@@ -219,6 +235,7 @@ class TaskQueue:
                 return
             self._queue.put_nowait((slug, task_id, metadata))
             self._pending_counts[(slug, task_id)] += 1
+            self._ready.set()
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
 
@@ -319,12 +336,31 @@ class TaskQueue:
                     "task queue is stopping; refusing %s/%s", slug, task_id,
                 )
                 return False
-            if self._pending_counts[key] or key in self._admission_reservations:
+            if self._pending_counts[key]:
+                # The original delivery may now be due. Refuse the duplicate
+                # as before, but let the pump re-read eligibility. Before
+                # startup the pump's first pass already covers pending work.
+                if self._worker_tasks and not self._rediscovery_scheduled:
+                    loop = self._worker_tasks[0].get_loop()
+                    try:
+                        loop.call_soon_threadsafe(self._notify_rediscovery)
+                    except RuntimeError:
+                        logger.exception("task pump rediscovery wake failed")
+                    else:
+                        self._rediscovery_scheduled = True
+                return False
+            if key in self._admission_reservations:
                 return False
             self._admission_reservations.add(key)
             if track_put:
                 self._native_publication_puts[key] = False
             return True
+
+    def _notify_rediscovery(self) -> None:
+        with self._admission_lock:
+            self._rediscovery_scheduled = False
+            if not self._stopping and self._pending_counts:
+                self._ready.set()
 
     def _release_bounded_enqueue(self, key: tuple[str, str]) -> None:
         with self._admission_lock:
@@ -382,31 +418,59 @@ class TaskQueue:
                     # successful retirement; do not spin on a done future.
                     return future.result()
 
-    def _submit(self, dispatcher: _Dispatcher, item: _QueueItem) -> _NativeWork | None:
+    @staticmethod
+    async def _start_runner() -> ThreadPoolExecutor | None:
+        # submit can enqueue its callable BEFORE Thread.start raises. Only
+        # submit a no-op until we know the private thread exists. Even a late
+        # start in a discarded executor can never run a delivery.
+        runner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="task-run")
+        try:
+            runner.submit(lambda: None)
+        except (RuntimeError, OSError):
+            runner.shutdown(wait=False)
+            # Keep the FIFO head pending. Don't spin on producer wakeups.
+            await asyncio.sleep(.1)
+            return None
+        return runner
+
+    def _submit(self, dispatcher: _Dispatcher, item: _QueueItem,
+                runner: ThreadPoolExecutor | None = None) -> _NativeWork | None:
         # Submission and org close/preflight are synchronous on the event loop.
-        # Register the obligation before creating any executor future/await.
+        # Register before submitting any dispatcher callback or awaiting.
         if self._stopping:
             return None
         attachment_reader = getattr(dispatcher, "task_attachment", None)
         attachment = attachment_reader(item[0]) if attachment_reader else None
         if attachment_reader is not None and attachment is None:
             return None
-        work = _NativeWork(dispatcher, item, attachment)
+        work = _NativeWork(dispatcher, item, attachment, runner)
         if attachment is not None and not attachment._acquire_native_task(work):
             return None
         with self._admission_lock:
             self._native_work.add(work)
         work.task = asyncio.create_task(self._run_owned(work))
+
+        def shutdown(_task: asyncio.Task) -> None:
+            if work.runner is not None:
+                work.runner.shutdown(wait=False)
+
+        work.task.add_done_callback(shutdown)
         return work
 
     async def _run_owned(self, work: _NativeWork) -> None:
         loop = asyncio.get_running_loop()
         slug, task_id, metadata = work.item
         hb = None
+        submitting_run = False
         t0 = time.monotonic()
         try:
+            # Direct consumers already own a removed item. Keep that same
+            # attachment across startup retries, before preparing an owner.
+            while work.runner is None and not self._stopping and not work.abandoned:
+                work.runner = await self._start_runner()
             if self._stopping or work.abandoned:
                 return
+            runner = work.runner
             admission = getattr(work.dispatcher, "task_admission_allowed", None)
             if admission is not None and not work.call(
                 "task_admission_allowed", slug, task_id, metadata,
@@ -414,16 +478,20 @@ class TaskQueue:
                 return
             if getattr(work.dispatcher, "worker_started", None) is not None:
                 work.preparation = loop.run_in_executor(
-                    None, work.call("worker_started", slug, task_id),
+                    runner, work.call("worker_started", slug, task_id),
                 )
                 work.owner = await self._join_native(work, work.preparation)
             # Late preparation after cancellation must retire its returned
             # owner, without launching another native run during shutdown.
             if not self._stopping and not work.abandoned:
                 hb = asyncio.create_task(self._heartbeat(work))
+                # Reuse the proven worker through retirement. Long host waits
+                # cannot borrow the loop pool needed by replies.
+                submitting_run = True
                 work.run = loop.run_in_executor(
-                    None, work.call("run_step", slug, task_id, metadata),
+                    runner, work.call("run_step", slug, task_id, metadata),
                 )
+                submitting_run = False
                 await self._join_native(work, work.run)
         except BaseException as exc:
             work.failures.append(exc)
@@ -436,11 +504,13 @@ class TaskQueue:
             # A failed run still genuinely returned and can retire its owner;
             # cancellation of its future is NOT that proof. Retain failures
             # even when worker_finished succeeds; never infer settlement.
-            returned = work.run is None or (work.run.done() and not work.run.cancelled())
+            returned = not submitting_run and (
+                work.run is None or (work.run.done() and not work.run.cancelled())
+            )
             if work.owner is not None and returned:
                 try:
                     work.retirement = loop.run_in_executor(
-                        None, work.dispatcher.worker_finished, slug, task_id, work.owner,
+                        runner, work.dispatcher.worker_finished, slug, task_id, work.owner,
                     )
                     await self._join_native(work, work.retirement)
                 except BaseException as exc:
@@ -451,7 +521,7 @@ class TaskQueue:
                     work.attachment._release_native_task(work)
                 with self._admission_lock:
                     self._native_work.remove(work)
-            self._queue.task_done()
+                self._queue.task_done()
             if self._metrics_registry is not None:
                 self._metrics_registry.record_loop_tick(
                     "run_step_worker", 0, time.monotonic() - t0,
@@ -468,16 +538,126 @@ class TaskQueue:
             work.abandoned = True
             raise
 
-    async def _worker_loop(self, dispatcher: _Dispatcher) -> None:
-        while not self._stopping:
-            item = await self._queue.get()
-            await self._consume(dispatcher, item)
+    async def _read_scope(self, dispatcher: _Dispatcher, item: _QueueItem,
+                          runner: ThreadPoolExecutor) -> tuple[str, str] | None:
+        """Borrow the proven runner while the delivery is still pending."""
+        reader = getattr(dispatcher, "task_dispatch_scope", None)
+        if reader is None:
+            return None
+        slug, key, metadata = item
+        attachment = dispatcher.task_attachment(slug)
+        work = _NativeWork(dispatcher, item, attachment, runner, task=asyncio.current_task())
+        if attachment is None or not attachment._acquire_native_task(work):
+            return None
+        try:
+            work.preparation = asyncio.get_running_loop().run_in_executor(
+                runner, partial(reader, slug, key, metadata, attachment=attachment))
+            result = await self._join_native(work, work.preparation)
+        except Exception:
+            # Failed lookups supply no scope. A missing submission receipt
+            # cannot release the attachment or certify a clean shutdown.
+            if work.preparation is None:
+                raise
+            logger.warning("task scope unavailable for %s/%s", slug, key)
+            result = None
+        finally:
+            if work.preparation is None or work.preparation.cancelled():
+                with self._admission_lock:
+                    self._native_work.add(work)
+            else:
+                attachment._release_native_task(work)
+        if work.abandoned:
+            raise asyncio.CancelledError
+        return result if dispatcher.task_attachment(slug) is attachment else None
 
-    def start_workers(self, dispatcher: _Dispatcher, n: int = 6) -> None:
-        for _ in range(n):
-            self._worker_tasks.append(
-                asyncio.create_task(self._worker_loop(dispatcher))
-            )
+    async def _worker_loop(self, dispatcher: _Dispatcher, admission: AdmissionController) -> None:
+        def retired(work: _NativeWork, _task: asyncio.Task) -> None:
+            if work not in self._native_work:
+                admission.retire_task(work.item)
+                self._ready.set()
+
+        runner = None
+        try:
+            while not self._stopping:
+                self._ready.clear()
+                with self._admission_lock:
+                    selection = None if self._queue.empty() else admission.task_candidates()
+                    if selection is not None:
+                        scopes, confirmed_only = selection
+                        held = {s.org for s in scopes if s.kind == "org"}
+                        index = self._queue.first_eligible(held)
+                if selection is None or index is None:
+                    await self._ready.wait()
+                    continue
+                if runner is None:
+                    runner = await self._start_runner()
+                    if runner is None:
+                        continue
+
+                # Only narrow causes require a dispatch read. Never infer a
+                # session from the queue key. Unknown items can still follow
+                # ordinary preparation, but cannot claim a confirmed turn.
+                narrow = {s.org for s in scopes if s.kind in ("agent", "session")}
+                candidate = self._queue._queue[index]
+                if candidate[0] in narrow:
+                    blocked = {(s.org, s.agent_id, s.logical_id) for s in scopes}
+                    # The pump is the only consumer. Native publishers may
+                    # append while we await, so iterate stable references.
+                    for index, candidate in enumerate(tuple(self._queue._queue)):
+                        slug = candidate[0]
+                        if slug in held:
+                            continue
+                        if slug not in narrow:
+                            break
+                        identity = await self._read_scope(dispatcher, candidate, runner)
+                        if self._stopping:
+                            return
+                        if identity is None:
+                            if not confirmed_only:
+                                break
+                        elif ((slug, identity[0], None) not in blocked
+                              and (slug, *identity) not in blocked):
+                            break
+                    else:
+                        await self._ready.wait()
+                        continue
+
+                def dequeue(current: frozenset[AdmissionScope], require_identity: bool) -> _QueueItem | None:
+                    if (current != scopes or require_identity != confirmed_only
+                            or index >= self._queue.qsize() or self._queue._queue[index] is not candidate):
+                        return None
+                    return self._queue._get(index)
+
+                with self._admission_lock:
+                    item = None if self._stopping else admission.take_task(dequeue)
+                if item is None:
+                    # Re-select on changed coverage or capacity. A wake which
+                    # arrived during the native read must not be lost.
+                    continue
+                # No await between removal and native registration. The
+                # queue-owned task survives cancellation of this pump.
+                work = self._submit(dispatcher, item, runner)
+                if work is None:
+                    runner.shutdown(wait=False)
+                    self._queue.task_done()
+                    admission.retire_task(item)
+                else:
+                    work.task.add_done_callback(partial(retired, work))
+                runner = None
+                await asyncio.sleep(0)
+        finally:
+            if runner is not None:
+                runner.shutdown(wait=False)
+
+    def start_workers(self, dispatcher: _Dispatcher, n: int = 6, *,
+                      admission: AdmissionController | None = None) -> None:
+        if admission is None:
+            from runtime.orchestrator.host_supervisor import AdmissionController
+            admission = AdmissionController(cap=n)
+        loop = asyncio.get_running_loop()
+        admission.bind_workers(n, lambda: loop.call_soon_threadsafe(self._ready.set))
+        self._workers = admission
+        self._worker_tasks.append(asyncio.create_task(self._worker_loop(dispatcher, admission)))
 
     def is_running(self) -> bool:
         with self._admission_lock:
@@ -500,6 +680,8 @@ class TaskQueue:
     def close_admission(self) -> None:
         with self._admission_lock:
             self._stopping = True
+            if self._workers is not None:
+                self._workers.close_workers()
 
     def assert_native_idle(self) -> None:
         with self._admission_lock:

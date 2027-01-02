@@ -1271,9 +1271,9 @@ def _run_command(
     """Run one agent subprocess under the per-provider throttle (issue #85).
 
     The Popen+communicate body is wrapped in ``_launch`` and handed to the
-    process-wide ``ProviderThrottle``: it acquires a per-``provider`` slot,
-    honors inter-launch spacing, and on a detected rate limit releases the slot,
-    sleeps the backoff, and re-launches — ``_launch`` is idempotent because a
+    process-wide ``ProviderThrottle``. It honors inter-launch spacing and,
+    on a failed rate limit with a remaining retry, sleeps the backoff and
+    re-launches — ``_launch`` is idempotent because a
     rate-limited attempt did no useful work (never called ``report-completion``)
     and ``on_started`` simply re-stamps the new pid into SessionTracker.
 
@@ -2696,9 +2696,7 @@ class CustomAdapterExecutor:
         # ── D7B: route through per-provider throttle (Fix 3) ──────
         # The Popen+communicate+parse+validate body is wrapped in _launch
         # and handed to ProviderThrottle — same pattern as _run_command.
-        # Acquires a per-provider slot, honors inter-launch spacing, and
-        # on a detected rate limit releases the slot, sleeps the backoff,
-        # and re-launches.
+        # Same per-provider spacing and single retry owner as built-ins.
         from runtime.orchestrator.thread_move import thread_preparation_effects
         with thread_preparation_effects():
             workspace.mkdir(parents=True, exist_ok=True)

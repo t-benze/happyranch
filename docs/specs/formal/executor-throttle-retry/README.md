@@ -12,7 +12,7 @@ outside required CI (THR-291).
 | --- | --- |
 | `raw`, `Classified`, `Classify` | `runtime/orchestrator/executors.py:_is_opencode_rate_limit`: last usable v2 stdout error; quota/auth/no-route veto status/message; typed rate-limit, status 429 or legacy signature; no usable error falls back to stream signatures |
 | `Succeeded`, `RetryWorthy`, `Decide` | `runtime/orchestrator/throttle.py:ProviderThrottle.run`: rate-limited AND unsuccessful; absent success defaults to true; ordinary return on success, non-throttle or exhausted budget |
-| `schedule`, `initialOrdinal`, `attempt`, `Backoff` | `ProviderThrottle.run`: attempts = 1 + schedule length; retained provider ordinal/schedule; release slot, sleep the indexed delay, reacquire; no budget replenishment |
+| `schedule`, `initialOrdinal`, `attempt`, `Backoff` | `ProviderThrottle.run`: attempts = 1 + schedule length; retained provider ordinal/schedule; sleep the indexed delay and repeat spacing without a provider slot, preserving the budget |
 | Same retry decision for a contained launch | `runtime/orchestrator/host_supervisor.py:_AttemptContext.set_launch_result`, `HostSessionSupervisor.run`: only a failed rate limit winning the terminal freeze is retry-worthy; finish/release, sleep, fresh admission while attempt < retry limit |
 | One retry owner | `executors.py:_run_command` supplies `backoff_seconds=()` for contained launches; `runtime/daemon/state.py` supplies the supervisor limit from the schedule length. The model represents one logical retry loop, without multiplying inner and outer budgets. |
 | `<<5, 15, 45>>`, `<<>>` | `runtime/config.py:Settings.executor_rate_limit_backoff_seconds`: current default and retries-disabled schedule. Every retained starting ordinal from zero through exhaustion is explored. |
@@ -68,3 +68,9 @@ success conjunction only in the model and must exit 12 at
 Commands, actual state counts and counterexample belong in
 `dev_agent/output/TASK-19828/handoff.md` and its linked TLC logs.
 No production mutation, test-only runtime seam, dependency or CI gate is added.
+
+
+THR-465 rerun with TLC 2.19 checked 2,435 distinct states at depth 16
+(exit 0). The unsafe-success variant violated SuccessNeverReplayed at
+depth 4 (expected exit 12). [LiveCapacity](../task-lifecycle/README.md#live-capacity-thr-465)
+separately models worker retention and host release during backoff.

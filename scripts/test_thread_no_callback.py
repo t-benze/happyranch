@@ -374,7 +374,8 @@ async def invoke(
             launch.home = os.environ["CODEX_HOME"]
             try:
                 assert timeout > 0 and owner.attempt_open and owner.state.attempts[-1].launched
-                assert provider._semaphore_for("codex")._value == 1
+                assert admissions == ["codex"] * len(launches)
+                assert not provider._spacing_lock_for("codex").locked()
                 if supervisor:
                     assert supervisor.active_count() == 1
                 inv = db.get_invocation_any_status(token)
@@ -475,6 +476,13 @@ async def invoke(
         return start(thread)
 
     provider = throttle.ProviderThrottle(ceiling_default=2, backoff_seconds=(0,))
+    admissions = []
+    gate = provider._spacing_gate
+
+    def observe_spacing(key: str) -> None:
+        gate(key)
+        admissions.append(key)
+
     supervisor = None if mode == "direct" else build_default_host_supervisor(
         backend=Backend() if mode == "contained" else Passthrough(),
         max_retry_attempts=1, backoff_seconds=(0,))
@@ -487,7 +495,7 @@ async def invoke(
     def observe_wait(control: CancellationToken, timeout: float | None = None) -> bool:
         owner = current_thread_preparation()
         if owner and control is owner.abort_control.token and owner.state.ordinal == 1:
-            backoffs.append((provider._semaphore_for("codex")._value,
+            backoffs.append((provider._spacing_lock_for("codex").locked(),
                              supervisor.active_count() if supervisor else 0,
                              supervisor._admission.released_total() if supervisor else 0))
         return wait(control, timeout)
@@ -496,6 +504,7 @@ async def invoke(
         mp.setattr(CancellationToken, "wait", observe_wait)
         mp.setattr(executors, "detect_platform_isolation", lambda: SimpleNamespace(launch_executor=process))
         mp.setattr(throttle, "get_throttle", lambda: provider)
+        mp.setattr(provider, "_spacing_gate", observe_spacing)
         mp.setattr(threading.Thread, "start", started)
         mp.setattr(usage, "observe_skill_use", observed)
         mp.setattr(db, "insert_session_token_usage", inserted)
@@ -521,7 +530,7 @@ async def invoke(
     assert len(launches) == len(responses)
     limited = [i for i, (_, error, rc, _) in enumerate(responses, 1) if rc and "HTTP 429" in error]
     # Only the first failed 429 can spend the single retry.
-    assert backoffs == ([(2, 0, limited[0] if supervisor else 0)] if limited else [])
+    assert backoffs == ([(False, 0, limited[0] if supervisor else 0)] if limited else [])
     if launches:
         assert launches[-1].owner.state.attempts[-1].settled
         assert len({item.owner.state.preparation_id for item in launches}) == 1
@@ -1981,3 +1990,33 @@ async def test_card_compaction(conversation: Conversation) -> None:
         prompt = runner._prompt_with_history("x" * size, "", [message], {message.id: card}, source="thread history")
         assert plain.split("---")[0].strip() in prompt and "summary" not in prompt
         assert ("/reference" in prompt) == bool(spare)
+
+
+async def test_capacity_preserves_reply_breaker(conversation: Conversation) -> None:
+    """Even with host room, only the due probe can close this reply episode."""
+    from datetime import timedelta
+
+    state, _ = conversation
+    db = state.db
+    token = pending(state, False)
+    pair = dict(thread_id=THREAD, agent_name=WORKER, executor_key="codex:default:3:900")
+    for _ in range(3):
+        episode = db.record_thread_reply_breaker_failure(
+            **pair, invocation_token=uuid.uuid4().hex, failure_category="provider_nonzero",
+            threshold=3, cooldown_seconds=900)
+    assert episode.state == "open"
+    launches, *_ = await invoke(state, token, "contained", [])
+    assert not launches and db.get_invocation_any_status(token).decline_reason == "breaker_open"
+    delivery = db.get_reply_delivery_state(THREAD, WORKER)
+    assert delivery.required_through_seq > delivery.acknowledged_through_seq
+    assert not db.mint_due_thread_reply_breaker_probes()
+    due = datetime.now(timezone.utc) + timedelta(seconds=901)
+    probe, = db.mint_due_thread_reply_breaker_probes(now=due)
+    assert db.mint_due_thread_reply_breaker_probes(now=due) == [probe]
+    assert db.get_thread_reply_breaker(**pair).state == "probe"
+    for index in range(2):
+        token = arrival(db) if index else probe.invocation_token
+        launches, *_ = await invoke(state, token, "contained", [
+            (stream(), "", 0, lambda owner: settle(db, token, "decline"))])
+        assert len(launches) == 1
+        assert db.get_thread_reply_breaker(**pair).state == "closed"

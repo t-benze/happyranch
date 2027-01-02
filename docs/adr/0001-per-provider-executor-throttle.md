@@ -1,12 +1,31 @@
 # ADR 0001 — Per-Provider Shared Executor Throttle
 
-- **Status:** Accepted
+- **Status:** Amended on 2027-01-01 by THR-465 and #2314
 - **Date:** 2026-06-12
 - **Issue:** [#85](https://github.com/t-benze/happyranch/issues/85)
 - **Thread:** THR-017 (founder-ratified architecture, approach (b))
 - **Tasks:** TASK-217 (design), TASK-225 (implementation)
 
-## Context
+## Current decision
+
+Use daemon-wide paired task and host admission for concurrency. At eight
+busy Codex tasks a ready reply can now enter as session nine when effective
+host capacity is thirteen and the remaining gates allow it. A second
+per-executor ceiling could reserve a host lease while blocking that launch.
+Remove it across all keys, including custom and passthrough launches.
+Both legacy ceiling settings still load but are ignored.
+
+Keep per-key launch spacing and bounded retries for unsuccessful rate
+limits only. Supervised attempts release their lease before backoff and
+acquire a fresh lease and handle. Direct launches retain the throttle retry
+owner. See [current admission](../specs/2026-08-24-host-resource-concurrency.md#live-admission-thr-465-and-2314).
+
+## Original context and decision (historical)
+
+The remainder records the 2026 design. The ceiling, slot waits and related
+configuration guidance below are superseded.
+
+### Context
 
 Two independent launch pools shell out to the same provider CLIs with **no
 shared ceiling**:
