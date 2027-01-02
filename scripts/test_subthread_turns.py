@@ -2615,3 +2615,1378 @@ async def test_received_final(monkeypatch, excluded, case):
         assert home_lock.proof.previous_pid is None
     _retired_pipes(((lockstat.st_dev, lockstat.st_ino), (main_identity.st_dev, main_identity.st_ino)))
     print(case, "closed image identical, org and DB descriptors retired, home EX to process exit", flush=True)
+
+
+@pytest.mark.parametrize("case", [
+    "release", "commit", "duplicate", "miss", "nested", "standalone", "abort", "orders", "guards",
+    "page0", "page1", "page2", "page3", "below", "full", "exhaust",
+    "first", "debt", "identity", "seal", "index", "proof", "owner", "cursor", "ceiling", "disconnected", "content",
+])
+def test_received_final_membership(monkeypatch: Any, case: str) -> None:
+    """One native membership order on a new guarded alpha store."""
+    import asyncio
+    asyncio.run(_compare_membership(monkeypatch, case))
+
+
+async def _compare_membership(monkeypatch: Any, case: str) -> None:
+    import threading
+    from datetime import timezone
+    from runtime.infrastructure.db import lock_diagnostics as diagnostic
+    from runtime.infrastructure.subthread_intent import (
+        MembershipLayout, MembershipOwner, MembershipLoss, RefusedAddition, Discovery, _SCHEMA,
+        _MEMBERSHIP, _CHANGES_AFTER, _FAMILIES_AFTER, _EARLIEST,
+    )
+    from runtime.infrastructure.subthread_intent import Conflict, _write, _neighbors
+    from runtime.models import TaskRecord, ThreadInvocationPurpose
+    from runtime.orchestrator.agent_def import parse_agent_file
+    from scripts.test_subthread_exchange import Owner as Transport
+
+    def sha(value: Any) -> str:
+        return hashlib.sha256(compact(value)).hexdigest()
+
+    def bag(*rows: tuple) -> Counter:
+        return Counter(map(typed, rows))
+
+    def equal(actual: tuple, expected: tuple) -> None:
+        assert actual[0] == expected[0] and actual[1].keys() == expected[1].keys()
+        for table, want in expected[1].items():
+            got = actual[1][table]
+            assert got == want, (table, len(got), len(want), sha(sorted(map(repr, got.items()))),
+                                 sha(sorted(map(repr, want.items()))))
+
+    def stamp(text: str, low: float, high: float) -> str:
+        value = datetime.fromisoformat(text)
+        assert value.utcoffset().total_seconds() == 0 and low <= value.timestamp() <= high
+        return text
+
+    def fds() -> dict:
+        handles = {}
+        for name in os.listdir("/proc/self/fd"):
+            number = int(name)
+            try:
+                info = os.fstat(number)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF and not os.path.lexists("/proc/self/fd/" + name)
+                continue
+            assert number < 3 or not os.get_inheritable(number)
+            handles[number] = (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+        return handles
+
+    assert os.umask(0o077) == 0o077
+    temp = Path(os.environ["TMPDIR"])
+    assert temp == Path(gettempdir()) == temp.resolve(strict=True)
+    zone = Path(mkdtemp(prefix="first-change-", dir=temp))
+    print("private", zone, os.getpid(), flush=True)
+    identities = {}
+
+    def private(path: Path) -> Path:
+        info = path.lstat()
+        assert path.is_relative_to(zone) and path.resolve(strict=True) == path
+        assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+        assert os.path.samestat(info, identities.setdefault(path, info))
+        return path
+
+    def directory(parent: Path, name: str) -> Path:
+        p = private(parent) / name
+        p.mkdir(mode=0o700)
+        return private(p)
+
+    outside = directory(zone, "observations")
+    home = directory(zone, "home")
+    monkeypatch.setenv("HAPPYRANCH_DAEMON_HOME", str(home))
+    home_ex = acquire_daemon_lock(home)
+    assert home_ex.proof.previous_pid is None
+    live = directory(zone, "runtime")
+    orgs = directory(live, "orgs")
+    runtime = RuntimeDir.init(live)
+    assert runtime.root == live and runtime.orgs_dir == orgs and not outside.is_relative_to(live)
+    root = directory(orgs, "alpha")
+    work = directory(root, "workspaces")
+    cfg = directory(root, "org")
+    agents = directory(cfg, "agents")
+    artifacts = directory(root, "artifacts")
+    secret_dir = directory(root, "secrets")
+    assert (L, A, B) == ("worker", "other", "keeper")
+    team = ("default_team: fixture\ntask_default_team: fixture\nteams:\n  fixture:\n"
+            "    manager: {kind: human, principal: founder}\n    workers: [worker, other, keeper]\n")
+    with (cfg / "teams.yaml").open("x") as stream:
+        stream.write(team)
+    definitions = {}
+    for agent in (L, A, B):
+        directory(work, agent)
+        record = agents / f"{agent}.md"
+        with record.open("x") as stream:
+            stream.write(f"---\nname: {agent}\nteam: fixture\nrole: worker\nexecutor: synthetic\n---\nLocal only\n")
+        parsed = parse_agent_file(record)
+        assert (parsed.name, parsed.team, parsed.role) == (agent, "fixture", "worker")
+        definitions[record] = parsed
+    gate = _InspectionGate()
+    queue = ThreadQueue()
+    main = root / "happyranch.db"
+    files = [Path(str(main) + ext) for ext in ("", "-wal", "-shm")]
+    assert not any(os.path.lexists(p) for p in files)
+    assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+    initial = fds()
+    print("inherited", initial, "home", home_ex.fd, flush=True)
+    import asyncio
+    loop = asyncio.get_running_loop()
+    assert {n for n, (_, _, mode) in initial.items() if stat.S_ISSOCK(mode)} == {
+        loop._csock.fileno(), loop._ssock.fileno()}
+    for n, (_, _, mode) in initial.items():
+        if n > 2 and n != home_ex.fd and not stat.S_ISSOCK(mode):
+            target = os.readlink(f"/proc/self/fd/{n}")
+            assert (target in ("/dev/null", "anon_inode:[eventpoll]") or
+                    stat.S_ISREG(mode) and not target.startswith(str(zone)))
+    assert threading.current_thread() is threading.main_thread()
+    actors = {threading.main_thread()}
+    lease = None
+    main_id = None
+    sides = {}
+    images = 0
+    cutoff = float("inf")
+
+    def check() -> None:
+        assert monotonic() < cutoff and set(threading.enumerate()) == actors and all(t.is_alive() for t in actors)
+        current = fds()
+        assert all(current.get(n) == info for n, info in initial.items())
+        assert not any(stat.S_ISSOCK(mode) and n not in initial for n, (_, _, mode) in current.items())
+        assert os.path.samestat((home / "daemon.lock").lstat(), os.fstat(home_ex.fd))
+        assert fence.exclusive and not os.get_inheritable(fence.fd)
+        fence.assert_held()
+        for path in identities:
+            private(path)
+        assert tuple(runtime.iter_org_roots()) == (("alpha", root),)
+        assert (cfg / "teams.yaml").read_text() == team
+        assert all(parse_agent_file(path) == item for path, item in definitions.items())
+        assert queue.size == 0 and not queue._q._unfinished_tasks and not queue._published_once_tokens
+        if main_id is not None:
+            assert os.path.samestat(main_id, main.lstat())
+            assert diagnostic._watchdog is watchdog and watchdog in actors
+        if lease is not None:
+            assert os.path.samestat(lease, (secret_dir / "store.lock").lstat())
+            assert list(secret_dir.iterdir()) == [secret_dir / "store.lock"] and secrets._key is None
+        assert os.statvfs(outside).f_bavail * os.statvfs(outside).f_frsize > 2**32
+
+    def image(handle: Database | None = None) -> tuple:
+        nonlocal images
+        with gate:
+            check()
+            if handle is not None:
+                assert handle._lock in diagnostic._locks and not handle.in_transaction
+                for path in files:
+                    info = path.lstat()
+                    assert stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                    assert os.path.samestat(sides.setdefault(path, info), info)
+            else:
+                _retired_pipes(tuple((st.st_dev, st.st_ino) for st in sides.values()))
+                assert not any(os.path.lexists(path) for path in files[1:])
+                sides.clear()
+            images += 1
+            assert images <= 64
+            pair = selected_image(main, outside)
+            check()
+        print("compare", images, sha(pair[0]), sha(sorted(
+            (k, sorted(map(repr, rows.items()))) for k, rows in pair[1].items())), flush=True)
+        return pair
+
+    def finish(handle: Database, expected: tuple) -> None:
+        check()
+        with gate:
+            start = monotonic()
+            assert not handle.in_transaction
+            handle.close()
+            assert monotonic() - start < 1 and monotonic() < cutoff
+        equal(image(), expected)
+        print("retired", id(handle), "images", images, flush=True)
+
+    def working(expected: tuple) -> Database:
+        check()
+        with gate:
+            start = monotonic()
+            handle = Database(main, acquisition_timeout=.25)
+            duration = monotonic() - start
+            assert duration < 1 and monotonic() < cutoff and not handle.in_transaction
+        print("working", id(handle), "timeout .25", duration, flush=True)
+        equal(image(handle), expected)
+        return handle
+
+    # Declare the complete seed before opening the virgin store.
+    now = datetime.now(timezone.utc)
+    task_id = f"TASK-{100000000 + uuid4().int % 900000000}"
+    task = TaskRecord(id=task_id, assigned_agent=L, team="fixture", brief="Synthetic attribution",
+                      created_at=now, updated_at=now)
+    task_row = (task_id, "pending", L, "fixture", "Synthetic attribution", "task", 0,
+                now.isoformat(), now.isoformat(), None, None, None, None, None,
+                None, None, 0, *((None,) * 13))
+    legacy = (task_id, "alpha", 1, "legacy", None)
+    print("planned task", task_row, legacy, flush=True)
+    async def exercise() -> None:
+        nonlocal main_id, lease, cutoff, watchdog, secrets
+        check()
+        with gate:
+            low, began = time(), monotonic()
+            creator = initialize_fresh_org_database(main, expected_org_slug="alpha")
+            elapsed, high = monotonic() - began, time()
+            watchdog = diagnostic._watchdog
+            assert watchdog is not None and watchdog.is_alive() and watchdog.daemon
+            assert watchdog.name == "database-lock-watchdog" and creator._lock in diagnostic._locks
+            actors.add(watchdog)
+            main_id = main.lstat()
+            assert not creator.in_transaction
+        print("virgin default 5", elapsed, "watchdog", watchdog.ident, watchdog.native_id, "org", fence.fd,
+              "creator", id(creator), flush=True)
+        native, pristine = image(creator)
+        # Predict the untouched catalog independently of this creator.
+        assert sha(native) == "e73eb59ad103d5eeebeaaa32a6c779a385277fee166e440e044c04dcfb8892ee"
+        assert not pristine["tasks"] and not pristine["workflow_task_ownership"]
+        ((cookie,),) = _untyped(pristine["schema_version"])
+        assert type(cookie) is int and cookie == 537
+        virgin = {name: Counter() for kind, name, _, _ in native if kind == "table"}
+        virgin["schema_version"] = bag((cookie,))
+        virgin["shared_artifact_org_state"] = bag((1, 0, 0, "incomplete", None, None, None, None, 0))
+        markers = dict((name, t) for name, _, t in _untyped(pristine["remote_runner_schema_migrations"]))
+        for name in ("generic_remote_jobs_s2_v1", "generic_remote_runner_identity_enrollment_v1"):
+            t = stamp(markers[name], low - .001, high + .001)
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", t)
+            virgin["remote_runner_schema_migrations"] += bag((name, "complete", t))
+        for table in ("workflow_adapter_versions", "workflow_draft_adapter_versions",
+                      "workflow_submission_schema_versions", "workflow_seq_schema_versions"):
+            virgin[table] = bag((2 if table == "workflow_seq_schema_versions" else 1,))
+        state = "installed_legacy_only"
+        installed = stamp(_untyped(pristine["workflow_cutover_state"])[0][-1], low, high)
+        install_digest = sha(dict(event="adapter_installed", schema_version=1, state_after=state, state_before=None))
+        virgin["workflow_cutover_state"] = bag((1, 1, state, "workflow_cutover_reconciler", 1, None, None, installed))
+        virgin["workflow_cutover_events"] = bag(("cutover-event-1", 1, None, state, None, install_digest, installed))
+        equal((native, pristine), (native, virgin))
+        seeded = dict(virgin, tasks=bag(task_row), workflow_task_ownership=bag(legacy))
+        print("virgin complete", len(virgin), "cookie", cookie, flush=True)
+        check()
+        with gate:
+            assert not creator.in_transaction
+            began = monotonic()
+            inserted = creator.insert_task(task)
+            spent = monotonic() - began
+            assert inserted is task and spent < 1 and not creator.in_transaction
+        print("creator seed only", spent, "ended", flush=True)
+        equal(image(creator), (native, seeded))
+        finish(creator, (native, seeded))
+
+        secrets = OrgSecrets(root, probe=False)
+        with _STORES_LOCK:
+            assert root not in _STORES
+            _STORES[root] = secrets
+        ready = monotonic() + 3
+        assert store_for(root, deadline=ready) is secrets and secrets.current_values(deadline=ready) == {}
+        view = published_snapshot(root)
+        assert (view.revision, view.availability, view.values) == (0, "available", ())
+        lease = (secret_dir / "store.lock").lstat()
+        assert stat.S_ISREG(lease.st_mode) and lease.st_nlink == 1 and monotonic() < ready
+        db = working((native, seeded))
+        org = SimpleNamespace(db=db, slug="alpha", root=root)
+        service = SharedArtifactService(db, ArtifactStore(artifacts), known_agents={L, A, B})
+        target = "local-" + uuid4().hex
+        cutoff, deadline = monotonic() + 45, int(time()) + (7 if case == "guards" else 120)
+        print("target", target, "ends", cutoff, deadline, flush=True)
+        owner = MembershipOwner(org, gate, cutoff)
+
+        def mark(label: str) -> None:
+            print(label, "remaining", deadline - time(), cutoff - monotonic(), flush=True)
+            assert time() < deadline and monotonic() < cutoff
+
+        # All row IDs are file-wide. Preserve a separate per-parent sequence.
+        history = []
+        parents = {}
+        tokens = set()
+        logger = AuditLogger(db)
+        reason = "private_fixture"
+
+        async def accept(jobs: Any, entry: SimpleNamespace) -> ThreadJob:
+            arrival, = jobs
+            assert arrival.agent_name == L and arrival.from_seq == entry.first and arrival.through_seq == entry.n
+            token = arrival.invocation_token
+            assert re.fullmatch("[a-f0-9]{32}", token) and token not in tokens
+            tokens.add(token)
+            entry.token = token
+            job = ThreadJob("alpha", token)
+            await queue.put(job)
+            assert await queue.get() == job and queue.size == 0
+            return job
+
+        def done(job: ThreadJob, settlement: Any, n: int) -> None:
+            assert settlement.outcome == ("reply" if n == 1 else "decline")
+            assert not settlement.retry_required and settlement.follow_on_token is None
+            assert settlement.acknowledged_through_seq == settlement.required_through_seq == n
+            queue.acknowledge_once(job)
+            queue._q.task_done()
+
+        async def append(seed: SimpleNamespace, n: int) -> None:
+            entry = SimpleNamespace(seed=seed, n=n, low=time(), first=seed.ack + 1)
+            history.append(entry)
+            body = seed.texts[n-1]
+            if n == 1:
+                with gate:
+                    parent, seq, jobs = db.compose_shared_thread(
+                        thread=seed.thread, speaker="founder", participants=[L], recipients=[L],
+                        initial_recipients=[L], body_markdown=body, attachments=[], service=service)
+                assert (parent, seq) == (seed.name, 1)
+                job = await accept(jobs, entry)
+                with gate:
+                    claim = db.claim_conversational_reply(entry.token)
+                    assert (claim.thread_id, claim.agent_name, claim.running_from_seq,
+                            claim.running_through_seq) == (parent, L, 1, 1)
+                entry.job = job
+                seed.opening = entry
+            else:
+                addresses = db.prepare_thread_message(body)
+                if n == 2:
+                    with gate, db._lock:
+                        seq, result, jobs = db.reply_conversational(
+                            thread_id=seed.name, speaker=L, body_markdown=body, attachments=[],
+                            token=seed.opening.token, token_purpose=ThreadInvocationPurpose.REPLY,
+                            _addresses=addresses)
+                    assert not jobs
+                else:
+                    with gate, db._lock:
+                        seq, jobs = db.record_conversational_arrival(
+                            thread_id=seed.name, speaker=L if n == 12 else "founder",
+                            kind=ThreadMessageKind.MESSAGE, body_markdown=body, _addresses=addresses,
+                            sent_from_task_id=task_id if n == 12 else None, recipients=[] if n == 12 else [L])
+                assert seq == n
+                with gate:
+                    db.increment_thread_turns_used(seed.name, by=1)
+                    logger.log_thread_message_sent(seed.name, seq=n, speaker=L if n in (2, 12) else "founder",
+                                                   kind="message")
+                if n == 2:
+                    done(seed.opening.job, result, 1)
+                    seed.ack = 1
+                elif n == 12:
+                    assert not jobs
+                else:
+                    job = await accept(jobs, entry)
+                    with gate:
+                        result = db.settle_conversational_reply(token=entry.token, outcome="decline",
+                                                                decline_reason=reason)
+                    done(job, result, n)
+                    seed.ack = n
+            entry.high = time()
+            assert entry.high - entry.low < 1 and not db.in_transaction
+            seed.last = n
+
+        def ordinary(actual: dict) -> dict:
+            result = dict(seeded)
+            names = ("thread_messages", "thread_invocations", "audit_log")
+            generated = {k: sorted(_untyped(actual[k])) for k in names}
+            rows = {k: [] for k in (*names, "threads", "thread_participants", "thread_reply_delivery_state")}
+
+            def audit(actor: str, action: str, **payload: Any) -> None:
+                i = len(rows["audit_log"])
+                at = stamp(generated["audit_log"][i][-1], event.low, event.high)
+                rows["audit_log"].append((i+1, parent, actor, action, json.dumps(payload), at))
+
+            def settled(first: int, through: int, minted: str, claimed: str | None) -> None:
+                audit(L, "thread_reply_wake_settled", agent_name=L, outcome="reply" if claimed else "decline",
+                      acknowledged_through_seq=through, required_through_seq=through, covered_from_seq=first,
+                      covered_through_seq=through, claimed_at=claimed, minted_at=minted, exchange_held=False,
+                      catchup_minted=False, retry_required=False, follow_on_token_prefix=None,
+                      decline_reason=None if claimed else reason)
+
+            for j, event in enumerate(history):
+                seed, n = event.seed, event.n
+                parent = seed.name
+                speaker = L if n in (2, 12) else "founder"
+                at = stamp(generated["thread_messages"][j][11], event.low, event.high)
+                rows["thread_messages"].append((j+1, parent, n, speaker, "message", seed.texts[n-1],
+                    None, None, None, task_id if n == 12 else None, "[]", at, 0))
+                if n not in (2, 12):
+                    index = len(rows["thread_invocations"])
+                    inv = generated["thread_invocations"][index]
+                    minted = stamp(inv[7], event.low, event.high)
+                    claimed = stamp(inv[8], event.low, event.high) if n == 1 else None
+                    terminal = history[j+1] if n == 1 else event
+                    consumed = stamp(inv[9], terminal.low, terminal.high)
+                    seed.terminal = consumed
+                    rows["thread_invocations"].append((index+1, parent, L, event.token, event.first, "reply",
+                        "consumed" if claimed else "declined", minted, claimed, consumed, None, None, None,
+                        2 if claimed else None, None, None if claimed else reason))
+                    wake = dict(agent_name=L, from_seq=event.first, through_seq=n, token_prefix=event.token[:8])
+                    audit(L, "thread_reply_wake_created", **wake)
+                if n == 1:
+                    seed.replies = compact([[2, index+1, consumed.encode().hex().upper()]]).decode()
+                    match, = [r for r in _untyped(actual["thread_participants"]) if r[0] == parent]
+                    added = stamp(match[2], event.low, event.high)
+                    seed.members = ((L, added),)
+                    rows["thread_participants"].append((parent, L, added, "founder", None, 0))
+                    audit("founder", "thread_started", subject=seed.thread.subject, initial_recipients=[L],
+                          forwarded_from_id=None, composed_by="founder", composed_from_task_id=None,
+                          composed_from_dream_id=None)
+                    audit("founder", "thread_message_sent", seq=1, kind="message", attachment_count=0,
+                          attachment_names=[])
+                    audit(L, "thread_reply_wake_claimed", **wake)
+                else:
+                    if n == 2:
+                        settled(1, 1, minted, claimed)
+                    audit(speaker, "thread_message_sent", seq=n, kind="message")
+                    if n not in (2, 12):
+                        settled(event.first, n, minted, None)
+            for parent, seed in parents.items():
+                rows["threads"].append((parent, seed.thread.subject, seed.born, None, "open", None, None, 500,
+                    seed.last, None, None, None, 1, "founder", None, None, None, None, None, None, None))
+                rows["thread_reply_delivery_state"].append((parent, L, seed.last, seed.last,
+                    None, None, None, None, None, seed.terminal, seed.terminal))
+            for k, values in rows.items():
+                result[k] = bag(*values)
+            result["sqlite_sequence"] = bag(*((k, len(rows[k])) for k in names))
+            for name, want in result.items():
+                if name != "schema_version":
+                    assert actual[name] == want, (name, len(actual[name]), len(want))
+            return result
+
+        def proof_for(parent: str, epoch: int) -> Authority:
+            evidence = replace(rights(parent), eligible=(A, B), common=(A,), generation=epoch)
+            return Authority(Scope(target, "alpha", "founder", parent), evidence, "policy", deadline, 1, cutoff)
+
+        for number, letter in enumerate(("P", "U"), 1):
+            name = f"THR-{number:03}"
+            subject = f"{letter}-{target}"
+            thread = ThreadRecord(id="", subject=subject)
+            seed = SimpleNamespace(name=name, thread=thread, born=thread.started_at.isoformat(), ack=0,
+                texts=tuple(f" {subject} {i:02} 雪 e\u0301 " for i in range(1, 20)), proof=proof_for(name, 0))
+            parents[name] = seed
+            for n in range(1, 19):
+                await append(seed, n)
+            snap = image(db)
+            equal(snap, (native, ordinary(snap[1])))
+            print(letter, name, "ordinary #18", seed.members, seed.replies, flush=True)
+        p, u = parents.values()
+        mark("two parents")
+        assert sha(_SCHEMA) == "386cc381d114f81b87689f4489df817d4720704e6b5e4bb49e1f80dd21147b70"
+        assert sha(_MEMBERSHIP) == "d751837aee793b2e875aca76c8105beb3496650f0a82301c8de1d06a24e5e375"
+        additions = []
+        definitions = _SCHEMA if case == "disconnected" else (*_SCHEMA, *_MEMBERSHIP)
+        for ddl in definitions:
+            words = ddl.split()
+            if words[1] == "TABLE":
+                key = words[2].partition("(")[0]
+                additions.append(("table", key, key, ddl))
+            elif words[1] == "TRIGGER":
+                assert words[6] == "thread_participants" and words[4] in ("INSERT", "DELETE")
+                additions.append(("trigger", words[2], "thread_participants", ddl))
+            else:
+                additions.append(("index", words[3], words[5].partition("(")[0], ddl))
+        assert len(additions) == (13 if case == "disconnected" else 17)
+        catalog = tuple(sorted((*native, *additions), key=lambda row: row[1]))
+        extensions = {k: Counter() for kind, k, _, _ in additions if kind == "table"}
+        extensions["schema_version"] = bag((cookie + len(additions),))
+        extensions["st_version"] = bag((1, target, "alpha"))
+        references = set()
+
+        def occupancy() -> Counter:
+            edges = []
+            for anchor in "0123456789abcdef":
+                chain = [anchor] + sorted(ref for ref in references if ref[0] == anchor)
+                edges.extend((a, b, sha(("st-edge-v1", anchor, a, b))) for a, b in zip(chain, chain[1:]+[""]))
+            return bag(*edges)
+
+        extensions["st_occupancy"] = occupancy()
+        layout = MembershipLayout(main, native, True, cookie, owner)
+        if case == "disconnected":
+            original = Scratch(main, native, True, cookie)
+            IntentStore(org, original, gate, lambda: p.proof).initialize()
+            expected = catalog, ordinary(snap[1]) | extensions
+            finish(db, expected)
+            handle = working(expected)
+            reopened = SimpleNamespace(db=handle, slug="alpha", root=root)
+            plain = IntentStore(reopened, replace(original, fresh=False), gate, lambda: p.proof)
+            plain.initialize()
+            assert plain.review().projection.cutoff == 18
+            witness = MembershipOwner(reopened, gate, cutoff)
+            tracked = IntentStore(reopened, replace(layout, owner=witness, fresh=False), gate, lambda: p.proof)
+            empty = bytes.fromhex(sha((astuple(p.proof.scope), (), ())))
+            denied(tracked.discover, Discovery(witness, p.proof.scope, cutoff, empty))
+            assert witness.target is None
+            finish(handle, expected)
+            return
+        IntentStore(org, layout, gate, lambda: p.proof).initialize()
+        layout = replace(layout, fresh=False)
+        equal(image(db), (catalog, snap[1] | extensions))
+        mark("catalog")
+        observed = []
+
+        def attach(seed: SimpleNamespace) -> IntentStore:
+            def supply() -> Authority:
+                if challenged is not None:
+                    cell, prepared = challenged.cell, challenged._prepared
+                    observed.append((gate.lock.locked(), cell, cell.published, cell.cut, cell.deciding,
+                                     challenged._transport, prepared, prepared._receipt if prepared else None))
+                return seed.proof
+            return IntentStore(org, layout, gate, supply)
+
+        def projection(seed: SimpleNamespace, review: Any, n: int, proof: Authority) -> None:
+            rows = tuple((i, L if i == 2 else "founder", seed.texts[i-1]) for i in range(1, n+1) if i != 12)
+            assert review.proof is proof and len(rows) == n-1
+            expected = (n, seed.members, rows)
+            assert astuple(review.projection) == expected and review.replies == seed.replies
+            assert review.digest == sha((astuple(proof.rights), expected))
+            print(seed.name, "review", n, len(rows), review.digest, flush=True)
+
+        challenged = None
+        for seed in (p, u):
+            seed.store = attach(seed)
+            seed.review = seed.store.review()
+            projection(seed, seed.review, 18, seed.proof)
+            await append(seed, 19)
+            after_append = image(db)
+            equal(after_append, (catalog, ordinary(after_append[1]) | extensions))
+            projection(seed, seed.store.review(), 19, seed.proof)
+        baseline = after_append
+        denied(IntentStore(org, Scratch(main, native, False, cookie), gate, lambda: p.proof).initialize)
+        equal(image(db), baseline)
+
+        unique_ids = set()
+
+        def unique(identity: str) -> None:
+            assert re.fullmatch("[0-9a-f]{64}", identity) and identity not in unique_ids
+            unique_ids.add(identity)
+
+        def start_and_reserve(name: str, table: IntentStore, review: Any, *,
+                              reserve: bool = True, lose: bool = False) -> SimpleNamespace:
+            nonlocal baseline
+            proof, prefix = review.proof, review.projection
+            scope = proof.scope
+            key = new_key(scope)
+            assert re.fullmatch("[0-9a-f]{128}", key) and key[64:] == sha([key[:64], astuple(scope)])
+            ref = hashlib.sha256(key.encode()).hexdigest()
+            unique(ref)
+            references.add(ref)
+            result = table.start(review, key, QUESTION, (A,))
+            assert result.status == "started"
+            # The independent observer retains the returned ID only for comparison.
+            # The client in the lost-return order gets no result or reservation.
+            child = result.child
+            if lose:
+                assert not reserve
+                del result
+            unique(child)
+            family = (child, scope.parent, QUESTION, prefix.cutoff, proof.rights.generation,
+                      "policy", deadline, compact(astuple(proof.rights)).decode(), compact(prefix.members).decode(),
+                      review.digest, review.replies, "discussing", 1)
+            budget = (A, 1, 2, L, 1)
+            seal = sha([ref, astuple(scope), ["started", child], family, budget, [L, A]])
+            first = (1, "opening", 1, A, 2, 0)
+            expected = baseline[1].copy()
+            for kind, groups in (
+                ("receipt", [(compact(astuple(scope)), "started")]), ("child", [family]),
+                ("budget", [budget]), ("role", [(0, L), (1, A)]), ("text", prefix.rows),
+                ("event", [("started", seal)]), ("progress", [(*first, sha([seal, first, [], []]))]),
+            ):
+                k = "st_" + kind
+                expected[k] = expected[k] + bag(*((ref, *values) for values in groups))
+            expected["st_occupancy"] = occupancy()
+            equal(image(table.db), (catalog, expected))
+            print(name, "v1", scope.parent, ref, child, seal, prefix.cutoff, flush=True)
+
+            turn = Turns(table, scope, key, child, lambda: None)
+            if not reserve:
+                baseline = (catalog, expected)
+                return SimpleNamespace(ref=ref, seal=seal, child=child, turn=turn, proof=proof, key=key,
+                                       progress=sha([seal, first, [], []]))
+            published = turn.reserve(1)
+            binding = published._binding
+            pending = published.progress.pending
+            for value in (pending.preparation, pending.session, pending.attempt):
+                unique(value)
+            assert pending == Reservation(seal, 2, 1, "opening", A, pending.preparation,
+                                          pending.session, pending.attempt)
+            assert published.progress.custody is pending and not published.overflow
+            assert published.progress.replies == () and published.progress.summary is published.progress.nomination is None
+            second = (2, "opening", 1, A, 2, 0)
+            assert published.progress.row() == second and binding.claim is pending
+            assert published.prompt == compact(dict(question=QUESTION, discussion=child, lead=L, invitees=[A],
+                speaker=A, phase="opening", remaining=2, replies=[],
+                history=[dict(seq=i, speaker=user, text=body) for i, user, body in prefix.rows], omitted=0))
+            current = turn.read()
+            assert current == binding.original.reserved == published
+            assert current._binding is binding.original.reserved._binding is None
+            assert binding.original.reserved is not published and binding.original.proof is proof
+            assert binding.original.key == key and binding.original.assignment == ref
+            assert binding.original.store is table and binding.original.scope is scope
+            assert binding.original.db is table.db and binding.original.org is table.org
+            assert binding.turns is turn and turn._pending is binding
+            cell = binding.cell
+            assert cell is turn._control.current and cell.published and not cell.cut and not cell.deciding
+            c = cell.coordinates
+            assert c.identity is turn._control.identity and c.assignment == turn._control.assignment == ref
+            assert c.gate is gate is binding.lock and (c.org, c.db) == (id(table.org), id(table.db))
+            assert c.scope is scope and c.claim is pending and c.child == child
+            assert (c.cutoff, c.generation, c.deadline, c.expires) == (
+                prefix.cutoff, proof.rights.generation, deadline, cutoff)
+            baseline = image(table.db)
+            _received_effect((catalog, expected), baseline, turn, second,
+                             (2, "reserve", 1, A, pending.preparation, pending.session, pending.attempt, ""))
+            print(name, "v2", sha(astuple(pending)), sha(json.loads(published.prompt)), c.generation, flush=True)
+            entry = (2, "reserve", 1, A, pending.preparation, pending.session, pending.attempt, "")
+            return SimpleNamespace(progress=sha([seal, second, [entry], []]), name=name, saved=published, binding=binding, cell=cell, coordinates=c,
+                claim=pending, turn=turn, ref=ref, seal=seal, key=key, child=child, proof=proof, rows=prefix.rows)
+
+        def select_bound(context: Any, layout: MembershipLayout, gate: _InspectionGate, authority: Authority,
+                         control: _Control, child: str, seal: str, action: str,
+                         version: int | None = None) -> _SelectedTurns:
+            selected_store = IntentStore(context, layout, gate, lambda: authority)
+            binding = _Selection(selected_store, authority, control.assignment, child, seal, action, version,
+                                 control.current if action == "stop" else None)
+            return _SelectedTurns(selected_store, authority.scope, lambda: binding, control)
+
+        def native_cases() -> None:
+            # Reach the private counter constraint only through real, successful
+            # membership changes. The parent FK and participant PK remain valid.
+            before = baseline
+            if case in ("standalone", "nested"):
+                times = []
+                for index in range(64):
+                    low = time()
+                    assert owner.change(p.name, B, "remove" if index % 2 else "add") is True
+                    times.append((low, time()))
+                    assert not db.in_transaction
+                actual = image(db)
+                rows = sorted(_untyped(actual[1]["st_loss"]))
+                changes = []
+                for i in range(64):
+                    if i % 2 == 0:
+                        added_at = stamp(rows[i][5], *times[i])
+                    changes.append((p.name, i, i+1, "remove" if i % 2 else "add", B, added_at,
+                                    "founder", None, 0, i, -1, ""))
+                before = catalog, dict(baseline[1], st_loss=bag(*changes))
+                equal(actual, before)
+                print("64 committed native changes, next prior outside CHECK", flush=True)
+                assert owner.epochs == {p.name: 64}
+            pairs = ((u.name, B), (p.name, B))
+            check()
+            assert not db.in_transaction
+            print("native", case, "clean", pairs, "epochs", owner.epochs, flush=True)
+            began = monotonic()
+            if case == "commit":
+                low = time()
+                assert owner.add_together(pairs)
+                assert monotonic() - began < 1 and not db.in_transaction
+                high = time()
+                actual = image(db)
+                joined = sorted(_untyped(actual[1]["thread_participants"] - before[1]["thread_participants"]))
+                assert len(joined) == 2
+                expected = [(parent, B, stamp(row[2], low, high), "founder", None, 0)
+                            for parent, row in zip((p.name, u.name), joined, strict=True)]
+                owed = [(parent, 0, 1, "add", *rest, 0, -1, "") for parent, *rest in expected]
+                before = catalog, dict(before[1], st_loss=bag(*owed),
+                                       thread_participants=before[1]["thread_participants"] + bag(*expected))
+                equal(actual, before)
+                assert owner.epochs == {u.name: 1, p.name: 1}
+                denied(u.store.review)
+                denied(p.store.review)
+            elif case == "miss":
+                assert owner.change(p.name, B, "remove") is False
+                assert monotonic() - began < 1 and not db.in_transaction
+                assert not owner.pending and not owner.epochs
+                equal(image(db), before)
+            elif case == "abort":
+                class Cancel(Exception):
+                    pass
+
+                with gate, pytest.raises(Cancel):
+                    with db.shared_artifact_transaction():
+                        for parent, agent in pairs:
+                            assert db._add_thread_participant_uncommitted(parent, agent, added_by="founder")
+                            assert db.in_transaction
+                        raise Cancel()
+                assert monotonic() - began < 1 and not db.in_transaction
+                equal(image(db), before)
+                assert p.store.review().proof is p.proof and not owner.epochs
+            else:
+                with pytest.raises(RefusedAddition) as failure:
+                    if case == "nested":
+                        owner.add_together(pairs)
+                    else:
+                        owner.change(p.name, L if case == "duplicate" else B, "add")
+                assert monotonic() - began < 1 and monotonic() < cutoff
+                assert failure.value.provisional == int(case == "nested")
+                assert owner.pending and not db.in_transaction
+                denied(p.store.review)
+                equal(image(db), before)
+                print(case, "False while active", failure.value.provisional, "earlier successes, reversed", flush=True)
+                # Only the original storage owner after a proven active reversal
+                # and exact preimage may exercise this unrelated commit.
+                check()
+                with gate:
+                    low, began = time(), monotonic()
+                    assert not db.in_transaction and monotonic() < cutoff
+                    assert db.rename_thread_with_audit(u.name, subject="Independent")
+                    high = time()
+                    assert monotonic() - began < 1 and not db.in_transaction
+                actual = image(db)
+                old, = [r for r in _untyped(before[1]["threads"]) if r[0] == u.name]
+                changed = (u.name, "Independent", *old[2:])
+                audit, = _untyped(actual[1]["audit_log"] - before[1]["audit_log"])
+                n = 111
+                update = (n, u.name, "founder", "thread_renamed",
+                          json.dumps(dict(old_subject=u.thread.subject, new_subject="Independent")),
+                          stamp(audit[-1], low, high))
+                before = catalog, dict(before[1], threads=before[1]["threads"] - bag(old) + bag(changed),
+                    audit_log=before[1]["audit_log"] + bag(update),
+                    sqlite_sequence=bag(("thread_messages", 38), ("thread_invocations", 34), ("audit_log", n)))
+                equal(actual, before)
+            assert not db.in_transaction
+            finish(db, before)
+            finish(working(before), before)
+            mark("native " + case)
+
+        def rediscover(expected: tuple, changes: list, families: list) -> None:
+            pairs = []
+            generations = {}
+            for row in sorted(changes):
+                parent, previous, successor = row[:3]
+                generations[parent] = successor
+                for item in sorted(families, key=lambda x: (x.proof.rights.generation, x.ref)):
+                    epoch = item.proof.rights.generation
+                    if item.proof.scope.parent == parent and epoch <= previous:
+                        pairs.append((parent, previous, epoch, item.ref, epoch, item.child, item.seal, item.progress))
+            if case in ("below", "full", "exhaust"):
+                assert len(pairs) == {"below": 127, "full": 128, "exhaust": 129}[case]
+                print("expected pairs", len(pairs), flush=True)
+            scope = Scope(target, "alpha", "founder", p.name)
+            commitment = bytes.fromhex(sha((astuple(scope), sorted(changes), pairs)))
+            handle = working(expected)
+            reopened = SimpleNamespace(db=handle, root=root, slug="alpha")
+            fresh_layout = replace(layout, owner=MembershipOwner(reopened, gate, cutoff))
+            evidence = Discovery(fresh_layout.owner, scope, cutoff, commitment)
+            tab = IntentStore(reopened, fresh_layout, gate, lambda: p.proof)
+            began = monotonic()
+            if case in ("orders", "cursor", "ceiling", "below", "full") or case.startswith("page"):
+                found = tab.discover(evidence)
+                elapsed = monotonic() - began
+                print("reopened", len(found[0]), len(found[1]), found[2], "seconds", elapsed,
+                      "bytes", len(compact(found)), "digest", sha(found), flush=True)
+                assert elapsed < 1 and not handle.in_transaction
+                equal(image(handle), expected)
+                assert found == (tuple(sorted(changes)), tuple(pairs), generations)
+                assert fresh_layout.owner.epochs == generations
+            else:
+                if case == "proof":
+                    evidence = replace(evidence, expected=b"")
+                if case == "owner":
+                    evidence = replace(evidence, owner=MembershipOwner(reopened, gate, cutoff))
+                denied(tab.discover, evidence)
+                assert monotonic() - began < 1 and not handle.in_transaction
+                assert fresh_layout.owner.target is None
+                denied(tab.review)
+                print(case, "withheld", flush=True)
+            assert not handle.in_transaction
+            finish(handle, expected)
+
+        def growth() -> None:
+            nonlocal baseline
+            total = int(case[-1]) if case.startswith("page") else (2 if case in ("below", "full") else 3)
+            related = [start_and_reserve(str(i), p.store, p.review, reserve=False) for i in range(total)]
+            for i in range(4 * total):
+                start_and_reserve("sibling", u.store, u.review, reserve=False)
+            count = {"below": 63, "full": 64, "exhaust": 43}.get(case, total)
+            intervals = []
+            duration = 0.0
+            original = baseline[1]["thread_participants"]
+
+            def verify_changes() -> list:
+                nonlocal baseline
+                actual = image(db)
+                rows = sorted(_untyped(actual[1]["st_loss"]))
+                assert len(rows) == len(intervals)
+                losses = []
+                for i, row in enumerate(rows):
+                    if i % 2 == 0:
+                        added = stamp(row[5], *intervals[i])
+                    losses.append((p.name, i, i+1, "remove" if i % 2 else "add", B, added,
+                                   "founder", None, 0, i, -1, ""))
+                participants = original
+                if len(rows) % 2:
+                    participants = original + bag((p.name, B, added, "founder", None, 0))
+                expected = catalog, dict(baseline[1], st_loss=bag(*losses), thread_participants=participants)
+                equal(actual, expected)
+                baseline = expected
+                print("verified changes", len(losses), "families", len(related), flush=True)
+                return losses
+
+            for i in range(count):
+                if case == "below" and i == 62:
+                    # Two registrations across 63 changes, one across the last.
+                    verify_changes()
+                    assert owner.epochs == {p.name: 62}
+                    bound = proof_for(p.name, owner.epochs[p.name])
+                    table = IntentStore(org, layout, gate, lambda: bound)
+                    related.append(start_and_reserve("at edge", table, table.review(), reserve=False))
+                low, began = time(), monotonic()
+                assert owner.change(p.name, B, "remove" if i % 2 else "add")
+                duration += monotonic() - began
+                intervals.append((low, time()))
+            prior = set(outside.iterdir())
+            losses = verify_changes()
+            directory, = set(outside.iterdir()) - prior
+            print("population", total, "unrelated", total*4, "native statements", len(losses), duration, flush=True)
+            # Count the strict range visits on the quiescent external image.
+            # Query output is not an instruction count on the native handle.
+            if case.startswith("page"):
+                plan_start = monotonic()
+                with closing(sqlite3.connect((private(directory)/main.name).as_uri()+"?mode=rw",
+                                             uri=True, timeout=.25)) as snapshot:
+                    with closing(snapshot.execute("PRAGMA query_only=ON")):
+                        pass
+                    for sql, arguments in (
+                        (_CHANGES_AFTER, ("", -1)),
+                        (_EARLIEST, (p.name, 0)),
+                        ("SELECT ifnull(max(prior)+1,0) FROM st_loss WHERE parent=?", (p.name,)),
+                    ):
+                        with closing(snapshot.execute("EXPLAIN QUERY PLAN " + sql, arguments)) as cursor:
+                            plan, = cursor.fetchall()
+                        assert "SEARCH" in plan[3] and "PRIMARY KEY" in plan[3]
+                        print("order plan", plan[3])
+                    position = ("", -1)
+                    pending = []
+                    for page in range(3):
+                        with closing(snapshot.execute(_CHANGES_AFTER, position)) as cursor:
+                            batch = cursor.fetchall()
+                        print("pending", page, len(batch), len(compact(batch)), flush=True)
+                        if not batch:
+                            break
+                        assert position < batch[0][:2] and len(batch) <= 2
+                        pending.extend(batch)
+                        position = batch[-1][:2]
+                    assert not batch and pending == losses
+                    position = (-1, "")
+                    visits = []
+                    for page in range(3):
+                        args = (p.name, *position, 0)
+                        with closing(snapshot.execute("EXPLAIN QUERY PLAN " + _FAMILIES_AFTER, args)) as cursor:
+                            plan, = cursor.fetchall()
+                            assert "SEARCH" in plan[3] and "st_dependency" in plan[3]
+                        with closing(snapshot.execute(_FAMILIES_AFTER, args)) as cursor:
+                            batch = cursor.fetchall()
+                        print("dependency", page, len(batch), len(compact(batch)), plan[3], flush=True)
+                        if not batch:
+                            break
+                        assert position < batch[0] and len(batch) <= 2
+                        visits.extend(batch)
+                        position = batch[-1]
+                    assert not batch and visits == sorted((0, item.ref) for item in related)
+                print("external visits", len(pending), len(visits), "through disposal", monotonic()-plan_start)
+            finish(db, baseline)
+            rediscover(baseline, losses, related)
+
+        def boundaries() -> None:
+            nonlocal baseline
+            # Genuine provisional Start writes followed by an escaping abort in
+            # the existing owner transaction. No fault hook or artificial trigger.
+            if case == "orders":
+                unused_key = new_key(p.proof.scope)
+                intent = digest(unused_key)
+                submit = QUESTION, (A,), p.review.projection, p.review.digest, p.review.replies
+                with p.store._owner() as proof:
+                    with pytest.raises(Conflict):
+                        with p.store._transaction(proof) as (connection, until):
+                            assert _write(connection, intent, proof, submit, uuid4().hex + uuid4().hex,
+                                          _neighbors(connection, intent)).status == "started"
+                            assert connection.in_transaction and monotonic() < until
+                            raise Conflict()
+                equal(image(db), baseline)
+                lost = start_and_reserve("lost return", u.store, u.review, reserve=False, lose=True)
+                families = [lost]
+            else:
+                families = [start_and_reserve("first", p.store, p.review, reserve=False),
+                            start_and_reserve("second", p.store, p.review, reserve=False)]
+            changes = []
+            original = baseline
+            for i, op in enumerate(("add", "remove")):
+                low = time()
+                assert owner.change(p.name, B, op)
+                high = time()
+                actual = image(db)
+                participants = baseline[1]["thread_participants"]
+                if i == 0:
+                    added, = _untyped(actual[1]["thread_participants"] - participants)
+                    member = (p.name, B, stamp(added[2], low, high), "founder", None, 0)
+                    participants = participants + bag(member)
+                else:
+                    participants = participants - bag(member)
+                changes.append((p.name, i, i+1, op, *member[1:], i, -1, ""))
+                baseline = catalog, dict(original[1], st_loss=bag(*changes), thread_participants=participants)
+                equal(actual, baseline)
+                if case == "orders" and i == 0:
+                    # Interleave another parent. Its deletion is its own first loss.
+                    old, = [r for r in _untyped(participants) if r[0] == u.name]
+                    assert owner.change(u.name, L, "remove")
+                    changes.append((u.name, 0, 1, "remove", *old[1:], 0, -1, ""))
+                    baseline = catalog, dict(baseline[1], st_loss=bag(*changes),
+                                             thread_participants=participants - bag(old))
+                    equal(image(db), baseline)
+            if case == "orders":
+                replacement = proof_for(p.name, owner.epochs[p.name])
+                latest = IntentStore(org, layout, gate, lambda: replacement)
+                denied(latest.start, p.review, new_key(replacement.scope), QUESTION, (A,))
+                equal(image(db), baseline)
+                reviewed = latest.review()
+                projection(p, reviewed, 19, replacement)
+                later = start_and_reserve("post-loss", latest, reviewed, reserve=False)
+                families.append(later)
+                without = baseline[1]["thread_participants"]
+                low = time()
+                assert owner.change(u.name, L, "add")
+                high = time()
+                actual = image(db)
+                joined, = _untyped(actual[1]["thread_participants"] - without)
+                assert joined[2] != old[2]
+                member = (u.name, L, stamp(joined[2], low, high), "founder", None, 0)
+                changes.append((u.name, 1, 2, "add", *member[1:], 1, -1, ""))
+                baseline = catalog, dict(baseline[1], st_loss=bag(*changes), thread_participants=without + bag(member))
+                equal(actual, baseline)
+                proof = proof_for(u.name, owner.epochs[u.name])
+                current = IntentStore(org, layout, gate, lambda: proof)
+                new_review = current.review()
+                assert new_review.projection.members == ((L, member[2]),)
+                assert new_review.replies == u.review.replies
+                assert new_review.projection.rows == (*u.review.projection.rows, (19, "founder", u.texts[18]))
+                denied(current.lookup, proof.scope, lost.key)
+                denied(current.reconcile, proof.scope, lost.key)
+                assert owner.committed[u.name, 0] == (u.name, 0, "remove", L)
+                print("changed required stamp refused both ID operations", flush=True)
+            elif case in ("cursor", "ceiling"):
+                # Neither invalid start nor a wrong ceiling is representable.
+                column = "after_generation" if case == "cursor" else "ceiling"
+                with gate, pytest.raises(sqlite3.IntegrityError) as refused:
+                    with db.shared_artifact_transaction():
+                        db.execute(f"UPDATE st_loss SET {column}=7 WHERE prior=0")
+                assert refused.value.sqlite_errorname == "SQLITE_CONSTRAINT_CHECK" and not db.in_transaction
+                print(column, "CHECK rejected and reversed", flush=True)
+                equal(image(db), baseline)
+            elif case not in ("proof", "owner"):
+                # Dedicated isolated damage fixture. The original application
+                # owners never act again. No repair or adoption of the result.
+                first, second = families
+                damaged = dict(baseline[1])
+                schema = catalog
+                with gate, db.shared_artifact_transaction():
+                    if case in ("first", "debt"):
+                        pos = int(case == "debt")
+                        assert db.execute("DELETE FROM st_loss WHERE prior=?", (pos,)).rowcount == 1
+                        damaged["st_loss"] = bag(changes[1-pos])
+                    elif case == "index":
+                        db.execute("DROP INDEX st_dependency")
+                        schema = tuple(row for row in catalog if row[1] != "st_dependency")
+                        damaged["schema_version"] = bag((cookie+18,))
+                    elif case == "seal":
+                        assert db.execute("DELETE FROM st_event WHERE intent=?", (first.ref,)).rowcount == 1
+                        damaged["st_event"] = bag((second.ref, "started", second.seal))
+                    else:
+                        assert case == "identity"
+                        for ref, value in ((first.ref, "0"*64), (second.ref, first.child), (first.ref, second.child)):
+                            assert db.execute("UPDATE st_child SET child=? WHERE intent=?", (value, ref)).rowcount == 1
+                        damaged["st_child"] = bag(*((key, second.child if key == first.ref else first.child, *tail)
+                                                     for key, _, *tail in _untyped(baseline[1]["st_child"])))
+                baseline = schema, damaged
+                equal(image(db), baseline)
+            finish(db, baseline)
+            rediscover(baseline, changes, families)
+            mark(case)
+
+        def content() -> None:
+            # A bounded content check may not probe a cold store. Only the
+            # disposable registration changes, never a credential or provider.
+            item = start_and_reserve("winner", p.store, p.review, reserve=False)
+            scope = p.proof.scope
+            selected = select_bound(org, layout, gate, p.proof, _Control(item.ref),
+                                    item.child, item.seal, "inspect")
+            assert selected.inspect(item.child).version == 1
+            assert p.store.lookup(scope, item.key).child == item.child
+            with _STORES_LOCK:
+                assert _STORES.pop(root) is secrets
+            denied(selected.inspect, item.child)
+            denied(p.store.lookup, scope, item.key)
+            denied(p.store.reconcile, scope, item.key)
+            with _STORES_LOCK:
+                assert root not in _STORES
+            finish(db, baseline)
+            print("cold content withheld, no probe", flush=True)
+
+        def guards() -> None:
+            nonlocal baseline
+            first = start_and_reserve("winner", p.store, p.review)
+            free = start_and_reserve("available", p.store, p.review, reserve=False)
+            scope = p.proof.scope
+            assert first.turn.read() == first.saved and free.turn.read().progress.version == 1
+            assert p.store.start(p.review, first.key, QUESTION, (A,)).child == first.child
+            for hit in (p.store.lookup, p.store.reconcile):
+                assert hit(scope, first.key).child == first.child
+                assert hit(scope, free.key).child == free.child
+            # A miss still requires proof of the opener. Only a separate,
+            # authorized reconciliation closes it, without a child or debt.
+            absent = new_key(scope)
+            ref = digest(absent)
+            unique(ref)
+            missing = replace(p.proof, rights=replace(p.proof.rights, lead="absent"))
+            unproved = IntentStore(org, layout, gate, lambda: missing)
+            denied(unproved.lookup, scope, absent)
+            denied(unproved.reconcile, scope, absent)
+            assert astuple(p.store.lookup(scope, absent)) == ("unknown", None)
+            equal(image(db), baseline)
+            references.add(ref)
+            receipt = (ref, compact(astuple(scope)), "closed")
+            event = (ref, "closed", sha((ref, astuple(scope), ("closed", None), (), (), ())))
+            before = baseline[1]
+            expected = dict(before, st_receipt=before["st_receipt"] + bag(receipt),
+                            st_event=before["st_event"] + bag(event), st_occupancy=occupancy())
+            assert astuple(p.store.reconcile(scope, absent)) == ("closed", None)
+            assert astuple(p.store.lookup(scope, absent)) == ("closed", None)
+            equal(image(db), (catalog, expected))
+            baseline = catalog, expected
+            print("unproved opener refused, passive miss unchanged, explicit closure only", flush=True)
+            denied(p.store.lookup, u.proof.scope, first.key)
+            denied(p.store.lookup, scope, first.key[:64] + "g"*64)
+            denied(p.store.lookup, scope, new_key(u.proof.scope))
+            denied(p.store.start, p.review, first.key, "x"*98305, (A,))
+            for size in (98303, 98304):
+                with pytest.raises(Conflict):
+                    p.store.start(p.review, first.key, "x"*size, (A,))
+            for proof in (replace(p.proof, policy="different"), replace(p.proof, attempts=2),
+                          replace(p.proof, allowed=False), replace(p.proof, expires=monotonic()-.01)):
+                tab = IntentStore(org, layout, gate, lambda: proof)
+                denied(tab.lookup, scope, first.key)
+                denied(tab.reconcile, scope, first.key)
+            for offset in (-1, 1):
+                changed = replace(p.proof, deadline=deadline+offset)
+                tab = IntentStore(org, layout, gate, lambda: changed)
+                assert tab.lookup(scope, first.key).child == tab.reconcile(scope, first.key).child == first.child
+                with pytest.raises(Conflict):
+                    tab.start(replace(p.review, proof=changed), first.key, QUESTION, (A,))
+                denied(Turns(tab, scope, free.key, free.child, lambda: None).reserve, 1)
+                denied(Turns(tab, scope, first.key, first.child, lambda: None).read)
+                for action in ("read", "inspect"):
+                    bound = select_bound(org, layout, gate, changed, _Control(first.ref),
+                                         first.child, first.seal, action)
+                    denied(getattr(bound, action), first.child)
+                original = p.proof
+                p.proof = changed
+                denied(first.turn.fail, first.claim, "failed")
+                denied(first.turn.result, first.claim, answer(SAVE))
+                p.proof = original
+                assert not first.cell.cut and first.turn.read() == first.saved
+            fresh = select_bound(org, layout, gate, p.proof, _Control(first.ref), first.child, first.seal, "inspect")
+            assert fresh.inspect(first.child).version == 2
+            denied(fresh.inspect, free.child)
+            denied(fresh.read, first.child)
+            for assignment, seal in ((free.ref, first.seal), (first.ref, free.seal)):
+                selected = select_bound(org, layout, gate, p.proof, _Control(assignment),
+                                        first.child, seal, "inspect")
+                denied(selected.inspect, first.child)
+            held = fresh.current()
+            fresh.current = lambda: replace(held)
+            denied(fresh.inspect, first.child)
+            other = select_bound(org, layout, gate, p.proof, first.turn._control, first.child, first.seal, "stop", 2)
+            denied(other.stop, first.child, True)
+            denied(other.stop, first.child, 3)
+            expired = select_bound(org, layout, gate, replace(p.proof, expires=monotonic()-.1),
+                                   first.turn._control, first.child, first.seal, "stop", 2)
+            denied(expired.stop, first.child, 2)
+            assert not first.cell.cut and time() < deadline
+            equal(image(db), baseline)
+            sleep(max(0, deadline-time())+.01)
+            assert time() >= deadline and monotonic() < cutoff
+            denied(first.turn.result, first.claim, answer(SAVE))
+            denied(free.turn.reserve, 1)
+            readable = select_bound(org, layout, gate, p.proof, _Control(first.ref), first.child, first.seal, "read")
+            assert astuple(readable.read(first.child)) == (first.child, "opening", 2)
+            assert first.turn.read() == first.saved and not first.cell.cut
+            equal(image(db), baseline)
+            stopped = other.stop(first.child, 2)
+            assert astuple(stopped) == (first.child, "stopped", 3) and first.cell.cut
+            after = image(db)
+            _received_effect(baseline, after, first.turn, (3, "stopped", 1, "", 2, 0),
+                             (3, "stop", 1, A, "", "", "", ""))
+            finish(db, after)
+            print("work expired, control live, selected Stop only", flush=True)
+
+        def releases() -> None:
+            nonlocal baseline, challenged
+            q = start_and_reserve("Q", p.store, p.review)
+            f = start_and_reserve("F", p.store, p.review)
+            control = start_and_reserve("U", u.store, u.review)
+            assert len({id(v.coordinates.identity) for v in (q, f, control)}) == 3
+            cwd = work / A
+            unused = Transport(SimpleNamespace(digest=q.saved.admission.digest), q.claim.attempt)
+            unused.lock, unused.grant = gate, q.saved.admission
+            unused.evidence = replace(unused.evidence, generation=q.proof.rights.generation,
+                                      deadline=cutoff, cwd=str(cwd), roots=(str(cwd),))
+            ids = {SID, "previous"}
+            assert unused.ids == ids and unused.process is None
+            unused.evidence.check()
+            assert q.binding._transport is q.binding._prepared is None
+            packet, wire, pipes = _received_packet(f.saved, p.store, cwd, f.child, f.rows)
+            prepared, transport = f.binding._prepared, f.binding._transport
+            process, streams, evidence = prepared.process, prepared._streams, prepared.evidence
+            assert len(set(pipes)) == 3 and packet.pipes == pipes and packet.raw == wire
+            assert transport.ids == ids | {f.claim.attempt, packet.thread, packet.turn}
+            assert transport.grant is f.saved.admission is prepared.grant and prepared.owner is f.binding
+            assert prepared._receipt is packet and prepared.dialog.usage == 13
+            assert streams == (process.stdin, process.stdout, process.stderr) and all(s.closed for s in streams)
+            equal(image(db), baseline)
+            mark("F checked, Q and U queued")
+
+            changes = []
+            clean = baseline
+            for prior, op in enumerate(["add", "remove"]):
+                check()
+                assert not db.in_transaction and not owner.pending and not gate.lock.locked()
+                start, wall = monotonic(), time()
+                result = owner.change(p.name, B, op)
+                high, spent = time(), monotonic() - start
+                print(op, "result", result, "in_transaction", db.in_transaction, "time", wall, high, spent,
+                      "owner", owner.committed, flush=True)
+                assert result is True and not db.in_transaction and not owner.pending
+                snap = image(db)
+                before = baseline[1]["thread_participants"]
+                after = snap[1]["thread_participants"]
+                if op == "add":
+                    changed, = _untyped(after - before)
+                    joined = (p.name, B, stamp(changed[2], wall, high), "founder", None, 0)
+                    roster = before + bag(joined)
+                else:
+                    assert before - after == bag(joined)
+                    roster = clean[1]["thread_participants"]
+                changes.append((p.name, prior, prior+1, op, *joined[1:], prior, -1, ""))
+                baseline = catalog, dict(baseline[1], thread_participants=roster, st_loss=bag(*changes))
+                equal(snap, baseline)
+                assert owner.epochs == {p.name: prior+1}
+                assert owner.committed == {(p.name, i): (p.name, i, row[3], B) for i, row in enumerate(changes)}
+                with gate:
+                    assert owner.evidence(u.proof) is u.proof
+                    for item in (q, f):
+                        with pytest.raises(MembershipLoss) as blocked:
+                            owner.evidence(item.proof)
+                        assert blocked.value.change is owner.committed[p.name, 0]
+                print("committed", changes[-1], "effective first", blocked.value.change, flush=True)
+                mark(op)
+                if prior == 0:
+                    between = proof_for(p.name, owner.epochs[p.name])
+                    interim = IntentStore(org, layout, gate, lambda: between)
+                    review = interim.review()
+                    assert review.projection.members == tuple(sorted((*p.members, (B, joined[2]))))
+                    assert review.projection.rows == (*p.review.projection.rows, (19, "founder", p.texts[18]))
+                    assert review.digest == sha((astuple(between.rights), astuple(review.projection)))
+                    extra = start_and_reserve("between", interim, review, reserve=False)
+            with gate, pytest.raises(MembershipLoss) as later:
+                owner.evidence(between)
+            assert later.value.change == (p.name, 1, "remove", B)
+            denied(extra.turn.reserve, 1)
+
+            def ready_to_challenge(item: SimpleNamespace) -> None:
+                check()
+                b, cell = item.binding, item.cell
+                assert not gate.lock.locked() and not owner.pending and not db.in_transaction
+                assert item.saved._binding is item.turn._pending is b and b.turns is item.turn
+                assert cell is b.cell is item.turn._control.current and cell.coordinates is item.coordinates
+                assert cell.published and not cell.deciding and not cell.cut and b.lock is gate
+                assert b.original.proof is item.proof is p.proof and b.original.store is p.store
+                assert b.original.org is org and org.db is db is b.original.db and b.original.key == item.key
+                assert b.original.child == item.child and b.original.reserved == item.saved
+                assert b.original.assignment == item.ref and b.original.cutoff == 18
+                assert item.coordinates.identity is item.turn._control.identity
+                assert item.claim is item.coordinates.claim is b.claim and item.claim.original == item.seal
+                assert q.binding._transport is q.binding._prepared is unused.process is None and unused.ids == ids
+                assert unused.current(None) is unused.evidence and unused.admission() is q.saved.admission
+                assert unused.lock is transport.lock is gate and unused.evidence.attempt == q.claim.attempt
+                assert f.binding._prepared is prepared and f.binding._transport is transport
+                assert prepared._streams is streams and prepared.process is process and prepared._receipt is packet
+                assert transport.current(process) is evidence is prepared.evidence
+                assert evidence.attempt == f.claim.attempt and transport.admission() is f.saved.admission
+                assert transport.ids == ids | {f.claim.attempt, packet.thread, packet.turn}
+                assert packet.raw == wire and prepared.dialog.usage == 13 and all(s.closed for s in streams)
+                _retired_pipes(pipes)
+                evidence.check()
+                unused.evidence.check()
+                assert time() < deadline and monotonic() < min(cutoff, prepared.deadline, evidence.deadline,
+                                                              unused.evidence.deadline)
+
+            for item, operation, argument in ((q, q.binding.prepare, unused), (f, f.binding.deliver, packet)):
+                ready_to_challenge(item)
+                challenged = item.binding
+                mark("before " + operation.__name__)
+                with pytest.raises(MembershipLoss) as refused:
+                    operation(argument)
+                challenged = None
+                ready_to_challenge(item)
+                sample, = observed
+                observed.clear()
+                assert refused.value.change is owner.committed[p.name, 0]
+                assert refused.value.change == (p.name, 0, "add", B)
+                assert sample[:5] == (True, item.cell, True, False, False)
+                expected = (None, None, None) if item is q else (transport, prepared, packet)
+                assert all(actual is want for actual, want in zip(sample[5:], expected, strict=True))
+                equal(image(db), baseline)
+                print(operation.__name__, "first", refused.value.change, "unused Q, identical F", flush=True)
+                mark("after " + operation.__name__)
+
+            received, raw, more = _received_packet(control.saved, u.store, cwd, control.child, control.rows)
+            assert received.raw == raw and received.thread != packet.thread and received.turn != packet.turn
+            assert not set(more).intersection(pipes)
+            assert control.binding._transport.ids == ids | {control.claim.attempt, received.thread, received.turn}
+            equal(image(db), baseline)
+            reply = control.binding.deliver(received)
+            answer_row, = reply.progress.replies
+            unique(answer_row.id)
+            assert astuple(answer_row) == (control.child, answer_row.id, A, _RECEIVED_ANSWER)
+            state = (3, "summary", 2, L, 2, 1)
+            assert reply.progress.row() == state and reply.progress.pending is None
+            assert reply.progress.nomination is reply.progress.summary is None and reply.progress.custody == control.claim
+            assert control.binding._prepared._receipt is None and control.cell.cut
+            advanced = image(db)
+            _received_effect(baseline, advanced, control.turn, state, (3, "final", 1, A, "", "", "", answer_row.id), raw)
+            denied(control.binding.deliver, received)
+            assert control.turn.read() == reply
+            equal(image(db), advanced)
+            ready_to_challenge(f)
+            _retired_pipes(pipes + more)
+            print("U once v3", answer_row.id, "duplicate denied", flush=True)
+            mark("original owners")
+            for old in (q, f):
+                denied(old.turn.result, old.claim, wire)
+                denied(old.turn.fail, old.claim, "failed")
+                denied(old.turn.stop, 2)
+            finish(db, advanced)
+            baseline = advanced
+
+            # Only a scope and an opaque independent commitment enter discovery.
+            order = sorted((old.ref, old.child, old.seal, old.progress) for old in (q, f))
+            predicted = tuple((p.name, prior, 0, key, 0, child, seal, progress)
+                              for prior in range(2) for key, child, seal, progress in order)
+            predicted += ((p.name, 1, 1, extra.ref, 1, extra.child, extra.seal, extra.progress),)
+            scope = Scope(target, "alpha", "founder", p.name)
+            commitment = bytes.fromhex(sha((astuple(scope), changes, predicted)))
+
+            def unavailable() -> Authority:
+                raise Unavailable()
+
+            def plans(path: Path) -> None:
+                with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=.25)) as connection:
+                    def rows(sql: str, values: tuple = ()) -> list:
+                        with closing(connection.cursor()) as cursor:
+                            cursor.execute(sql, values)
+                            return cursor.fetchall()
+                    rows("PRAGMA query_only=ON")
+                    assert rows("PRAGMA integrity_check") == [("ok",)] and not rows("PRAGMA foreign_key_check")
+                    assert [(r[2], r[3]) for r in rows("PRAGMA index_xinfo(st_dependency)") if r[5]] == [
+                        ("parent", 0), ("generation", 0), ("intent", 0)]
+                    for query_text, values in (
+                        (_CHANGES_AFTER, ("", -1)), (_CHANGES_AFTER, (p.name, 1)),
+                        (_FAMILIES_AFTER, (p.name, -1, "", 0)), (_FAMILIES_AFTER, (p.name, 0, order[0][0], 1)),
+                        (_EARLIEST, (p.name, 0)),
+                    ):
+                        detail = rows("EXPLAIN QUERY PLAN " + query_text, values)
+                        print("plan", detail, flush=True)
+                        assert len(detail) == 1 and "SEARCH" in detail[0][3] and "SCAN" not in detail[0][3]
+                        if query_text == _FAMILIES_AFTER:
+                            assert "st_dependency" in detail[0][3]
+
+            for number in (1, 2):
+                handle = working(baseline)
+                context = SimpleNamespace(db=handle, root=root, slug="alpha")
+                opened = replace(layout, owner=MembershipOwner(context, gate, cutoff))
+                authorized = Discovery(opened.owner, scope, cutoff, commitment)
+                tab = IntentStore(context, opened, gate, unavailable)
+                check()
+                begin_time = monotonic()
+                facts = tab.discover(authorized)
+                assert monotonic() - begin_time < 1 and not handle.in_transaction and not gate.lock.locked()
+                print("discovery", number, monotonic()-begin_time, "ended", facts, flush=True)
+                prior_images = set(outside.iterdir())
+                equal(image(handle), baseline)
+                assert facts == (tuple(changes), predicted, {p.name: 2})
+                copy, = set(outside.iterdir()) - prior_images
+                plans(private(copy) / main.name)
+                mark("discovery")
+                if number == 1:
+                    finish(handle, baseline)
+            authority = proof_for(p.name, facts[2][p.name])
+            current = IntentStore(context, opened, gate, lambda: authority)
+            for old in (q, f):
+                stale = IntentStore(context, opened, gate, lambda: old.proof)
+                denied(stale.lookup, authority.scope, old.key)
+                denied(stale.reconcile, authority.scope, old.key)
+                for method in (current.lookup, current.reconcile):
+                    hit = method(authority.scope, old.key)
+                    assert astuple(hit) == ("started", old.child)
+                    equal(image(handle), baseline)
+                    print(method.__name__, hit.status, hit.child, flush=True)
+            denied(current.start, p.review, q.key, QUESTION, (A,))
+            review = current.review()
+            denied(current.start, review, q.key, QUESTION, (A,))
+            for old in (q, f):
+                reader = Turns(current, authority.scope, old.key, old.child, lambda: None)
+                denied(reader.read)
+                denied(reader.stop, 2)
+                for action in ("read", "inspect"):
+                    selected = select_bound(context, opened, gate, authority, _Control(old.ref),
+                                            old.child, old.seal, action)
+                    denied(getattr(selected, action), old.child)
+            equal(image(handle), baseline)
+            projection(p, review, 19, authority)
+            fresh = start_and_reserve("new", current, review)
+            assert fresh.coordinates.generation > max(row[9] for row in changes)
+            assert fresh.turn.read() == fresh.saved
+            assert fresh.coordinates.cutoff == 19 and json.loads(fresh.saved.prompt)["history"][-1] == dict(
+                seq=19, speaker="founder", text=p.texts[-1])
+            assert baseline[1]["st_loss"] == bag(*changes) and prepared._receipt is packet and packet.raw == wire
+            assert q.binding._transport is q.binding._prepared is None and unused.ids == ids
+            for old in (q, f, control):
+                assert old.binding.cell is old.cell and old.binding.claim is old.claim
+            new_packet, sent, ends = _received_packet(fresh.saved, current, cwd, fresh.child, fresh.rows)
+            assert not set(ends).intersection(pipes + more)
+            assert new_packet.raw == sent == wire
+            final = fresh.binding.deliver(new_packet)
+            reply, = final.progress.replies
+            unique(reply.id)
+            assert astuple(reply) == (fresh.child, reply.id, A, _RECEIVED_ANSWER)
+            assert final.progress.row() == state and final.progress.custody == fresh.claim
+            assert final.progress.pending is final.progress.nomination is final.progress.summary is None
+            assert fresh.binding._prepared._receipt is None and fresh.cell.cut
+            last = image(handle)
+            _received_effect(baseline, last, fresh.turn, state, (3, "final", 1, A, "", "", "", reply.id), sent)
+            denied(fresh.binding.deliver, new_packet)
+            selected = select_bound(context, opened, gate, authority, _Control(fresh.ref), fresh.child, fresh.seal, "inspect")
+            assert selected.current().pending_owner is None and selected.current().version is None
+            result = selected.inspect(fresh.child)
+            assert astuple(result) == (fresh.child, "summary", 3, QUESTION, L, (A,),
+                                       ((reply.id, A, _RECEIVED_ANSWER),), 1, None, "")
+            assert prepared._receipt is packet and q.binding._transport is None and q.cell.published and f.cell.published
+            assert not q.cell.cut and not f.cell.cut
+            assert final == fresh.turn.read() and last[1]["st_loss"] == bag(*changes)
+            equal(image(handle), last)
+            mark("fresh P #19 delivered and inspected, both debts pending")
+            finish(handle, last)
+            _retired_pipes(pipes + more + ends)
+
+        if case == "release":
+            releases()
+        elif case.startswith("page") or case in ("below", "full", "exhaust"):
+            growth()
+        elif case == "guards":
+            guards()
+        elif case == "content":
+            content()
+        elif case in ("commit", "miss", "abort", "duplicate", "standalone", "nested"):
+            native_cases()
+        else:
+            boundaries()
+
+    watchdog = secrets = None
+    with org_access(root, exclusive=True) as fence:
+        await exercise()
+        check()
+        org_id = os.fstat(fence.fd)
+        if case != "content":
+            with _STORES_LOCK:
+                assert _STORES.pop(root) is secrets
+    _retired_pipes(((org_id.st_dev, org_id.st_ino), (main_id.st_dev, main_id.st_ino)))
+    assert fds() == initial and os.path.samestat(os.fstat(home_ex.fd), (home / "daemon.lock").lstat())
+    print("final", images, "images, org and DB retired, home retained until exit", flush=True)

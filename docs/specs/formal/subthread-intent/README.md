@@ -329,3 +329,70 @@ Use the Turns SANY and TLC commands above with fresh state paths.
 | handoffRetentionGuard, handoffPublishGuard | Losing pre-effect evidence strands a pending claim. Early activation permits a sender before publication. |
 | handoffCellGuard, handoffConsumeGuard, handoffWriterGuard | Removing one check admits a copied cell, stale receipt consumption or a stale writer after the gap. |
 | handoffFirstValidation, handoffValidationGuard | Removing a validation check permits late replay or late acceptance. |
+
+## First membership change
+
+[Membership.tla](Membership.tla) refines the order abstracted by
+`Intent.Change`, `Intent.Reopen` and `Turns.HandoffLive`. It models
+a queued reservation Q and a checked receipt F on parent P, an independent
+reservation U, an optional Start M between two changes, and one fresh
+Start. Both initial states start with the same roster. One adds and removes
+a keeper, the other removes and re-adds the required lead with a new stamp.
+The committed history supplies the oracle. The algorithm uses the live
+witness under exclusion, then the pending rows on each new opening.
+
+| Transition | Private source boundary |
+| --- | --- |
+| Begin, Commit, Abort, Hold | `MembershipOwner._write` fences the writer. Only a confirmed native commit publishes the trigger row and live veto. A known reversal keeps the preimage. Uncertainty stops use. |
+| Register | `_write` inserts the indexed child in the Start transaction. Registration time determines the first intersecting ceiling. |
+| Prepare, Consume | `_TurnBinding.prepare` and `Prepared._consume` call the original owner's current proof before assignment or receipt release. The model records attempted refusals even when the roster has returned. |
+| Write | `Turns._apply` rechecks the pending writer after consumption. A loss in the gap leaves the committed prefix unchanged. A prior accepted answer stands. |
+| Healthy, Reopen | U can deliver while P is fenced. `discover` checks a complete walk against independent evidence. Truncation holds the opening. The model uses two separate admissions and keeps every obligation. |
+| Decision, Fresh, Inspect | `_existing` distinguishes the original stamps from the same names. A decision hit confers no work. Only a new review and Start advance the new discussion through selected inspection. |
+
+Positions start at one. Zero in a release field means no release. A value
+of one means release before either change. `Expected` checks four
+dependency pairs plus M at the second change if present. `Safety` checks
+assignment, consumption, acceptance, first cause, retained debt and both
+admissions independently of the algorithm's choice of cause. No fairness
+is assumed. A witness establishes reachability only. Existing temporal
+checks and their counterexamples still apply. This model abstracts SQL,
+clocks, disposal, indexing, proof contents, peers and bytes. It grants no
+authority to recover or settle a held operation.
+
+Use the pinned Java 21 and jar above, from this directory. Give every
+configuration a fresh external state path. Use the table suffix after
+`member-` for each configuration.
+
+```sh
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -cp "$TASK_TMP/tla2tools.jar" tla2sany.SANY Membership.tla
+name=member-none
+/usr/bin/java -Djava.io.tmpdir="$TASK_TMP" -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-$name" -config "$name.cfg" Membership
+```
+
+SANY and `none` exited 0 with TLC 2.19. The remaining checks exited 12
+at the named violation or negated witness. Counts are generated / distinct,
+depth and remaining queue at exit. Partial negative searches give traces
+only.
+
+| Suffix | States | Depth | Queue | Observation |
+| --- | ---: | ---: | ---: | --- |
+| none | 1602 / 660 | 15 | 0 | Safety, complete search |
+| restore | 59 / 40 | 4 | 25 | Prepare assigns after exact restoration |
+| latest | 59 / 40 | 4 | 25 | Prepare blames the second change |
+| oldest | 916 / 380 | 8 | 82 | Reopen blames the first change for M |
+| drop | 4 / 4 | 2 | 2 | Commit loses the pending row |
+| leak | 13 / 11 | 3 | 7 | Abort retains provisional evidence |
+| clear | 21 / 17 | 3 | 12 | Consume clears despite refusal |
+| late | 99 / 63 | 4 | 40 | Consume, Commit, Write accepts late |
+| denyAll | 61 / 42 | 4 | 27 | Healthy refuses U |
+| adopt | 653 / 295 | 7 | 102 | Reopen admits a truncated prefix |
+| stamp | 1160 / 471 | 9 | 58 | Decision discloses across a changed stamp |
+| NoRestoredPath | 1546 / 643 | 14 | 20 | Begin, Abort, Commit, Register, Commit, then both original refusals |
+| NoGap | 1518 / 633 | 13 | 28 | Prepare, Consume, Commit, Register, Commit, then Write refuses |
+| NoAccepted | 1527 / 636 | 13 | 25 | Consume, Write, Commit, Register, Commit, then Prepare refuses |
+| NoChangedStamp | 1389 / 579 | 11 | 49 | Two changes, both refusals and withheld ID |
+
+All four witnesses continue through Healthy, two Reopen steps, Decision,
+Fresh and Inspect. The first three return only the old ID on the decision
+path. The new prefix reaches v3 in each witness.

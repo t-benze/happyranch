@@ -7954,6 +7954,30 @@ Each creates and checks private parents explicitly and compares complete
 typed images under exclusion. Stopped inspection is covered only by source
 and the [finite schedules](../specs/formal/subthread-intent/README.md#private-inspection).
 
+For first membership loss use the same Linux block and
+`uv sync --frozen --offline`. Set the node to
+`scripts/test_subthread_turns.py::test_received_final_membership[release]`
+or one of these cases, each in a fresh process.
+
+| Cases | What to compare |
+| --- | --- |
+| `release` | Queue and checked receipt through roster restoration, an intervening Start, unaffected delivery, two openings, decision lookup, new #19 delivery and inspection. |
+| `disconnected`, `orders` | Exact original catalog, incompatible reopen, provisional abort, lost Start return, two interleaved parents and a changed required stamp. |
+| `commit`, `abort`, `miss`, `duplicate`, `nested`, `standalone` | Actual outer commit or reversal, committing miss and active units after False. Require exact reversal before the independent rename. |
+| `first`, `debt`, `identity`, `seal`, `index`, `proof`, `owner`, `cursor`, `ceiling` | Refuse incomplete, mismatched or unbound evidence. Distinguish constraints refusing a write from discovery refusing a damaged store. |
+| `page0` through `page3`, `below`, `full`, `exhaust` | Strict two-row seeks and plans on quiescent external images, plus 127, 128 and 129 actual change/dependency pairs. |
+| `guards`, `content` | Decision versus work, deadline, selection, exact Stop, control expiry and a bounded cold content read. |
+
+Reserve at least 4 GiB free per invocation. Retain the original home
+lock to process exit, ordered org exclusion and original time limits.
+The virgin creator seeds only the excluded task before retirement.
+Construct every working and reopened handle with a 250 ms timeout.
+Compare the independently predicted whole image, including WAL and
+unaffected tables, under exclusion. A failed comparison preserves possible
+effects. Do not reuse its fixture. These cases exercise private synthetic
+owners only. See [membership changes](../specs/2026-12-22-subthreads.md#first-committed-membership-change)
+and the [finite schedules](../specs/formal/subthread-intent/README.md#first-membership-change).
+
 For example, the received-final node
 `scripts/test_subthread_turns.py::test_received_final[12-coalesced-late]`
 uses the same isolation. The received-final fixture checks both exclusion positions and the ordered incoming
