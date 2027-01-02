@@ -1136,6 +1136,24 @@ subsequent claim before POST, applied done, release and idle reopen.
   is controlled. Require the original unassisted 6→7. This case
   cannot establish production delivery of the job wake.
 
+Check these additional histories on the same two original paths.
+
+* Compare `peer-wait` with `peer-silent` and `peer-post`. In
+  `w-joined-wait` check the later join and the earlier wait verdict.
+  Keep the silent exit and its release separate from the display.
+* In `w-nested`, `w-direct`, `w-present`, `w-absent` and `y-nested`,
+  compare the original lookup with the committed fanout. Check
+  both parents' retry reads and the actual carrier membership.
+* In `w-park-refused` check the resumed worker fingerprint before
+  the first tagged return and again in history. In `w-park-recovered`
+  bind the accepted wait and single report to the recovery that
+  parked. `w-park-late` exercises only database arbitration with the
+  actual worker identity. It establishes no late HTTP delivery.
+* In `w-late` and `w-rollback`, observe attachment loss and failed
+  insertion at the writer. Check the same closed prefix at the next
+  return. Contrast a displaced link in `retry-advance` and the
+  attribute feedback in `w-archive`.
+
 At selection, before preparation and in the claim writer, isolate
 the terminal disposition, paired cause, slot order, applied child or
 resume outcome. Separately contradict just the inner manager's third

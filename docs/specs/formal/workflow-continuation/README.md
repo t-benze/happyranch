@@ -200,6 +200,16 @@ marker or a competing physical attempt or stage prevents selection.
 feedback. It assumes the resume reached the consumer. It makes no
 claim about the publisher.
 
+`PeerExit` and `LaterPeer` separate a wait display from the silent
+session. `Nested` and `InnerNested` keep the carrier's first leg out
+of direct exclusions while matching a prior absent lookup. The
+native cases check the intervening writes and both retry queries.
+`ResumedRefusal` checks the previous park in the launch snapshot.
+`RecoveredPark` keeps the one blocked report and a later completion
+on distinct sessions. `ClosedPrefix` needs a corroborated terminal
+verdict, no next member or link and a later owner. The model cannot
+identify the live failure cause.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The

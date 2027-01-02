@@ -126,6 +126,7 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           notices |-> <<>>, failure |-> <<>>, refusal |-> <<>>, waitAt |-> 0,
           spawn |-> <<>>, receipt |-> <<>>, passive |-> <<>>,
           native |-> <<>>, accepted |-> <<>>, corrections |-> <<>>,
+          peer |-> <<>>, nested |-> <<>>, resume |-> <<>>, closed |-> <<>>,
           admission |-> "matched", physical |-> FALSE]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -217,6 +218,19 @@ Correction == [Rejected(ClearedWorker) EXCEPT !.accepted = <<<<"S5","F5">>>>,
                !.corrections = <<<<1,"S5","F5",0>>>>]
 Prefix == [ALaterChild EXCEPT !.accepted = <<<<"S3","F3">>,<<"S6","F6">>>>,
            !.corrections = <<<<1,"S3","F3",0>>,<<2,"S6","F6",0>>>>]
+\* The display belongs to the last result. The silent launch has no POST.
+PeerExit == [AbsentReport EXCEPT !.results = <<0>>, !.displayed = 0,
+             !.peer = <<"A","B","A","ok">>, !.parks = <<"A-ok">>, !.resumes = <<"A-ok">>]
+LaterPeer == [SecondJoin EXCEPT !.peer = PeerExit.peer, !.parks = PeerExit.parks,
+              !.resumes = PeerExit.resumes, !.waitResult = "APPROVE", !.waitReport = "APPROVE"]
+\* The lookup predates the batch. Keep parent, inserted slot, leg and observed reason.
+Nested == [SecondJoin EXCEPT !.passive = <<"A","leg">>, !.nested = <<"S","A","leg","missing">>]
+InnerNested == [InnerJoin EXCEPT !.nested = <<"M","C","leg","missing">>]
+\* Parked SID, resume fingerprint, accepted result SID, settlement, reports, last result.
+ResumedRefusal == [Silent EXCEPT !.resume = <<"A","A","A","ordinary",<<"A">>,"">>]
+RecoveredPark == [Repeated EXCEPT !.resume = <<"Q","Q","Q","park",<<"Q","B">>,"B">>]
+\* Both failed advances leave the same exhausted prefix with a later owner.
+ClosedPrefix == [ClearedWorker EXCEPT !.tail = TRUE, !.closed = <<"W","APPROVE","V">>]
 BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
@@ -252,6 +266,16 @@ Prior(k,a) ==
           [Rejected(Advance) EXCEPT !.intervals = <<<<"W">>,<<"U">>,<<"V">>>>],
           [Rejected(Advance) EXCEPT !.feedback[2] = 1],
           [Rejected(Advance) EXCEPT !.excluded[2] = {"U","V"}],
+          PeerExit, [PeerExit EXCEPT !.peer[3] = "B"], [PeerExit EXCEPT !.resumes = <<"A-failed">>],
+          LaterPeer, [LaterPeer EXCEPT !.waitReport = ""],
+          Nested, [Nested EXCEPT !.nested[4] = "present"], [Nested EXCEPT !.passive[1] = "B"],
+          [Nested EXCEPT !.excluded[2] = {"A","B","V","leg"}],
+          InnerNested, [InnerNested EXCEPT !.nested[4] = "present"],
+          ResumedRefusal, [ResumedRefusal EXCEPT !.resume[2] = "pending"],
+          RecoveredPark, [RecoveredPark EXCEPT !.resume[3] = "B"],
+          [RecoveredPark EXCEPT !.resume[5] = <<"Q","Q","B">>],
+          ClosedPrefix, [ClosedPrefix EXCEPT !.closed[2] = "REQUEST_CHANGES"],
+          [ClosedPrefix EXCEPT !.closed[3] = "W"], [ClosedPrefix EXCEPT !.links = <<<<"W","U",1>>>>],
           NoLaunch, [NoLaunch EXCEPT !.native[2] = 2], [NoLaunch EXCEPT !.retired = FALSE],
           Consumed, [Consumed EXCEPT !.native[5][1] = "other"], [Consumed EXCEPT !.native[6] = FALSE],
           Preclaim, [Preclaim EXCEPT !.native[2] = 1], [Preclaim EXCEPT !.native[4] = 1],
@@ -300,6 +324,18 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                     /\ \A j \in 1..(i-1) : BatchIDs(p,j) \cap BatchIDs(p,i) = {}
                     /\ (p.later[i] = <<>> <=> (p.waitAt = i \/ (p.feedback = <<i,0>> /\ p.triggers = <<>>)))
               /\ (p.waitAt # 0 => p.feedback = <<>> /\ p.parks # <<>> /\ p.waitAt \in DOMAIN p.later)
+              /\ (p.peer # <<>> =>
+                    /\ p.peer[1] = p.peer[3] /\ p.peer[1] # p.peer[2]
+                    /\ p.peer[4] = "ok" /\ p.parks = <<"A-ok">> /\ p.displayed = 0 /\ p.scoped = <<>>)
+              /\ (p.nested # <<>> =>
+                    /\ p.nested[1] = p.spawn[1] /\ p.nested[2] = p.spawn[3][1]
+                    /\ p.passive = <<p.nested[2],p.nested[3]>> /\ p.nested[4] = "missing")
+              /\ (p.resume # <<>> =>
+                    LET r == p.resume IN
+                    /\ r[1] = r[2] /\ r[1] = r[3]
+                    /\ IF r[4] = "park"
+                       THEN r[5] = <<r[1],r[6]>> /\ r[6] = "B" /\ r[1] # r[6]
+                       ELSE r[5] = <<r[1]>> /\ r[6] = "" /\ p.failure = <<"W","exit",0>>)
               /\ (p.native # <<>> =>
                     LET n == p.native IN
                     /\ p.intervals[1] = <<"W">>
@@ -323,8 +359,12 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ p.control \in {"","cancelled"}
               /\ (p.control = "cancelled" => p.oneLeg = <<>> /\ p.intervals[1] = <<"W">>)
               /\ IF p.tail /\ p.oneLeg[1].outcome = "complete" /\ p.feedback # <<1,0>>
-                 THEN /\ p.links = <<<<"W","U",1>>>> /\ p.intervals[1] = <<"W","U">>
-                 ELSE p.links = <<>>
+                 THEN IF p.closed = <<>>
+                      THEN /\ p.links = <<<<"W","U",1>>>> /\ p.intervals[1] = <<"W","U">>
+                      ELSE /\ p.links = <<>> /\ p.intervals = <<<<"W">>,<<"V">>>>
+                           /\ p.closed = <<"W",p.oneLeg[1].terminal,"V">>
+                           /\ p.feedback = <<>> /\ p.refusal = <<>>
+                 ELSE p.links = <<>> /\ p.closed = <<>>
               /\ (p.missing => "W" \in p.excluded[1] /\ p.reported = "missing")
               /\ \A i \in DOMAIN p.oneLeg :
                     LET leg == p.oneLeg[i] IN
@@ -362,6 +402,8 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                                          ALaterChild, Repeated, ClearedWorker, MissedWorker, SavedExit, SavedDelegate,
                                          SavedPass, Delayed, Middle, WorkerWait, LabeledWait, MiddleChain, LabeledChain,
                                          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
+                                         PeerExit, LaterPeer, Nested, InnerNested, ResumedRefusal,
+                                         RecoveredPark, ClosedPrefix,
                                          NoLaunch, Consumed, Preclaim, Correction, Prefix,
                                          Silent, Blocked, InnerExit, WaitExit, RolledBack, InitialError, FirstInvalid,
                                          SecondJoin, InnerJoin, ManagerWait, MiddleMiss, Opposite, LegacyPass, Precedence}

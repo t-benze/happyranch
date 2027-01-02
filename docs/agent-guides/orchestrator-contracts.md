@@ -4501,7 +4501,14 @@ ordered direct slots, including passive carriers, and its own join.
 The same terminal evidence must still hold when an earlier worker
 becomes history. Preserve refusal identities without inventing a
 session, distinguish preclaim refusal from consumed recovery and keep
-earlier waits separate. For initial attachment feedback verify each
+earlier waits separate. The latest wait may still supply a fanout
+display after a silent failure. Match each recovery to its own origin,
+acceptance and settlement. A blocked recovery parks with one report.
+Completion by a later ordinary session cannot settle the earlier episode.
+A nested first leg dates with its carrier in both historical walks,
+including outer insertions that postdate inner feedback. Keep the
+direct retry populations specific to each parent. For initial attachment
+feedback verify each
 marked pair on that task across the join. Plain feedback spends no
 opportunity. A rollback after a real advance retains its trigger.
 A manager park has no applied decision. Its original result, job list,

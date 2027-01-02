@@ -353,3 +353,20 @@ The positive search exhausted the queue. The model distinguishes the
 three worker outcomes and rejects both an earlier session mismatch
 and a repeated opportunity. Native audit contents, queue deliveries
 and actual provider inputs require separate evidence.
+
+## Worker waits, nested allocations and closed chains
+
+TLC 2.19 (5a47802) on OpenJDK 21.0.13.1 used the pinned jar, one
+worker, fingerprint 0, seed 1, a 512 MiB heap and separate metadirs.
+Each configuration started with 2,604 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 677,130 | 290,492 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 136,793 | 58,630 | 5 | A stale paid chain publishes and violates JoinOwner |
+
+The positive search exhausted the queue. The model separates the
+displayed wait from a silent exit and checks the earlier lookup, the
+resumed launch, the recovered park and the closed prefix. Only the
+native cases can distinguish loss of an attachment from a rolled-back
+insert at the writer.

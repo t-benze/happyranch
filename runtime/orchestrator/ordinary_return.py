@@ -446,6 +446,18 @@ def _one(rows: list, code: str):
     return rows[0]
 
 
+@dataclass(frozen=True)
+class _WorkerTurns:
+    """Matched in one dispatch view. Audit and result IDs are separate clocks."""
+
+    starts: tuple
+    boundaries: tuple
+    completion: int
+    posts: list[dict]
+    waits: tuple
+    receipts: tuple
+
+
 class _Dispatch:
     """One proof, inside the existing source snapshot and its finite ledger."""
 
@@ -467,6 +479,10 @@ class _Dispatch:
         self.prior_spawns = set()
         self.pending_joins = []
         self.outer_allocation: tuple[str, ...] = ()
+        # Known later descendants date a target, but are not direct
+        # siblings in either of the retry writer's indexed populations.
+        self.nested_insertions: set[str] = set()
+        self.worker_turns: dict[str, _WorkerTurns] = {}
         self.prior_allocation = False
         self.source_events = []
         self.retired = {}
@@ -783,57 +799,20 @@ class _Dispatch:
 
     def preclaim(self, child: dict, events: list, step: int) -> tuple:
         """A selection refusal has no recovery claim. Prove the original interval."""
-        from types import SimpleNamespace
-        from runtime.models import TaskStatus
-        from runtime.orchestrator.launch_refusals import _ACTION, _STARTED_FIELDS, _logical_owner
-
-        key, agent, sid = child['id'], child['assigned_agent'], child['current_session_id']
         code = 'ordinary_failed_session'
         _require(child['note'] in {
             'Completion recovery refused: agent selection unavailable',
             'Completion recovery refused: executor or provider changed',
             'Completion recovery refused: invalid effective model or reasoning effort',
             'Completion recovery refused: original selection unverifiable',
-        } and child['orchestration_step_count'] == 1 and child['blocked_on_job_ids'] is None
-           and child['active_chain'] is None and child['active_fanout'] is None, code)
-        self.absent('task_results WHERE task_id=?', key)
-        self.absent('task_completion_recoveries WHERE task_id=?', key)
-        self.budget.work(4 * len(events))
-        start = _one([e for e in events if e['action'] == 'session_start'], code)
-        end = _one([e for e in events if e['action'] == 'session_end'], 'ordinary_session_end')
-        boundary = _one([e for e in events if e['action'] == _ACTION and e['payload']['kind'] == 'started'], code)
+        } and child['blocked_on_job_ids'] is None and child['active_chain'] is None
+           and child['active_fanout'] is None, code)
+        proof = self.worker_history(child, events, step, None, refused=True)
+        boundary = proof.boundaries[-1]
         payload = boundary['payload']
-        _require(payload.keys() == _STARTED_FIELDS, code)
-        _require(step < start['id'] < boundary['id'] < end['id']
-                 and start['payload']['executor'] == 'codex'
-                 and re.fullmatch(r'sess-[0-9a-f]{32}', sid), code)
-        # Earlier admission refusals may precede the worker. None can
-        # describe this launch or interrupt its original execution interval.
-        for event in events:
-            _require(event['action'] not in ('orchestration_step', 'completion_report'), code)
-            if event['action'] == _ACTION and event is not boundary:
-                prior = event['payload']
-                _require(event['id'] < start['id'] and prior['kind'] == 'refused'
-                         and prior['session_id'] != sid
-                         and prior['attempt_id'] not in (payload['attempt_id'], payload['invocation_id'])
-                         and prior['invocation_id'] not in (payload['attempt_id'], payload['invocation_id']), code)
-        self.budget.reserve(2048 + 4 * len(child['brief']))
-        pending = SimpleNamespace(**dict(child, status=TaskStatus.PENDING, current_session_id=None,
-                                         orchestration_step_count=0))
-        logical = _logical_owner(SimpleNamespace(task=pending, agent=agent, owner='ordinary', metadata={}))
-        _require(boundary['agent'] == agent and payload['logical_owner'] == logical
-                 and payload['session_id'] == sid and type(payload['count']) is int and payload['count'] == 0
-                 and re.fullmatch(r'[0-9a-f]{32}', payload['attempt_id'])
-                 and re.fullmatch(r'[0-9a-f]{32}', payload['invocation_id'])
-                 and payload['invocation_id'] != payload['attempt_id'], code)
-        usage = self.rows('session_token_usage', 'task_id=?', (key,),
-            ('agent', 'session_id', 'executor', 'scope_type', 'scope_id', 'thread_id', 'invocation_purpose'))
-        _require(len(usage) <= 1 and all(
-            (u['agent'], u['session_id'], u['executor'], u['scope_type'], u['scope_id'], u['thread_id'])
-            == (agent, sid, 'codex', 'task', key, None)
-            and u['invocation_purpose'] in (None, 'worker_execution') for u in usage), code)
         self.refused_recovery = True
-        return start['id'], boundary['id'], payload['invocation_id'], payload['attempt_id'], end['id']
+        return (proof.starts[-1]['id'], boundary['id'], payload['invocation_id'],
+                payload['attempt_id'], proof.completion)
 
     def escalation_refusal(self, row: dict, binding: Any, receipt: dict) -> None:
         """Distinguish startup housekeeping from a second callback on a charged failure."""
@@ -917,7 +896,9 @@ class _Dispatch:
         if closed:
             self.escalation_refusal(row, binding, reports[-1])
             reports = reports[:1]
-        _require(len(reports) == (2 if recovered else 1), 'ordinary_report')
+        # Only completed recovery writes both the ordinary and the
+        # settlement report. A blocked recovery parks with one report.
+        _require(len(reports) == (2 if recovered and row['status'] == 'completed' else 1), 'ordinary_report')
         if not manager:
             # A worker summary is a scalar, never a decision carrier. Borrow
             # the gated string for the exact audit comparison instead of
@@ -1764,7 +1745,9 @@ class _Dispatch:
         marked = len(prefix)
         if len(starts) == 1:
             _require(not remaining, code)
-            return prefix
+            following = _one(self.rows('task_results', 'task_id=? AND session_id=?',
+                (self.source, self.task['current_session_id']), ('id',)), code)
+            return prefix, following['id']
         # Session starts bound audits. A manager POST or a system row
         # independently bounds child results in the other stream.
         posts = self.rows('task_results', 'task_id=? AND id>?', (self.source, result),
@@ -1834,7 +1817,7 @@ class _Dispatch:
             later = tuple(m[0] for m in evidence[0]) + later
             proof.append((turn['current_session_id'], accepted, lower, evidence))
         suffix = tuple(reversed(proof)), tuple(waits)
-        return (*suffix, prefix) if prefix else suffix
+        return ((*suffix, prefix) if prefix else suffix), posts[0]['id']
 
     def allocation_batches(self, key: str, population: set[str], intervals: list,
                            begin: int, end: int) -> list:
@@ -1890,10 +1873,12 @@ class _Dispatch:
             batch = set(ids)
             _require(batch <= set(excluded) and batch.isdisjoint(current), 'ordinary_history')
             population = tuple(k for k in excluded if k not in batch)
-            intervals = self.later_allocations(origin, n, current, step, population)
+            # Keep the dated descendants local to this reverse walk.
+            previous.source_events = self.source_events
+            intervals, limit = previous.later_allocations(origin, n, current, step, population)
             previous.outer_allocation = population
             selected = tuple(previous.join_selection(*selection, excluded) for selection in selections)
-            proof = previous.past_join(decision, spawn, joined, members, selections)
+            proof = previous.past_join(decision, spawn, joined, members, selections, result, limit)
             self.retired.update(previous.retired)
             self.history.append((lower, result, session, end, proof, selected, intervals))
         self.pending_joins.clear()
@@ -2004,101 +1989,199 @@ class _Dispatch:
             _require(_decoded(json.loads(retained), self.budget) == last
                      and retained == json.dumps(last), 'ordinary_feedback_wait')
 
-    def worker_intervals(self, child: dict, events: list, member: tuple, step: int, end: int,
-                         accepted: int, limit: int) -> tuple:
-        """Bind earlier waits separately from the terminal report or silent exit checked by join_member."""
-        code = 'ordinary_feedback_allocation'
-        key, sid, result = member[:3]
-        posts = self.rows('task_results', 'task_id=?', (key,), selected_index='idx_cleanup_results_task_agent_id')
-        audits = self.wait_events(key)
-        self.budget.work(2 * len(events) + 2 * len(posts) + len(audits))
-        self.budget.reserve(512 * (len(events) + len(posts)))
-        stream = [e for e in events if e['action'] in (
-            'session_start', 'session_end', 'completion_report', 'orchestration_step')]
-        turns = child['orchestration_step_count']
-        boundaries = [e for e in events if e['action'] == 'task_native_launch_boundary']
-        self.budget.work(len(events) + len(boundaries))
-        self.budget.reserve(256 * len(boundaries))
-        _require(step < member[3] < end and all(step < e['id'] < end for e in boundaries), code)
+    def worker_bindings(self, key: str) -> None:
         self.absent('authority_policy_v2_session_bindings WHERE root_task_id=?', key)
         self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
                     "AND action='authority_policy_session_binding'", key)
-        # join_member has authenticated the exact terminal evidence in
-        # this view. Keep its identities for custody, including a refusal
-        # which never acquired a task SID or advanced the result cursor.
-        special = member[6]
-        if sid is None:
-            _require(not turns and not stream and not posts and not audits and result is None
-                     and special and special[-1][0] == member[3]
-                     and self.retired[key] == (member[4], special), code)
-            return ()
-        recovered = key in self.recoveries
-        silent = result is None
-        if recovered:
-            episode, interval = special
-            self.budget.work(len(posts))
-            self.budget.reserve(128 * len(posts))
-            _require(not silent and posts and episode == tuple(self.recoveries[key].values())
-                     and tuple(e['id'] for e in stream[-6:]) == interval
-                     and 'session_id' not in stream[-5]['payload']
-                     and stream[-6]['payload']['session_id'] not in {r['session_id'] for r in posts}, code)
-            self.absent('task_completion_recoveries INDEXED BY idx_task_completion_recoveries_task '
-                        'WHERE task_id=? AND recovery_session_id IS NOT ?', key, sid)
-            # The origin did not POST. The two matching reports for the
-            # resumed SID share one result and one ordinary turn.
-            _require(child['note'] == posts[-1]['output_summary']
-                     and child['final_output_dir'] == posts[-1]['output_dir'], code)
-        else:
-            self.absent('task_completion_recoveries INDEXED BY idx_task_completion_recoveries_task WHERE task_id=?', key)
-        if special:
-            self.retired[key] = member[4], tuple(
-                (e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'], e['payload']['session_id'])
-                for e in boundaries)
-        _require(turns > 0 and len(posts) == turns - int(silent)
-                 and len(stream) == 3 * turns - int(silent) + 3 * int(recovered) and len(audits) == 2 * (turns - 1)
-                 and stream[-1]['id'] == member[3] and step < stream[0]['id'], code)
-        if silent:
-            start, finish = stream[-2:]
-            _require(child['status'] == 'failed' and (start['action'], finish['action']) ==
-                     ('session_start', 'session_end') and start['payload']['session_id'] == sid
-                     and 'session_id' not in finish['payload'], 'ordinary_failed_session')
-            if special:
-                # Only preclaim can supply a launched, silent worker proof.
-                _require(turns == 1 and special[0] == start['id'] and special[-1] == finish['id'],
-                         'ordinary_failed_session')
-            else:
-                _require(re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', child['note'], re.S),
-                         'ordinary_failed_session')
-        else:
-            terminal = posts[-1]
-            _require(terminal['id'] == result and terminal['session_id'] == sid
-                     and terminal['status'] == ('completed' if child['status'] == 'completed' else 'blocked')
-                     and terminal['waiting_on_job_ids'] is None, code)
-        waits, seen, known_jobs = [], set(), set()
-        for i, post in enumerate(posts):
-            if recovered and i + 1 == turns:
-                start, finish, completed = stream[-4], stream[-3], stream[-1]
-            else:
-                start, finish, completed = stream[3 * i:3 * i + 3]
-            session = post['session_id']
-            _require(accepted < post['id'] < limit and session and session not in seen
-                     and (start['action'], finish['action'], completed['action']) ==
-                         ('session_start', 'session_end', 'completion_report')
-                     and 'session_id' not in finish['payload'] and post['decision_json'] is None, code)
-            seen.add(session)
-            accepted = post['id']
-            if i + 1 == turns:
+
+    def worker_history(self, child: dict, events: list, step: int, result: int | None, *,
+                       refused: bool = False) -> _WorkerTurns:
+        """Walk launches in audit order. Only an accepted callback advances the result stream."""
+        from types import SimpleNamespace
+        from datetime import datetime, timedelta
+        from runtime.models import BlockKind, TaskStatus
+        from runtime.orchestrator.launch_refusals import _ACTION, _STARTED_FIELDS, _logical_owner
+
+        key, agent, sid = child['id'], child['assigned_agent'], child['current_session_id']
+        code = 'ordinary_feedback_allocation'
+        failed = 'ordinary_failed_session'
+        recovery = 'ordinary_recovery'
+        turns = child['orchestration_step_count']
+        posts = self.rows('task_results', 'task_id=?', (key,), selected_index='idx_cleanup_results_task_agent_id')
+        audits = self.wait_events(key)
+        episodes = self.rows('task_completion_recoveries', 'task_id=?', (key,),
+                             selected_index='idx_task_completion_recoveries_task')
+        self.budget.work(7 * len(events) + 3 * len(posts) + len(audits) + 3 * len(episodes))
+        self.budget.reserve(1536 * len(events) + 1024 * (len(posts) + len(episodes)))
+        self.worker_bindings(key)
+        stream = [e for e in events if e['action'] in (
+            'session_start', 'session_end', 'completion_report', 'orchestration_step')]
+        starts = tuple(e for e in stream if e['action'] == 'session_start')
+        boundaries = [e for e in events if e['action'] == _ACTION]
+        launched = tuple(e for e in boundaries if e['payload']['kind'] == 'started')
+        by_origin = {e['origin_session_id']: e for e in episodes}
+        _require(len(by_origin) == len(episodes) and len(starts) == turns + len(episodes), recovery)
+        _require(turns > 0 and step < starts[0]['id'] and starts[-1]['payload']['session_id'] == sid
+                 and len(posts) == turns - int(result is None) and len(audits) == 2 * (turns - 1), code)
+        # A result alone cannot identify a silent launch, a converted
+        # recovery or the parked snapshot of a later ordinary launch.
+        strict = result is None or len(starts) > 1
+        if strict:
+            _require(len(launched) == len(starts) and all(e['id'] > step for e in boundaries), failed)
+        sessions, attempts, invocations = {}, set(), set()
+        cursor = launch = 0
+        previous = jobs = None
+        waits, known = [], set()
+
+        def read_launch(number: int, prior: str | None, converted: bool) -> tuple:
+            nonlocal cursor, launch
+            _require(cursor + 2 <= len(stream) and launch < len(starts), code)
+            start, end = stream[cursor:cursor+2]
+            cursor += 2
+            _require(start is starts[launch] and end['action'] == 'session_end'
+                     and start['agent'] == end['agent'] == agent and 'session_id' not in end['payload'], failed)
+            session = start['payload']['session_id']
+            purpose = 'unattributed' if converted else 'worker_execution'
+            _require(session and session not in sessions and start['payload']['invocation_purpose'] == purpose,
+                     'ordinary_session')
+            sessions[session] = (start['payload']['executor'], purpose)
+            if strict:
+                boundary = launched[launch]
+                payload = boundary['payload']
+                self.budget.work(20)
+                self.budget.reserve(4096 + 8 * len(child['brief']) + 16 * len(jobs or ''))
+                count = number + int(converted)
+                snapshot = SimpleNamespace(**dict(child, status=TaskStatus.IN_PROGRESS if count else TaskStatus.PENDING,
+                    block_kind=BlockKind.BLOCKED_ON_JOB if jobs and not converted else None,
+                    blocked_on_job_ids=None if converted else jobs, current_session_id=prior,
+                    orchestration_step_count=count))
+                logical = _logical_owner(SimpleNamespace(task=snapshot, agent=agent,
+                    owner='recovery' if converted else 'ordinary', metadata={}))
+                attempt, identity = payload['attempt_id'], payload['invocation_id']
+                _require(start['id'] < boundary['id'] < end['id'] and boundary['agent'] == agent
+                         and payload.keys() == _STARTED_FIELDS and payload['logical_owner'] == logical
+                         and payload['session_id'] == session and re.fullmatch(r'sess-[0-9a-f]{32}', session)
+                         and type(payload['count']) is int and payload['count'] == 0
+                         and re.fullmatch(r'[0-9a-f]{32}', attempt) and re.fullmatch(r'[0-9a-f]{32}', identity)
+                         and attempt != identity and attempt not in attempts and attempt not in invocations
+                         and identity not in attempts and (identity not in invocations if not converted else
+                             identity == launched[launch-1]['payload']['invocation_id']), failed)
+                attempts.add(attempt)
+                invocations.add(identity)
+            launch += 1
+            return start, end, session
+
+        for number in range(turns):
+            self.budget.step()
+            start, end, session = read_launch(number, previous, False)
+            last = number == turns - 1
+            if last and result is None:
+                # The new launch can be silent even when an earlier wait
+                # supplied a display. No episode can claim this origin.
+                _require(session == sid and session not in by_origin and child['status'] == 'failed', failed)
+                if refused:
+                    _require(start['payload']['executor'] == 'codex', failed)
+                else:
+                    _require(re.fullmatch(r'agent session failed \(rc=(?:-?[0-9]+|\?)(?:; .+)?\)', child['note'], re.S),
+                             failed)
                 break
-            _require(session != sid, code)
-            # An ordinary wait can carry a verdict. Match it to this
-            # session's audit. Only the final report resolves the chain.
-            _require(post['status'] == 'blocked', code)
-            turn = dict(child, current_session_id=session, status='in_progress', orchestration_step_count=i + 1)
-            report, done, begin = self.report(turn, post, [start, finish, completed], manager=False, settled=True)
-            waits.append(self.feedback_wait(turn, post, report, None, audits[2 * i:2 * i + 2],
-                                            begin, done, stream[3 * i + 3]['id'], known_jobs))
+            post = posts[number]
+            episode = by_origin.pop(session, None)
+            if episode:
+                _require(start['payload']['executor'] == 'codex', recovery)
+                start, end, session = read_launch(number, session, True)
+                _require(start['payload']['executor'] == 'codex' and episode['agent'] == agent
+                         and episode['state'] == 'callback_consumed' and episode['provider_session_id']
+                         and episode['recovery_session_id'] == episode['accepted_result_session_id'] == session
+                         and episode['accepted_result_id'] == post['id'] and episode['settled_at'], recovery)
+                if not last:
+                    # The park transaction overwrites the acceptance
+                    # timestamp. It never stores B's completion as Q's close.
+                    try:
+                        claimed = datetime.fromisoformat(episode['claimed_at'])
+                        settled = datetime.fromisoformat(episode['settled_at'])
+                        expires = claimed + timedelta(seconds=120)
+                    except (ValueError, OverflowError):
+                        raise ValueError(recovery) from None
+                    _require(claimed.utcoffset() == settled.utcoffset() == timedelta(0)
+                             and expires.isoformat() == episode['expires_at']
+                             and settled.isoformat() == episode['settled_at'], recovery)
+            _require(post['session_id'] == session, 'ordinary_start')
+            _require(post['agent'] == agent and post['decision_json'] is None and cursor < len(stream)
+                     and stream[cursor]['action'] == 'completion_report', code)
+            completed = stream[cursor]
+            cursor += 1
+            if last:
+                # The terminal reader has already matched the report body
+                # and, for a completed recovery, both settlement reports.
+                _require(post['id'] == result and session == sid and post['waiting_on_job_ids'] is None
+                         and post['status'] == ('completed' if child['status'] == 'completed' else 'blocked'), code)
+                if episode:
+                    _require(episode == self.recoveries.get(key) and cursor < len(stream)
+                             and stream[cursor]['action'] == 'completion_report'
+                             and child['note'] == post['output_summary']
+                             and child['final_output_dir'] == post['output_dir'], recovery)
+                    cursor += 1
+                break
+            _require(post['status'] == 'blocked' and launch < len(starts), code)
+            turn = dict(child, current_session_id=session, status='in_progress', orchestration_step_count=number + 1)
+            report, done, begin = self.report(turn, post, [start, end, completed], manager=False,
+                                              settled=True, recovered=bool(episode))
+            waits.append(self.feedback_wait(turn, post, report, None, audits[2*number:2*number+2],
+                                            begin, done, starts[launch]['id'], known))
+            previous = session
+            self.budget.reserve(512 + 12 * len(post['waiting_on_job_ids'].encode()))
+            jobs = json.dumps(report.waiting_on_job_ids)
+        _require(not by_origin and launch == len(starts) and cursor == len(stream), recovery)
         self.wait_residue(child, waits)
-        return tuple(waits)
+        if strict:
+            for event in boundaries:
+                if event['payload']['kind'] == 'started':
+                    continue
+                payload = event['payload']
+                _require(payload['kind'] == 'refused' and payload['session_id'] not in sessions
+                         and payload['attempt_id'] not in attempts and payload['attempt_id'] not in invocations
+                         and payload['invocation_id'] not in invocations and payload['invocation_id'] not in attempts
+                         and (not refused or event['id'] < starts[-1]['id']), failed)
+            usage = self.rows('session_token_usage', 'task_id=?', (key,),
+                ('agent', 'session_id', 'executor', 'scope_type', 'scope_id', 'thread_id', 'invocation_purpose'),
+                selected_index='idx_session_token_usage_task')
+            self.budget.work(2 * len(usage))
+            # Usage is optional per launch. A later charge cannot satisfy
+            # an earlier missing result or belong to a different worker.
+            ordered = iter(sessions)
+            for row in usage:
+                session = row['session_id']
+                _require(session in ordered and (row['agent'], row['scope_type'], row['scope_id'], row['thread_id'])
+                         == (agent, 'task', key, None) and row['executor'] == sessions[session][0]
+                         and row['invocation_purpose'] in (None, sessions[session][1]), failed)
+        receipts = tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
+                          e['payload']['session_id']) for e in boundaries)
+        proof = _WorkerTurns(starts, launched, stream[-1]['id'], posts, tuple(waits), receipts)
+        self.worker_turns[key] = proof
+        return proof
+
+    def worker_intervals(self, child: dict, events: list, member: tuple, step: int, end: int,
+                         accepted: int, limit: int) -> tuple:
+        """Use this view's proof for the historical interval and its task-wide display."""
+        code = 'ordinary_feedback_allocation'
+        key, sid, result, completion, agent = member[:5]
+        _require(step < completion < end, code)
+        if sid is None:
+            self.worker_bindings(key)
+            self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
+                        "AND action IN ('task_blocked_on_jobs','task_resumed_from_jobs')", key)
+            special = member[6]
+            _require(not child['orchestration_step_count'] and result is None and special
+                     and special[-1][0] == completion and self.retired[key] == (agent, special), code)
+            return ()
+        proof = self.worker_turns.get(key) or self.worker_history(child, events, step, result)
+        self.budget.work(len(proof.receipts) + len(proof.posts) + 1)
+        _require(proof.completion == completion and proof.starts[0]['id'] > step
+                 and all(step < row[0] < end for row in proof.receipts)
+                 and all(accepted < row['id'] < limit for row in proof.posts), code)
+        self.retired[key] = agent, proof.receipts
+        return proof.waits
 
     def feedback_result(self, row: dict, post: dict, agent: str) -> str:
         from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
@@ -2274,19 +2357,29 @@ class _Dispatch:
         turns = [check[1:] for check in checks]
         batches = self.allocation_batches(key, {child['id'] for child in children}, turns,
                                           intervals[0][0]['id'], terminal)
+        # Each feedback owner has its own direct population. Even a
+        # second manager in this fanout must not inherit this one's walk.
+        walk = _Dispatch(self.db, self.conn, task, self.budget)
+        walk.outer_allocation = self.outer_allocation
+        self.budget.work(len(self.nested_insertions))
+        self.budget.reserve(256 * len(self.nested_insertions))
+        walk.nested_insertions.update(self.nested_insertions)
         later = ()
         delegates = []
         for (index, *interval), batch in reversed(list(zip(checks, batches, strict=True))):
             turn, _, step, accepted, *_ = interval
             self.budget.work(1 + len(later))
             self.budget.reserve(512 + 32 * len(later))
-            allocation = self.allocation_outcome(*interval, batch, later)
+            allocation = walk.allocation_outcome(*interval, batch, later)
             if index is None:
                 delegates.append((turn['current_session_id'], accepted, step, allocation))
             else:
                 pairs[index] = (*pairs[index][:-1], allocation)
             self.inner_members.extend(allocation[0])
             later = tuple(m[0] for m in allocation[0]) + later
+        self.budget.work(len(walk.retired))
+        self.budget.reserve(256 * len(walk.retired))
+        self.retired.update(walk.retired)
         return (latest, tuple(pairs), tuple(waits), tuple(delegates)), dict(verdict=None, confidence_score=0)
 
     def allocation_outcome(self, turn: dict, decision: Any, step: int, accepted: int, end: int, limit: int,
@@ -2314,20 +2407,19 @@ class _Dispatch:
         prior.prior_allocation = True
         self.budget.work(len(self.outer_allocation) + len(later) + len(direct))
         self.budget.reserve(512 + 32 * (len(self.outer_allocation) + len(later) + len(direct)))
-        prior.outer_allocation = later + self.outer_allocation
+        self.budget.work(len(self.nested_insertions))
+        self.budget.reserve(256 * len(self.nested_insertions))
+        prior.outer_allocation = later + self.outer_allocation + tuple(self.nested_insertions)
         spawn = effects[0]
         joined, evidence, selections = prior.past_members(decision, step, spawn, end, direct[0], effects=effects)
         excluded = tuple(direct) + later
         selected = tuple(prior.join_selection(*selection, excluded) for selection in selections)
-        for (member, _), (child, leg, events) in zip(evidence, selections, strict=True):
-            if (child['task_type'] == 'subtask' and not (leg.then or leg.expect_verdict is not None)
-                    and child['status'] in ('completed', 'failed')):
-                prior.worker_intervals(child, events, member, spawn['id'], joined['id'], accepted, limit)
-        for member in prior.inner_members:
-            self.budget.step()
-            _require(spawn['id'] < member[3] < joined['id']
-                     and (member[2] is None or accepted < member[2] < limit), code)
-        receipt = prior.past_join(decision, spawn, joined, evidence, selections)
+        receipt = prior.past_join(decision, spawn, joined, evidence, selections, accepted, limit)
+        # Only after authenticating every carrier, actual link, and join
+        # may earlier lookups treat those allocations as still absent.
+        self.budget.work(len(prior.inner_members))
+        self.budget.reserve(256 * len(prior.inner_members))
+        self.nested_insertions.update(m[0] for m in prior.inner_members)
         self.retired.update(prior.retired)
         return receipt[2], receipt[:2], selected
 
@@ -2371,6 +2463,19 @@ class _Dispatch:
             self.retired.setdefault(member[0], (member[4], ()))
         if feedback:
             prior.archived_feedback(prior.task, action, members, feedback, '', step, selections)
+        elif action is not None and action.kind == 'advance':
+            # No further link or child in this *closed* interval. A
+            # failed insert and lost attachment leave the same prefix.
+            # The delegated outcome independently corroborates the trigger
+            # even if both the result and report have been displaced.
+            from runtime.workflows.coding_start_history import same
+            trigger = members[-1]
+            review = _one(self.rows('audit_log', "task_id=? AND action='review_verdict'", (trigger[0],),
+                ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id'), code)
+            _require(trigger[3] < review['id'] < end and review['agent'] == turn['assigned_agent']
+                     and same(_strict_object(review['payload'], self.budget), dict(
+                         verdict=trigger[-1] if trigger[-1] is not None else 'approved',
+                         reviewed_agent=trigger[4], feedback=trigger[12])), code)
         else:
             _require(action is None or action.kind == 'wake' and action.reason in
                      ('chain_complete', 'verdict_mismatch', 'reviewer_non_approve'), code)
@@ -2595,7 +2700,7 @@ class _Dispatch:
             # itself failed. Neither can a still-live independent producer.
             if target is None:
                 status = 'omitted'
-            elif target in later or target in self.outer_allocation:
+            elif target in later or target in self.outer_allocation or target in self.nested_insertions:
                 status = 'missing'
             elif target == turn['id']:
                 status = 'not_failed'
@@ -2736,6 +2841,12 @@ class _Dispatch:
         code = 'ordinary_history'
         task, _, events = selection
         key, sid, current = member[:3]
+        if key in self.worker_turns:
+            posts = self.worker_turns[key].posts
+            if not posts:
+                return None, None
+            latest = posts[-1]
+            return latest['id'], dict(verdict=latest['verdict'], confidence_score=latest['confidence_score'] or 0)
         latest = self.rows('task_results', 'task_id=? AND id=(SELECT max(id) FROM task_results '
                            'INDEXED BY idx_cleanup_results_task_agent_id WHERE task_id=?)',
                            (key, key), ('id', 'agent', 'session_id'))
@@ -2816,17 +2927,25 @@ class _Dispatch:
             selections.append(selection)
         return joined, members, selections
 
-    def past_join(self, decision: Any, spawn: dict, joined: dict, evidence: list, selections: list) -> tuple:
+    def past_join(self, decision: Any, spawn: dict, joined: dict, evidence: list, selections: list,
+                  accepted: int, limit: int) -> tuple:
         from types import SimpleNamespace
         from runtime.models import TaskStatus
         from runtime.orchestrator.fanout import FanoutState, build_fanout_join_context, collect_child_join_info
         from runtime.workflows.coding_start_history import same
 
         ids = spawn['payload']['children_ids']
+        for member in self.inner_members:
+            self.budget.step()
+            _require(spawn['id'] < member[3] < joined['id']
+                     and (member[2] is None or accepted < member[2] < limit), 'ordinary_feedback_allocation')
         children, reports, members = [], {}, []
         for (member, report), selection in zip(evidence, selections, strict=True):
             self.budget.step()
-            task = selection[0]
+            task, leg, events = selection
+            if (task['task_type'] == 'subtask' and not (leg.then or leg.expect_verdict is not None)
+                    and task['status'] in ('completed', 'failed')):
+                self.worker_intervals(task, events, member, spawn['id'], joined['id'], accepted, limit)
             self.budget.reserve(4096 + 16 * sum(len(v) for v in task.values() if type(v) is str))
             children.append(SimpleNamespace(**dict(task, status=TaskStatus(task['status']))))
             display, reports[member[0]] = self.join_display(member, selection, report, joined['id'])

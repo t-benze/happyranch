@@ -1327,8 +1327,12 @@ A cancellation before launch needs the matching control and no launch
 evidence. A verdict mismatch can clear a chain even with a planned tail.
 Check the terminal report and reviewer policy. For an actual advance,
 verify the origin, trigger, successor, prior-leg context and next report
-in order. A matched trigger that requires another leg needs its link or
-proof of a rollback. Earlier wakes never fund another turn.
+in order. When the verdict matches but no successor was inserted, verify
+the entire closed prefix, its delegated verdict, the absence of a further
+link or member and the next manager claim. A lost attachment and an
+insert rollback can leave the same records. Only the live writer can
+distinguish them. A lost race cannot clear. Earlier wakes never fund
+another turn.
 An initial attribute refusal also leaves the parent pending with no
 child. An advance refused after validation has a completed trigger.
 Match the same-step audit and the next system result to that actual
@@ -1339,17 +1343,23 @@ authorizes a successor.
 
 A worker can also fail before its first launch. Keep all ordered
 refusal receipts and verify retirement, including when no invocation
-was published. No turn or result belongs to that failure. A consumed
-recovery has an origin and a resumed session on one turn. Both reports
-refer to one result and the episode settles with completion. A refusal
-before the recovery claim retains the original session and its usage,
-with no recovery result. Bound each disposition by its own allocation
+was published. No turn or result belongs to that failure. A recovery has an
+origin and a recovery session on one turn. Completion writes two reports
+for one accepted result. A blocked recovery writes one report and settles
+with the park. Each subsequent ordinary launch starts a new turn. Match
+its preclaim snapshot to the parked session, count and serialized jobs.
+A refusal before a recovery claim retains that launch and its usage.
+Earlier wait results remain valid. The refusal has no result or claim. Bound each disposition by its own allocation
 and the next manager start or feedback.
 
 A fanout can be rejected at its first invalid child or commit a batch.
 For each committed batch bind the ordered slots to one spawn and one
 join on the same parent before its next start. The carrier is a
-direct slot. Its first leg belongs only to that carrier. Keep separate
+direct slot. Its first leg is inserted with that batch and belongs only
+to that carrier. Carry insertion evidence back through earlier proposals
+and nested feedback. Exclude only the appropriate direct rows when
+checking failed siblings and outgoing retry edges. A late first start
+cannot date the insertion. Keep separate
 joins when a child manager dispatches between two rejections.
 
 For each insertion, exclude its batch and later insertions from both retry

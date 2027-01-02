@@ -4466,7 +4466,12 @@ can leave a delegation and verdict without consuming the result. Prefer
 the structured proposal and allow strict legacy JSON only on SQL NULL.
 Between retry rejections or rollback clears, a worker can resume from
 its own job wait and then complete. Verify its whole interval, including the wait verdict and
-job outcomes. Use only the terminal report to resolve a chain.
+job outcomes. A worker that exits silently after a wait still displays
+the wait's confidence and verdict in the saved join. Prove the terminal
+session's failure, lack of report and retirement independently. Only the
+terminal report can resolve a verdict gate. If the next leg fails before
+insertion, a closed prefix can explain the later manager turn. A clear
+alone gives no right to repair or payment.
 The last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check
