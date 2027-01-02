@@ -1,3 +1,4 @@
+import { codexFailureDetail } from '@/shared/tasks/failure';
 import { EscalationText } from '@/shared/EscalationText';
 import { identityInitials, useFounderName, useKnownAgentIds, useNamingDeliveryOptions, usePreflightAddresses, usePreflightNamingDelivery, NamingDeliveryError, namingAddressError } from '@/hooks/identities';
 import { needsNamingDelivery } from '@/lib/threadMentions';
@@ -2881,6 +2882,8 @@ function describeSystem(
     }
     case 'task_failed': {
       const taskId = String(payload.task_id ?? '');
+      const detail = payload.status === 'failed' && !payload.cancelled
+        ? codexFailureDetail(payload.final_output_summary) : null;
       const cancelledSuffix = payload.cancelled ? t('threads.page.system.founderCancelled') : '';
       const revisitTaskId = payload.revisit_task_id ? String(payload.revisit_task_id) : null;
       const chainLength = typeof payload.revisit_chain_length === 'number' ? payload.revisit_chain_length : 1;
@@ -2893,6 +2896,7 @@ function describeSystem(
       return (
         <>
           {render('threads.page.system.taskFailed', { task: taskLinkFor(taskId) })}
+          {detail && ` · ${detail}`}
           {cancelledSuffix}
           {revisitSuffix}
         </>

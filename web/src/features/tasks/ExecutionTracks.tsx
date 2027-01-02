@@ -16,6 +16,7 @@ import { STATUS_TONE, StatusBadge, type TaskStatus } from '@/design-system/patte
 import { useTasksRoutes } from '@/hooks/tasks';
 import { useTranslation } from '@/hooks/i18n';
 import { IdentityName } from '@/shared/identities/IdentityName';
+import { taskFailureNote } from '@/shared/tasks/failure';
 import type { TaskRecallNode } from '@/lib/api/types';
 import type { MessageKey, MessageParams } from '@/lib/i18n';
 
@@ -387,7 +388,10 @@ function StepRow({
     </p>
   );
   const node = step.node;
-  const outcome = node?.output_summary?.replace(/\s+/g, ' ').trim() ?? '';
+  const summary = node?.status === 'failed'
+    ? taskFailureNote(node.output_summary, t('tasks.group.status.failed'))
+    : node?.output_summary;
+  const outcome = summary?.replace(/\s+/g, ' ').trim() ?? '';
   const why = node
     ? outcome
     : endedAt != null
