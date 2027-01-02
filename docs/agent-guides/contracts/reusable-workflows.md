@@ -4384,6 +4384,31 @@ Resume and the existing Pause discovery sweep publish ready wait-set initiators
 through that same continuation owner and coalescing queue. A wake consumed during
 Pause remains pending for Resume; native generation/current-ownership and
 TaskInvocation fences still decide session admission.
+
+After the last notice is handled, a plain delegate can still leave the
+initiator waiting for one ordinary child. Its original publisher can wake
+the manager on the authenticated child result. If that wake is lost,
+periodic and startup discovery can publish the same return after both
+producers retire. They first fence cancellation and drain pending work.
+Inbox events and drained control or wait receipts retain their own path.
+An ordinary repair requires a clear workflow barrier and proof of the
+current delegation. It creates no inbox row and spends no notification.
+
+The saved-result reader holds the canonical roster before opening the
+coherent DB view. In that view it checks the receipt, report, current
+manager and session, result and delivery, including outstanding dependencies.
+A delegated preview in the pending layout also requires the current
+executable manager. It filters handled keys and retains the ordered cursor.
+The ordinary read mode is selected before the initial read. Nested reads
+and writers retain full validation. The roster is released before publication.
+
+Ordinary retry feedback and a generation-tagged v2 continuation can leave this
+source pending with its previous session ID. The preliminary role checks the
+source, executable manager and dependencies. It requests no delivery page. Only the native admission writer
+can bind the new session and take its snapshot. Before launch, the final role
+reads the new session's stored delivery even if the caller still holds the
+original pending task object. A failed current-session check stops rendering.
+
 Resume acknowledges release only after actual delivery or an already-pending
 coalesced item. Queue admission refusal, including shutdown, retains the release
 generation; an initiator that is no longer ready needs no publication.
@@ -4393,6 +4418,143 @@ and retained native join members, excluding workflow carriers. Settled children
 outside the current join remain in history and cannot veto readiness, startup
 rediscovery or final done. Active-set overflow is unavailable/nonterminal; it
 ceases to block once that work settles.
+
+Determine the purpose inside the same snapshot on both layouts. Read the
+inbox and unfinished work before choosing the membership query. Only a
+plain, unconsumed delegate with no pending mail, unfinished workflow or
+retained join uses the ordinary return query. Mail, a drained wait or
+control, and native joins retain their original reads. An unreadable
+inbox cannot establish absence.
+
+For an untagged manager take, unread keys take priority even beside a
+consumed wait or control receipt. Only an empty inbox and cleared work
+permit the final control wake. At refusal debit and again at failure the
+current roster and deciding snapshot must match the take's source session,
+step, result, receipt, unread keys and active join with its members.
+Another eligible event with the same task fingerprint cannot replace it.
+These comparisons leave the accounting key unchanged. A tagged child
+delivery still requires its own exact dispatch proof.
+
+With no mail or control wake, a completed ordinary chain or fanout can
+also owe the manager a retry. Verify the current result and corresponding
+orchestration step, the spent notification and its delivery, finished
+memberships and positive outer settlement. For a chain, follow each
+advance from the delegation to its exact next child and compare each
+report, including the final verdict. A cleared chain alone proves no
+outcome. Verdict mismatch and failed insertion keep their original wake.
+If startup selects a consumed child after the chain has already cleared,
+only the final leg of a currently proved, paid chain can supply that
+chain's wake. An earlier leg cannot substitute for it. The original
+clear winner and a tagged plain delegation keep their own paths.
+An expectation alone, even an empty string, selects the chain path.
+Match the sole worker and the winning clear again at preparation, claim
+and both refusal writers. Only a matched success can qualify for paid
+consideration here. For a repeated delegate, a prior cancellation or
+exhausted refusal can belong to a fanout. Prove the allocating decision,
+the entire ordered batch and its saved join. Exclude it from current
+membership only after proving retirement. The prior join remains in
+history and the new turn receives no copy of its header. Reproduce
+[system feedback in that join](task-orchestration.md#workflow-continuation-terminality-s6a)
+from the latest result while proving the terminal turn independently.
+Prove each subsequent allocation independently of that display. A worker
+can explain a target that was absent at lookup even after a later turn
+creates another matching worker. A mismatch can stop a planned chain
+after one worker. A linked advance creates another child in the same
+turn. A rejected retry creates none. Prove each actual member and any
+prelaunch stop before checking both retry populations. A failed provider
+can leave a delegation and verdict without consuming the result. Prefer
+the structured proposal and allow strict legacy JSON only on SQL NULL.
+Between retry rejections or rollback clears, a worker can resume from
+its own job wait and then complete. Verify its whole interval, including the wait verdict and
+job outcomes. A worker that exits silently after a wait still displays
+the wait's confidence and verdict in the saved join. Prove the terminal
+session's failure, lack of report and retirement independently. Only the
+terminal report can resolve a verdict gate. If the next leg fails before
+insertion, a closed prefix can explain the later manager turn. A clear
+alone gives no right to repair or payment.
+
+The same split applies when a founder cancels the resumed worker.
+Match the original job wait to its result, then check the new session,
+cancellation, silent end and retirement. A failed inner leg can also
+leave a wait verdict in its carrier's cause. Verify the leg's review
+and the carrier's rejection separately. Date a retry of the passive
+slot by its batch, leg, terminal review and join, without requiring a
+session on the slot. Rebuild this evidence for each fresh admission.
+
+A consumed recovery can own the one accepted job wait. If its resume
+exhausts the allowance, match the three distinct refusal identities,
+the exact wait, terminal jobs, winning failure and positive reread.
+Keep the parked owner separate from the earlier launch. There is no
+new session, report or resume. The original publication can precede
+the publisher's retirement. Follow the
+[queue retirement rules](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening)
+before admitting it. A plain cancelled child and a stopped chain have
+different delivery paths even when their terminal evidence agrees.
+
+After a resume the last list can be cleared or retained by different writer versions.
+Neither state replaces evidence of earlier waits or current eligibility.
+For a fanout, bind the ordered spawn to the retained children and check
+each terminal report. Admission joins and clears those IDs atomically.
+Follow a passive carrier through its real inner legs. Read its advances
+through `idx_audit_log_task_id` to the final miss, even with no advances.
+Keep the independent result-stage conflict checks across all tasks.
+For a manager, verify the applied decision or the current turn's
+failure without a report. Keep each native status, verdict, excerpt and
+failure context in the original handoff. A live job park, pending decision
+or report awaiting settlement cannot complete a member. The original take
+may wait for the identified producers to retire before admission.
+
+Discovery can request fresh consideration only for a successful worker
+join after a matching pure capacity refusal following the final report.
+Require exact debit readback, positive release and no competing custody.
+Native failure, cancellation, failed admission, late attribute feedback,
+manager and carrier outcomes remain original-only.
+After a refusal, a consumed child receipt on startup must also pass
+the paid join checks before it can wake a retained fanout. Before the
+first charge, the original receipt keeps its native handoff.
+Discovery never infers a first publication or repeats a chain transition.
+The existing publisher rechecks the same obligation and release before
+put or coalescence. A pending untagged item can serve that current
+obligation without establishing its insertion history. An incompatible
+item, reservation, failed worker or stopping queue leaves release due.
+The worker checks again at take and admission. Three charges leave only
+the conditional failure write available.
+
+For an ordinary return to a delegated wait-set owner, select at most 257
+candidate rowids once per observation, then read each in rowid order with
+the layout's strict field projection. Keep the live-child index and separate
+retained joins on indexed layouts and the combined parent selection on classic.
+Order by creation time with rowid ties. A complete 256-member live join blocks
+ordinary admission. A 257th member or an incomplete read makes it unavailable.
+Charge keys and projections to the same reader and repeat the check in the
+writer. Preview, saved results, callbacks and source pages retain their
+existing reads.
+
+At selection and in the fresh writer, seek the source task range in
+`idx_audit_log_task_id` for the legacy session binding check. Read by
+audit ID through the final miss. The same observation budget covers
+candidate traversal, projected bytes, decoding and SQLite work, including
+the terminal probe. Require one matching legacy binding for a legacy
+session and none for the current v2 session. The independent result-stage
+conflict check still covers every task.
+
+Apply the same admission checks to each earlier ordinary proposal
+used to verify a retained join. An initial rejection still has a real
+proposal. A stored `parallel` proposal can have an ordinary omission
+marker even though the report and applied step say `fanout`. Match the
+assessment digest to that session and check physical absence against
+its own keys in each view. The same comparison applies to a nested
+manager. A decisionless job wait requires its own admission and resume
+evidence. Evidence of a resume establishes no guarantee of job wake
+publication for a wait-set owner.
+
+An attachment correction is an initial rejection with no allocation.
+Check the structured proposal, its admission and its exact system
+result. Count only marked feedback on this task, in step order, up to
+two opportunities. Authenticate earlier links even before the retained
+join. The accepted session, both result IDs, error and submitted
+reference must agree. Never reopen uploads to reconstruct that decision.
+A later successful delegation needs its own fresh return evidence.
 
 The internal closed decisions are `workflow_control` with `workflow` containing
 the existing `workflow-sequential-control@2` command, and `workflow_wait` with

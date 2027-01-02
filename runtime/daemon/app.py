@@ -99,6 +99,7 @@ async def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:
     from runtime.infrastructure.async_work import joined_thread
     from runtime.daemon.queue import _AttachmentNotificationQueue
 
+    state.queue.bind_loop(loop)
     for org in state.orgs_snapshot().values():
         org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
         # Same original publisher as dynamic attachment. Only raw queue puts
@@ -106,8 +107,14 @@ async def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:
         queue = _AttachmentNotificationQueue(state.queue, loop, org.thread_queue)
         with org._runner_lifetime() as admitted:
             if admitted:
-                await joined_thread(org.orchestrator._rediscover_returned, queue=queue)
-                await queue.join_puts()
+                async with org._boot_rediscovery:
+                    if org._uncertain_publications:
+                        raise RuntimeError('publication_return_unknown')
+                    with queue.track(org):
+                        try:
+                            await joined_thread(queue.run, org.orchestrator._rediscover_returned, queue=queue)
+                        finally:
+                            await queue.join_puts()
 
 
 async def _wire_then_start_workers(state: DaemonState, loop) -> None:

@@ -588,9 +588,102 @@ def _link_cases(ns: dict[str, Any], f: Any, path: Path) -> None:
     print('PASS PR2 link FK probes, upgrade, refusal, delivery and references', digests, flush=True)
 
 
+def _stage_references(path: Path) -> None:
+    """Observe installed schemas independently of the digest/cache implementation."""
+    from types import SimpleNamespace
+    from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+    from runtime.infrastructure.thread_message_operations import install_send_schema
+    from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
+    from runtime.models import TaskRecord
+    from runtime.orchestrator import authority
+    from runtime.orchestrator._paths import OrgPaths
+
+    chronological = 'v2-chronological-20260530'
+    references = {}
+
+    def digest(db: Database) -> str:
+        rows = db.execute('SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name').fetchall()
+        return hashlib.sha256('\n'.join(r[0] for r in rows).encode()).hexdigest()
+
+    def facts(db: Database) -> tuple:
+        current = TaskRecord(id='TASK-503', assigned_agent='reader', brief='Review', status='in_progress')
+        orch = SimpleNamespace(_db=db, _slug='scratch', _paths=OrgPaths(root=path.parent))
+        policy = SimpleNamespace(id='synthetic', version=1, digest='0' * 64)
+        observed, clauses = authority._server_evidence(orch, current, 'reader', policy, {})
+        return orch, observed, clauses
+
+    for history in (*authority._RELEASE_REFERENCE_HISTORIES, chronological):
+        name = path.with_name(history + '.db')
+        if history != 'fresh':
+            with closing(sqlite3.connect(name)) as conn, conn:
+                if history == chronological:
+                    conn.executescript(authority._WORKFLOW_RELEASE_REFERENCE_PREIMAGE).close()
+                elif history == 'v0':
+                    conn.executescript(authority._RELEASE_REFERENCE_PREIMAGES[0]).close()
+                else:
+                    for sql in authority._RELEASE_REFERENCE_PREIMAGES[1]:
+                        conn.execute(sql).close()
+                    if history == 'v2-organic':
+                        for table, column in (('tasks', 'note'), ('task_results', 'verdict'),
+                                              ('thread_participants', 'last_resumed_seq')):
+                            conn.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"').close()
+        with closing(Database(name)) as db:
+            initialize_complete_org_schema(db, expected_org_slug='scratch',
+                                           layout='I' if history == chronological else 'J', owner_indexed=False)
+            if history == chronological:
+                with db.workflow_schema_transaction() as conn:
+                    _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+                    assert validate_workflow_schema(conn, expected_org_slug='scratch') == 'J'
+            install_thread_file_schema(db)
+            install_send_schema(db)
+            for lookup in (False, True):
+                if lookup:
+                    db.install_stage_lookup()
+                references[history, lookup] = digest(db)
+                if history != 'fresh':
+                    continue
+                orch, observed, clauses = facts(db)
+                schema = json.loads(observed['db_schema'])
+                assert schema['digest'] == digest(db) and not schema['drift'] and not clauses
+                assert authority._server_fact_clause(observed) is None
+                snapshot = SimpleNamespace(structured_facts=observed)
+                assert authority._during_attempt_drift_clause(orch, 'reader', snapshot) is None
+                clause = 'esc-schema-overloaded-column'
+                original = authority._release_schema_digest
+
+                def unavailable(*args: Any, **kwargs: Any) -> str:
+                    return 'unavailable' if args[1] == 'v0' else original(*args, **kwargs)
+
+                with patch.object(authority, '_release_schema_digest', unavailable):
+                    _, refused, reasons = facts(db)
+                    assert reasons == [clause] and authority._server_fact_clause(refused) == clause
+                with db.workflow_schema_transaction() as conn:
+                    conn.execute('CREATE TABLE unrelated_schema_change(n)').close()
+                _, drift, reasons = facts(db)
+                assert reasons == [clause] and authority._server_fact_clause(drift) == clause
+                assert json.loads(drift['db_schema'])['digest'] == digest(db) != schema['digest']
+                assert authority._during_attempt_drift_clause(orch, 'reader', snapshot) == clause
+                with db.workflow_schema_transaction() as conn:
+                    conn.execute('DROP TABLE unrelated_schema_change').close()
+                assert digest(db) == schema['digest']
+                print('LEGACY actual evidence, missing member and drift', lookup, schema['digest'], flush=True)
+    for order in ((False, True), (True, False)):
+        with patch.object(authority, '_release_schema_digest_cache', None):
+            for history in (*authority._RELEASE_REFERENCE_HISTORIES, chronological):
+                assert references[history, False] != references[history, True]
+                for lookup in order:
+                    options = dict(coding_extension=True, stage_lookup=lookup)
+                    assert authority._workflow_release_schema_digest('J', history, **options) == references[history, lookup]
+                    legacy = authority._release_schema_digest('J', history, **options)
+                    assert legacy == ('unavailable' if history == chronological else references[history, lookup])
+            assert len(authority._release_schema_digest_cache) == len(references)
+            print('REFERENCES', order, len(references), 'legacy rejected chronological', flush=True)
+
+
 def _plans(ns: dict[str, Any], f: Any) -> None:
     with TemporaryDirectory() as work:
         _link_cases(ns, f, Path(work) / 'links.db')
+        _stage_references(Path(work) / 'references.db')
     from scripts.workflow_run_baseline import _finish
     _finish(ns, f)
     run_id = f.ids.run_id

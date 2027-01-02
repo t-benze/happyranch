@@ -834,8 +834,22 @@ Actual non-hold refusals before durable preparation allow at most THREE consecut
 attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
-first safe cause; the latest three bounded payloads suffice without new schema or
-journal fields. Reconstruction/redelivery does not reset this count. A genuine
+first safe cause. For a pending ordinary worker or a manager returning on
+a child delivery, workflow event or completed native join, the writer
+checks up to three recent launch records before preparation, at debit
+and at conditional failure.
+Each query seeks the task in `idx_audit_log_task_id` and walks backward
+until three matching records or the end of the task's range. The
+post-commit readback stops at the first match. Those limits count
+payloads returned. The reader can examine more rows for the same task
+when other audit actions intervene or launch records are absent.
+Pause fences each writer without resetting the count. A third debit that
+outlives a lost failure stays spent on Resume. Only a fresh current owner
+can fail the task, without new pricing, preparation, launch or debit.
+A rival that already priced cannot borrow the winning receipt. Contradictory
+evidence authorizes neither launch nor failure. The separate parent reader
+checks the entire bounded child history, including the prefix before any
+saturated counts. Reconstruction and redelivery preserve this limit. A genuine
 positive-PID native launch callback records a zero-count boundary before fallible
 phase persistence. A reserved SID and memory telemetry never prove launch.
 
@@ -1562,6 +1576,27 @@ Strict older readers may refuse; compatible-reader rollback preserves index/hist
 - **Graceful daemon shutdown preserves blocked-on-job recovery.** Uvicorn first bounds its open-HTTP/request-task drain to 5 seconds, then cancels remaining requests (including SSE) and enters lifespan teardown. The unchanged 60-second wrapper budget therefore reserves 30 seconds for job grace, up to 5 seconds for finalizers, and 20 seconds for other drains/overhead; this is not an overall hard cleanup deadline and does not waive native quiescence or DB-close barriers. Lifespan teardown first closes runner/attachment and task-queue producer admission, then fences job-terminal resume hooks and sends TERM before the first await and producer-runner drain. A Process already awaiting spawn is signalled on binding. The existing `TaskQueue.stop()` consumer/native drain stays after the runner/reaper drains. The final job phase waits out the remainder of 30 seconds from actual TERM, sends KILL and awaits finalizers before diagnostics drain and DB close. Daemon stop wrappers allow 60 seconds before KILL. This is THR-357 Fix 3 mitigation for graceful stops only. Jobs left running by a crash follow [automatic retained-job settlement](jobs-and-cleanup.md#automatic-retained-job-settlement); the rest of #1276 remains on hold. Startup job wiring resets the process-local resume fence. A genuinely owned signal request preserves the first actual timeout/cap/task/shutdown/Stop cause; a natural pre-signal exit keeps its result. The original job owner commits its row, terminal audit, producer observation and strict Pause disposition together; persistence failure remains unknown, never a fabricated terminal result. The stopped queue refuses `enqueue`, `put_nowait`, and `enqueue_if_absent` (`False`), so a terminal-job hook cannot claim the waiter during teardown. The task stays `in_progress(blocked_on_job)` with its session unchanged; startup Branch 3, the lifespan scan and the 30-second sweep rediscover only genuine all-terminal waits, subject to cancellation and Pause admission. Branch 3 and the sweep add a wake only when none is pending; the lifespan scan uses the ordinary enqueue, and the task claim admits only one. Unproven running jobs remain running/unknown. Resume headers and non-JSON `happyranch jobs show` expose the stored reason and exit code; the existing `task_resumed_from_jobs.job_outcomes` status values remain unchanged.
 
 
+## Ordinary result-stage coverage
+
+After workflow and native prerequisites and thread file installation,
+`OrgState.load` calls `Database.install_stage_lookup`. A deferred load still
+requires its own validation before any publication. Generic Database creation
+and runtime-audit do not install this extension. The first install holds
+the DB lock and one immediate transaction while it reads the indexed stage
+action in ID order, derives conflict keys and checks both directions of ID
+coverage before sealing version 1. An error rolls back DDL and data together.
+Later loads validate the sealed variant without scanning retained stages.
+An incomplete variant refuses use. Keep the compatible reader on rollback.
+
+Every audit insert, update, delete or replacement reconciles the old and
+destination IDs. Plain SQL only invalidates surviving stages. A proof is
+dirty while its raw bit differs from its certified bit. Only a checked
+promotion against all current stored cells can make them equal. Invalid
+payloads remain global vetoes. Native stage inserts promote inside their
+existing transaction. The committing helper owns its commit and the
+uncommitted helper leaves the enclosing owner in control. The audit ID,
+timestamp, action, payload encoding, prefixes and six columns are unchanged.
+
 ## Sequential ownership startup/recovery hold (THR336 U3a)
 
 OrgState attaches the holding-only `SequentialDispatcher` beside the historical
@@ -1732,10 +1767,81 @@ Before task workers start, `discover_completed_workflow_handoffs` calls
 and stall observation stay before workers. Thread/main-loop attachment then awaits
 `_rediscover_returned` on a joined native worker, publishing continuation work
 once with fresh wake checks. Its existing notification adapter marshals only
-raw task/thread insertion to the main loop and retains each insertion outcome.
-The original org runner lifetime encloses the native join and publication;
-cancellation joins that worker before propagating and never starts task workers.
-Normal task workers start only after all startup publication returns.
+raw task/thread actions to the main loop and retains their outcomes.
+Wiring binds the queue even if validation deferred settlement. Wiring and
+the successful validation follow-up serialize just their two rediscovery
+passes per attachment, from before native submission through callback
+drain. Each starts a fresh traversal. Wiring can start workers while
+validation is pending. Later validation can publish to those same workers.
+Cancelled wiring cannot start them.
+
+The original org runner owns each submission before launch and joins
+the worker and every registered callback, even on error or repeated
+cancellation. Dynamic attachment keeps its own ticket and native token.
+A submission can queue the callback and then raise. Withdrawal before
+entry prevents any late action. Entry has one actual outcome. Missing
+return retains the close barrier and any reservation, even when the
+caller has already returned an error.
+
+For a paid ordinary join, the loop tries the authority, teams and DB
+coroutine gates in that order. A busy gate refuses the attempt. The
+same joined worker acquires the roster before the DB, repeats the
+native proof and classifies routing, then releases both before waiting
+for the loop. Within the gates the loop tries the publisher mutex
+without reentry, then queue custody. The local authority stamp can
+veto an obsolete proof. Tracked removal or registration invalidates
+an active observation even after the same key returns. Recheck both
+native registries and the attachment before inserting a reserved generic
+item or confirming a pending one. Release credit requires a separate
+fresh check in the matching root writer.
+
+When a cancellation wins during worker execution, the tagged put can
+bind the stop before the end exists. Admission still needs the end,
+no result for that launch and positive retirement. A plain take refused
+while the worker is live is spent. Only the existing plain discovery
+path can repair it after settlement.
+
+An original untagged take can instead identify the one older producer
+from the allocation, launch, stop, attachment and both registrations.
+Keep that take while waiting. This selection grants no price or claim.
+Require the same invocation's disposition and release. A third refusal
+before reservation has no invocation. Bind the actual inserted tuple
+to the publishing work, require the winning failure and reread, then
+require that work's successful return. In either case join the last
+heartbeat and require removal from both registries. Rebuild the proof
+before pricing, at preparation and in the claim transaction.
+
+A pending scope read pins both registries for close and metering.
+It occupies no delivery place. Recheck coverage and room at removal.
+A stale selection cannot decrement the pending count or change the
+stamp. A disjoint pinned read can coexist with a pending match. A
+same-key or unaccounted registration withholds release credit even
+if an earlier observation matched.
+
+An original join waiting for producers holds neither a native lock
+nor an executor slot. The queue keeps the captured attachment through
+the producer's real return, heartbeat teardown and owner retirement.
+Each heartbeat, including the first, classifies and updates on a native
+worker. Cancellation joins that tick before removing either registration.
+Lost close or release evidence and failed retirement keep admission fenced.
+For an earlier child, the queue orders registration and removal in both
+registries with stop. The loop takes the pending-count lock first for
+these changes, then the native work lock and the attachment's user lock.
+Readers use the latter two independently of pending counts. This short
+section performs no DB work, callbacks or waits for producer retirement.
+An unrelated reservation leaves the original take intact. A bound thread
+worker or a proven disjoint queue item keeps its close obligation while
+allowing the take. A conflicting or one-sided entry, unknown attachment
+user or unconfirmed publication on that attachment withholds clearance.
+
+Each action orders its own final check against these mutations. Tagged
+publication checks on the bound loop at insertion. Preparation and claim
+each prove the delivery again under roster-before-DB ownership, including
+old custody when generation, fingerprint and revision are unchanged.
+Debit and conditional failure check separately. Losing ownership between
+them leaves the debit in place without a terminal failure or its tail.
+The last producer closing a current join follows the subscription path
+above. It cannot stand in for a retired member of an earlier batch.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
 The reaper's blocking DB work runs on joined native workers: sequential page
@@ -1795,6 +1901,92 @@ reference work and compares the complete current candidate.
 cancellation drain and readiness check. No diagnostic result feeds wake. Full
 startup/load/bootstrap sequential-history certification (STOP-1), all protecting
 checks and all reader/size/deadline limits stay unchanged.
+
+Wired startup takes a high key for wait-set sources and visits successive
+pages of 32 through that key. Each page uses a bounded read with one
+lookahead. The worker releases its view between pages. The visit cursor and
+periodic source cursor advance independently. A later successful validation
+can rediscover eligible returns after wiring. An unavailable or incomplete
+proof leaves the ordinary return for a healthy sweep.
+
+Recovery of a lost ordinary wake requires both the source and child producers
+to have retired. A retained unknown blocks repair even if marked producer
+settled. Host quiescence alone does not release that evidence. A delivery
+remains a hint until the normal manager claim, binding, session start and
+delivery snapshot commit together. The claim holds the binding lease and
+acquires the source roster before the root, move and DB writer gates.
+At first admission the writer excludes only its own fresh `prepared`
+entry. The invocation, task fingerprint, generation, agent, session and
+live move reservation must agree. Native host or provider setup may already
+have recorded retry ordinal zero. A prior attempt, captured generation,
+launch or cleanup uncertainty, including a local cleanup failure before
+a journal write, prevents this exclusion. An admitted retry retains its
+existing owner and retry budget.
+
+Live and startup handoffs retain the consumed child receipt through job
+cleanup, even when there are no jobs. If startup validation is deferred,
+pair successful cleanup with completed validation, deferred writers and
+queue wiring on the original attachment. Whichever arrives second takes
+the exact handoff once. Release the coordination lock before any work.
+A lost settlement, failed drain, invalid or exhausted validation or changed
+attachment cannot authorize a join. Never repeat settlement or infer a
+missing join from an empty inbox.
+
+Validate content and attachments, then drain cancellations outside the
+roster and receipt locks. For a wait-set
+parent, take the current roster before the dependent DB reads. Carry its
+manager through the newest-leg, sibling, passive wake and readiness checks.
+Compare the selected parent, original and recovery sessions, settlement,
+accepted result and join at the effect. Compare all child and parent
+fields except the heartbeat timestamps `last_heartbeat` and `updated_at`.
+Apply the same exception to the recovered child of a legacy parent and
+recheck legacy ownership before its wake. Both chain advance and conditional
+clear recheck the reviewer policy and receipt in their writer. A lost
+advance has no effect. A rolled-back insertion still needs a matching
+clear before a wake. Cancellation must name the current pending leg.
+A pre-reservation refusal can leave that leg pending. Check each debit
+before the control and exclude live custody in both the queue and the
+attachment. A lost readback can retain a worker without an invocation
+pointer. Keep child charges separate from the returning manager.
+For late attribute feedback, verify the exact trigger, winning clear,
+ordered membership and a coherent validation history again at each
+admission or refusal writer.
+Neither cancellation nor feedback supplies a paid retry.
+Fanout keeps both members through the last sibling
+until the manager claim records and clears the join. Release the roster
+before publication. Enter the final receipt check on the bound loop so
+the caller never waits for the loop under either lock. Recheck the committed
+parent, any spawned leg and the original report and receipt before the put.
+The parent must remain in the same unheld Pause generation. An unresolved
+parent preparation blocks the original handoff even on a new boot with
+empty live maps and a settled producer.
+An original handoff can overlap its own quiescent result-processing tail
+when the live
+invocation, journal, movement and consumed episode agree. Repair still
+requires retirement.
+
+An ordinary return manager's native refusal is charged only after
+rechecking that same delivery and manager under roster-before-DB order.
+Repeat the check for the conditional failure write. Duplicate attempts
+retain the existing debit and first cause. With three pure admission
+refusals the current owner can only fail. A pure capacity loser may
+retire its own delivery after exact committed debit readback and proof
+of zero custody, even if Pause wins the subsequent failure race. Queue
+acknowledgement alone cannot retire a failed native worker or release
+its attachment. An unclosed preparation can fail on
+its first refusal. Recognizing that preparation for accounting preserves
+all cleanup uncertainty and grants no launch or release. Run terminal
+effects after releasing both locks.
+
+A paid chain or fanout wake requires a fresh check of the completed
+obligation and the current attachment. The queue checks both registrations
+of native work on its bound loop. A live worker still owns the take after
+readback. Failed readback leaves the same committed charge and retains
+the worker and its attachment even after queue acknowledgement. Only
+successful worker retirement removes both registrations. On a new
+exclusive boot, check the pre-reservation charge and all current custody
+again. This supplies no evidence about a previous return or teardown.
+Uncertain preparation, movement, launch or attachment prevents repair.
 
 An independent SELECT-only observer uses logger
 `happyranch.workflows.sequential_settlement`. For a non-Held unfinished run with

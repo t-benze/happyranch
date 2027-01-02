@@ -1,15 +1,27 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from datetime import datetime, timezone
 
+from runtime.infrastructure.db import stage_lookup
 from runtime.infrastructure.db._shared import _synchronized
 from runtime.models import CompletionReport
 
 
 class AuditMixin:
     # --- Audit Log ---
+
+    def _bind_stage_lookup(self) -> None:
+        if getattr(self, '_stage_writer', None) is not self._conn:
+            stage_lookup.register(self._conn)
+            self._stage_writer = self._conn
+
+    def install_stage_lookup(self) -> None:
+        with self.workflow_schema_transaction() as conn:
+            self._bind_stage_lookup()
+            stage_lookup.install(conn)
 
     @_synchronized
     def insert_audit_log(
@@ -19,18 +31,17 @@ class AuditMixin:
         action: str,
         payload: dict | None = None,
     ) -> int:
-        cur = self._conn.execute(
-            "INSERT INTO audit_log (task_id, agent, action, payload, timestamp) VALUES (?, ?, ?, ?, ?)",
-            (
-                task_id,
-                agent,
-                action,
-                json.dumps(payload) if payload else None,
-                datetime.now(timezone.utc).isoformat(),
-            ),
-        )
-        self._conn.commit()
-        return cur.lastrowid
+        if action != stage_lookup.ACTION:
+            audit_id = self.insert_audit_log_uncommitted(task_id, agent, action, payload)
+            self._conn.commit()
+            return audit_id
+        try:
+            audit_id = self.insert_audit_log_uncommitted(task_id, agent, action, payload)
+            self._conn.commit()
+            return audit_id
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     @_synchronized
     def insert_audit_log_uncommitted(
@@ -62,17 +73,42 @@ class AuditMixin:
                                  ensure_ascii=False, allow_nan=False)
         else:
             encoded = json.dumps(payload) if payload else None
-        cur = self._conn.execute(
-            "INSERT INTO audit_log (task_id, agent, action, payload, timestamp) VALUES (?, ?, ?, ?, ?)",
-            (
-                task_id,
-                agent,
-                action,
-                encoded,
-                datetime.now(timezone.utc).isoformat(),
-            ),
-        )
-        return cur.lastrowid
+        values = (task_id, agent, action, encoded, datetime.now(timezone.utc).isoformat())
+        sql = "INSERT INTO audit_log (task_id, agent, action, payload, timestamp) VALUES (?, ?, ?, ?, ?)"
+        with closing(self._conn.cursor()) as cur:
+            if action != stage_lookup.ACTION:
+                cur.execute(sql, values)
+                return cur.lastrowid
+
+            # An outermost SAVEPOINT would commit on RELEASE. Preserve implicit
+            # transaction ownership for callers without an explicit BEGIN.
+            if not self._conn.in_transaction:
+                cur.execute('BEGIN')
+            cur.execute('SAVEPOINT insert_stage')
+            try:
+                cur.execute(sql, values)
+                if cur.rowcount != 1:
+                    raise sqlite3.IntegrityError('stage insert refused')
+                audit_id = cur.lastrowid
+                # A handle opened before installation also has to participate.
+                # Only a genuinely generic database has no extension objects.
+                cur.execute("SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'ordinary_stage_*' LIMIT 1")
+                if cur.fetchone() is not None:
+                    self._bind_stage_lookup()
+                    stage_lookup.promote(self._conn, audit_id)
+                    # Check the postcondition at the savepoint boundary. A
+                    # missed promotion must not turn a native write into raw debt.
+                    cur.execute('SELECT 1 FROM main.ordinary_stage_proof WHERE id=? AND raw=certified',
+                                (audit_id,))
+                    if cur.fetchone() is None:
+                        raise sqlite3.IntegrityError('stage promotion missing')
+                cur.execute('RELEASE insert_stage')
+                return audit_id
+            except BaseException:
+                if self._conn.in_transaction:
+                    cur.execute('ROLLBACK TO insert_stage')
+                    cur.execute('RELEASE insert_stage')
+                raise
 
     @_synchronized
     def get_audit_logs(self, task_id: str) -> list[dict]:

@@ -135,6 +135,13 @@ this authenticated visit contract takes precedence for `seq_visit` only.
 
 ## Ordinary callback omission (THR-308 seq384, D-T0 r2)
 
+The [org stage lookup](runtime-lifecycle.md#ordinary-result-stage-coverage)
+serves just the ordinary manager return. Callback replay retains the
+physical audit reader. Legacy release references independently construct
+the complete selected schema with or without stage storage and cache those
+variants separately. Unknown SQL still causes drift. V2 continues to
+record actual claim-time schema observations on the candidate and pin.
+
 The ordinary completion callback still authenticates the immutable v2 launch
 binding and stores the sanitized `_manager_self_evaluation` carrier. In its
 owned result/receipt transaction it omits the attempt, `admitted` stage audit

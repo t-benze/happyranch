@@ -219,6 +219,13 @@ correction retains its exact accepted-result/audit binding. Historical omitted
 keys still match without normalization. Auto-advance stores the saved setting;
 the unchanged PR1 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
+When a wait-set owner returns from a linked delegation, check the effective
+tuple against the predecessor, accepted fields and `task_created` record.
+Reconstruct the failed siblings and the edges retiring them as they stood
+before allocation. In both reads exclude the same authenticated child IDs
+from this fanout batch or this chain's actual advances. Keep earlier edges
+and failures in the check. A new sibling or later leg that failed still
+appears in the manager's terminal context. Each advance uses its own settings.
 See [THR-356](../../specs/2026-11-13-task-model-reasoning-overrides.md).
 
 ## Creation-time task ownership (THR320 seq432/433, seq436/437)
@@ -337,6 +344,14 @@ reservation through synchronous queue insertion, released on every path. It is
 not a durable task claim or an exactly-once queue guarantee. Cross-root provenance
 is bounded to 20 root records / 19 recorded supersession edges; failed history
 and original parent links stay intact. See orchestrator-contracts.md.
+
+A pending wait-set owner retains its prior session ID during ordinary retry
+feedback and generation-tagged v2 continuation. The preliminary prompt omits the
+workflow delivery request until admission binds a fresh session. The launched
+prompt includes its stored delivery, even when empty. For a cross-root retry,
+the ordinary return checks the recorded lineage again at selection and claim.
+It excludes the newly inserted child from the pre-spawn sibling checks. A
+changed manager, cycle or competing successor prevents admission.
 
 **Delegated retry failures.** An exhausted per-slice retry lineage is durable
 causal context for the owning manager, not a runtime `runtime_retry_ceiling`
@@ -1247,6 +1262,343 @@ control admission without changing the stored owner mark or consuming events.
 Actual delivery or an already-pending coalesced item acknowledges that owner's
 publication. Queue refusal, including a stopping queue, retains Resume release
 intent; no-longer-ready initiators need no publication.
+
+For an untagged wake after a native join, distinguish pending mail,
+a drained control and a completed chain or fanout. Capture the current
+purpose at take. A completed join has to match again before preparation,
+at claim and at each refusal writer. Check the same manager revision,
+session, decision, ordered members and authenticated reports under
+roster-before-DB ownership. The shared refusal fingerprint survives
+Pause and does not identify which purpose is due.
+
+The first generic delivery can reach a consumer while a child, an inner
+leg or the source itself is still retiring. Retain this take and its exact
+producer references through positive journal close, move release and
+native retirement. Recheck the original purpose before pricing. A native
+failure, failed verdict gate or rolled-back advance preserves the original
+manager handoff. A fanout retains the ordered outcomes, including a
+manager child's decision, passive carrier outcome and any cancelled or
+superseded members. The claim records one `fanout_join` and clears that
+membership in the same transaction. These outcomes alone grant no retry.
+
+For a failed child manager, match the bound session to its own start
+and same-agent end. A completed non-root escalation or refused supersede
+needs its exact report, applied decision and corresponding failure note.
+A structured decision takes precedence. On a legacy binding with a NULL
+decision column, require an unambiguous JSON object in the summary that
+validates as a native next step, including every supersession attestation.
+Compare the full normalized decision to the final applied step. A fallback
+escalation can produce the same reason and still lacks that evidence.
+After the parent's first debit, startup can close the failed manager's
+escalation attempt. Discovery distinguishes the later `owner_lost`
+stage and `cancelled` receipt from the attributed POST by matching the
+attempt, binding, result and audit order. The parent remains ineligible
+for paid repair. The receipt grants no delivery or admission.
+An executor failure without POST needs the current failure and an interval
+free of a result, completion report, applied decision or recovery for that
+turn. Rebuild an earlier join with the latest result by ID for each
+child across its sessions. Check the earlier POST in its own interval.
+A delegation at confidence 63 still supplies 63 after a later failure
+without POST if no newer result exists. Preserve a reported zero and
+its verdict. Use 80 only on absence. Compare the complete ordered
+markdown with the saved join.
+
+A rejected decision can leave a newer system result at zero with an
+empty session ID. Pair it in task order with the bound report, the
+original action and the same-step feedback audit. Require the exact
+row shape and rejection reason. Only the unowned control or wait
+rejection can write feedback before an original step is recorded.
+Check each attachment correction against its accepted and feedback
+IDs, session, error, timestamps and opportunity. Plain rejections
+spend no attachment opportunity. Check late direct feedback against
+the trigger and winning clear. A passive carrier writes no such result.
+
+Check each rejected proposal against the evidence available in its own
+interval. The retry check tests existence, then status, then agent identity.
+An ID missing at lookup can belong to a later delegate even after the
+parent delegates again. Assign the full indexed child population to
+the applied decisions before reconstructing the saved join. Bound each
+child's audits by the decision and next start or feedback. Bound its
+results independently by the parent's POST and next POST or system row.
+
+A rejected retry commits a delegate step and matching feedback at the
+same step number with zero new children. The next turn starts pending.
+A cancellation before launch needs the matching control and no launch
+evidence. A verdict mismatch can clear a chain even with a planned tail.
+Check the terminal report and reviewer policy. For an actual advance,
+verify the origin, trigger, successor, prior-leg context and next report
+in order. When the verdict matches but no successor was inserted, verify
+the entire closed prefix, its delegated verdict, the absence of a further
+link or member and the next manager claim. A lost attachment and an
+insert rollback can leave the same records. Only the live writer can
+distinguish them. A lost race cannot clear. Earlier wakes never fund
+another turn.
+An initial attribute refusal also leaves the parent pending with no
+child. An advance refused after validation has a completed trigger.
+Match the same-step audit and the next system result to that actual
+prefix. A failed last worker can instead leave a self-block report
+without jobs or a session end without a report. Require the exact
+failure disposition after any earlier worker waits. Neither failure
+authorizes a successor.
+
+A worker can also fail before its first launch. Keep all ordered
+refusal receipts and verify retirement, including when no invocation
+was published. No turn or result belongs to that failure. A recovery has an
+origin and a recovery session on one turn. Completion writes two reports
+for one accepted result. A blocked recovery writes one report and settles
+with the park. Each subsequent ordinary launch starts a new turn. Match
+its preclaim snapshot to the parked session, count and serialized jobs.
+A refusal before a recovery claim retains that launch and its usage.
+Earlier wait results remain valid. The refusal has no result or claim. Bound each disposition by its own allocation
+and the next manager start or feedback.
+
+A fanout can be rejected at its first invalid child or commit a batch.
+For each committed batch bind the ordered slots to one spawn and one
+join on the same parent before its next start. The carrier is a
+direct slot. Its first leg is inserted with that batch and belongs only
+to that carrier. Carry insertion evidence back through earlier proposals
+and nested feedback. Exclude only the appropriate direct rows when
+checking failed siblings and outgoing retry edges. A late first start
+cannot date the insertion. Keep separate
+joins when a child manager dispatches between two rejections.
+
+For each insertion, exclude its batch and later insertions from both retry
+queries. Earlier sibling edges remain visible regardless of their target.
+A passive carrier already existed at spawn even if it never started.
+Preserve the first invalid leg in fanout order.
+
+The rejecting manager could not have observed itself failed. Another
+task can save a result and exit unsuccessfully before consumption.
+Check all results of that task, the exact session spanning feedback
+and any applicable policy binding. An admitted delegation can remain
+unapplied even with a verdict. A non-NULL decision column must decode
+and takes precedence over the summary. Only SQL NULL permits a legacy
+summary containing a single valid decision object with unique keys.
+A malformed proposal or competing application blocks the return. It supplies no child, settlement or retry authority. A foreign
+result cannot count as absence. An end alone does not date the failure write. An earlier
+failed leaf needs independent post-failure evidence such as a matching
+rejected review before lookup with no POST.
+For initial attribute rejection, group reserved spellings by definition
+and check the ordered errors at one possible cut across all versions.
+Successful admissions still require the original validated definitions.
+For successive failed advances, prove each allocation through its own
+trigger and clear. The parent posts one intervening delegation with no
+feedback row. Its worker may park and resume before completing. Match
+every worker wait and the final report inside that allocation. Compare
+each wait verdict with its own completion audit. A job wait preserves
+the chain pointer through resume. Only the final report can resolve the
+expectation. Require retirement before excluding the child from an earlier allocation.
+An extra child or an unexplained successor blocks the return.
+
+A team manager assigned as a worker keeps the actor's launch binding
+and the worker's execution purpose. Match the session to its static
+binding, legacy release and selector, or active v2 binding and admitted
+attempt. The reserved assessment conveys no decision authority.
+The manager has no delegated review of its own work. Keep the review
+check for other workers. With a planned successor, a legacy report can
+reach insertion and rollback. A v2 assessment alone leaves no action
+for the chain reader and wakes the parent before insertion. A stored
+clear cannot distinguish these causes or reconstruct an earlier verdict.
+
+A preceding blocked job report uses one result and no decision, system
+feedback or correction opportunity. For each wait match the session,
+report, reserved evaluation and admission where bound, park, terminal
+jobs and, on a successful resume, the receipt and following start.
+Two capacity refusals can precede that start. At the refusal limit a
+winning failure leaves the last park unmatched, with its original
+session and job list. Check each debit against the blocked owner and
+verify the terminal outcome. A request to wake the parent can precede
+release of the worker. Require both registrations to retire before
+admission. Check every interval even
+when [the claim cleared both wait fields](../../specs/2026-05-28-task-blocked-by-job-design.md).
+An older retained list must match the writer's exact JSON for the
+sorted, distinct IDs of the final wait. An earlier terminal notification
+can reach dispatch after another take has resumed that wait. Its job
+must belong to a verified current or earlier wait of this owner. Only
+the current wait supplies IDs and outcomes to the claim and input.
+Check for active jobs separately,
+including jobs outside the last list.
+
+The zero remains on display whether a new session fails without a
+POST or the pending correction is cancelled before another start.
+Cancellation retains the preceding session and its report. Prove the
+terminal interval or control separately and require positive producer
+retirement. Recheck the history in the current metered view at each
+dependent action. Feedback grants no additional recovery.
+
+For a pending chain leg, match cancellation to the newest allocation and
+its control record. An inner cancellation fails the carrier and keeps
+the leaf's cancelled status in its reason. A successful trigger can
+instead lose its next leg to validation or an insert rollback. Both
+leave the same admission failure after a winning clear. Check the exact
+trigger and absence of a successor. A lost clear cannot wake the parent.
+
+A non-null first expectation, including the empty string, creates a
+chain even with no later legs. Its untagged take binds the sole member,
+verdict or cancellation control, policy and payments. With neither an
+expectation nor later legs, require a tagged return for the current worker.
+
+A completed worker may still leave the chain without a usable terminal
+report. Check the exact stored row with the terminal reader's rules.
+A manager working as a worker can supply only a reserved assessment.
+With a null decision column, the legacy summary can instead request
+another delegation. Neither establishes chain success. Check the final
+leaf, unchanged expectation, absence of an advance, the failed carrier
+when present and the applicable review. Preserve the original wake.
+A pure refusal still costs one debit but cannot buy this wake a retry.
+
+For a silent failure, bind the start to the session, actor, purpose and
+applicable policy, then check the ordered end and surviving result,
+review, carrier and join copies. Only a start recording Codex permits
+its exact current failure messages. Keep each historical diagnostic
+check for older Codex sessions and other executors. A roster edit
+cannot change a past launch. The end contains no session ID, status
+code or provider reason. A consistent substitution across all copies
+of a possible status cannot be detected from that end.
+
+For retry feedback, distinguish a target still running at the action
+from a worker whose rejected review already followed its end before
+the action. An end alone cannot date the rejection. An independent
+manager can fail after storing one unapplied proposal or with no POST.
+Check the full row count before matching its session. The saved proposal
+does not establish consumption, a review or a retry right.
+
+In both selectors, a terminal child's current session start before the
+decision proves earlier insertion. Without a start, identify the
+allocating manager decision even when a control exists. For a fanout,
+match the unique ordered spawn and every member to the one winning
+join before the next manager start. Check cancellations, their refusal
+prefixes, exhausted workers and passive pipeline outcomes separately.
+Retain retirement evidence for the whole batch. A conflicting sibling
+can invalidate the proof even if only one worker matches the new request.
+Keep these children in prompt history without repeating a join. Exclude
+workflow carriers by their own membership. Exhaust the metered parent
+range and require unique membership. A delayed start, a task ID or the
+delegate note cannot resolve a rival. Reconstruct retry selection against
+the population before insertion in both retry queries. Revision accounting still counts the
+earliest completed or failed direct child, including a workflow carrier.
+
+A future attribute can validate at proposal time and fail on advance.
+The direct manager keeps the authorizing decision and gains one feedback
+step at the same number and one later empty-session result with the same
+reason and zero confidence. Feedback replaces the delegate note. A passive
+carrier records step-zero feedback and terminal failure together without a
+result. Verify the complete advance prefix, trigger, winning clear and
+absence of a successor in either case.
+
+The failed validation rolls back before the clear. No validation version
+survives. Seek the reserved key owners and contiguous immutable versions
+for the proposal, preserving relative insertion order within that table.
+Use configuration audits and witnessed value assignments to constrain
+the order. Direct definition edits can lack a configuration audit.
+Require one valid proposal and a later possible state between trigger
+and clear producing the whole ordered error map, including correct paths,
+reason order and valid omissions. Compare all persisted copies. An edit
+between rollback and clear can have the same durable order as one just
+before validation. Either complete outcome can be genuine. Never align
+row IDs across tables or infer the instant from timestamps. Incomplete,
+inconsistent or exhausted evidence withholds the handoff.
+
+For a previously charged successful join, Resume can acknowledge an actual
+put or a matching pending generic item. The unheld root writer compares
+purpose, manager revision, authority, payment, release and generation
+again. A changed manager can invalidate credit even in the same generation.
+The writer retains the original queue observation through the debt update.
+An intervening take, including a lost or failed dispatch, vetoes credit
+even if another item has replaced it. Uncertain publication retains the
+release intent. See the
+[publication and retirement rules](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening).
+
+For a plain ordinary return on that source, queue metadata binds the org
+attachment, manager revision, step, session, result, committed child and
+Pause and authority generations. A worker checks the current dispatch
+before preparation. The native admission writer repeats the proof and
+excludes only its own preparation from competing custody. A later, identical
+delegation needs its own delivery. An ambiguous dispatch, a conflicting
+audit row or exhausted validation budget prevents admission.
+
+A nested manager retains its own session, step and wait set. Follow the
+live same-team fanout path to the actual root for Pause, within the native
+20-task ancestry bound. Validate the parent membership at each hop. A
+changed path, cancelled or superseded ancestor, cycle or conflicting
+control prevents use of that delivery. Finishing the nested task still
+leaves the enclosing join to its original owner.
+
+Match the original attribute map to the immutable initial values,
+admission events, historical definitions and post-delegation set audits.
+A first edit of a previously unset attribute can also have revision one,
+even from the same actor. It needs its own edit event and audit. A later
+clear leaves both the edit history and the original admission intact.
+For each fanout member and advanced leg, check admission and each ordered
+attachment link after the originating step or prior report and before
+`fanout_spawned` or `chain_auto_advance`. A launch boundary or session
+start must follow that announcement. The initial delegate has no such
+announcement. Its first attempt bounds allocation, or the cancellation
+itself when no attempt occurred. A pending leg can have refused attempts
+before cancellation. Recheck the entire ordered prefix against its pending
+owner, unique attempt identities, bounded counts and first cause. Require
+independent retirement of both queue and attachment registrations, even
+when preparation never installed an invocation pointer. The parent pays
+only for its own attempts.
+
+The child can complete through a consumed Codex recovery. Match its
+original worker and recovery starts, ends, agent, exact accepted result,
+ordinary and consumption audits and terminal settlement. Neither an
+unattributed start nor acceptance alone suffices. A child that never
+reached admission can also fail after three distinct bounded refusals.
+Verify the native pending owner, ordered consecutive refusal records
+after delegation, first cause and failure note, with no admission, launch,
+result or unresolved custody. The manager receives the existing failure
+context and decides what to do next. At selection and again at the
+native writer, historical saturated counts require a complete 1, 2, 3
+prefix with only distinct count-three refusals thereafter. The latest
+three records alone cannot establish the child's history. Charge the
+identity set and receipt tuples for the full history before allocation.
+The admission and refusal writers instead seek this task in
+`idx_audit_log_task_id` and return up to three matching payloads in
+descending audit ID order. Post-commit capacity readback returns at most
+one. Nonmatching actions on the task count toward rows examined and
+consume no place in the result.
+
+If Codex recovery selection refuses before claim, the original session
+can own the failure. Require one ordered worker start, matching native
+positive-launch boundary and same-agent end, consistent usage if present
+and the exact native selection refusal on the failed child. Both readers
+require the six fields written for a start, including zero count. A
+refusal disposition on that row, an overlapping refusal or a refusal
+reusing the launch identities invalidates the proof. The end
+alone identifies neither a session nor a return code. A callback or
+recovery claim retains its own path. A legacy deferred return without
+selection proof cannot authorize a recovery launch. Request fresh parent
+checks only after the converted owner closes and releases its move.
+Uncertain original custody still blocks the return, including a settled
+producer with an UNKNOWN entry.
+
+For a retired v2 pointer the reader authenticates the closed receipts for
+the current and earlier generations. A spending delegate must match the
+settled session, spending result and applied decision. The ordinary child
+must also be independently attributable to that step. A later delegate
+requires a newer result from the current owner and session after the
+lineage retired. A claimed decision without acknowledgement, interrupted
+dispatch or conflicting history cannot authorize recovery.
+
+An omitted v2 assessment requires absence of conflicting stage evidence
+across the whole indexed action, including foreign columns and payloads.
+In the current transaction the reader verifies the sealed org stage lookup,
+then seeks invalid evidence, result, attempt, binding and all four combinations
+of physical and payload task and agent with the payload session. Any hit
+refuses. The state index also selects every unresolved ID in order. Each
+requires a size check and a strict read by audit primary key in this view.
+The reader never promotes or repairs a record. The flat decoder checks
+duplicate members on small ASCII objects. Other inputs use the shared
+strict decoder. Selection gives no credit to the admission writer.
+
+Each fence still shares 8,192 candidates, 65,536 traversals, 64 MiB,
+two million SQLite steps and five seconds with the remaining proof.
+Unrelated certified misses require no payload reads. A large unresolved
+set or another exhausted dimension can still prevent progress. The raw
+attempt disjunction, omission marker, binding and dispatch proof remain
+mandatory. See [stage storage](runtime-lifecycle.md#ordinary-result-stage-coverage).
 
 Only active ordinary dependencies enter the bounded join observation; settled
 historical children and structural workflow carriers never impose a lifetime

@@ -263,6 +263,18 @@ class WorkflowAuthorityCoordinator:
     def namespace(self) -> str:
         return f"org/{self._org_slug}"
 
+    @contextmanager
+    def publication_current(self, namespace: str, stamp: tuple[int, str]) -> Iterator[bool]:
+        """Veto only. A supported synchronous writer may also own this thread."""
+        lock = self._publisher_lock
+        if lock._is_owned() or not lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            yield namespace == self.namespace and self._cache.get(namespace) == stamp
+        finally:
+            lock.release()
+
     @property
     def canonical_path(self) -> Path:
         return self._root / "org" / ".workflow-authority.json"

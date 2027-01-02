@@ -413,6 +413,7 @@ async def test_native_backpressure_and_refusal(monkeypatch: pytest.MonkeyPatch) 
     queue = native.TaskQueue()
     # Use actual attachment accounting and close, with no DB or services.
     org = object.__new__(OrgState)
+    org._native_task_lock = threading.Lock()
     org._native_task_users, org._runner_tasks = set(), set()
     org._cleanup_diagnostic_users, org._thread_release_users = set(), set()
     closed = []
@@ -532,7 +533,7 @@ async def test_native_backpressure_and_refusal(monkeypatch: pytest.MonkeyPatch) 
 async def test_uncertain_native_submit_is_never_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
     """An executor can accept the callable before reporting a submission error."""
     from concurrent.futures import ThreadPoolExecutor
-    from runtime.daemon.queue import TaskQueue
+    from runtime.daemon.queue import TaskQueue, _NativeWork
     from runtime.orchestrator.host_supervisor import AdmissionController
 
     queue = TaskQueue()
@@ -557,7 +558,9 @@ async def test_uncertain_native_submit_is_never_replayed(monkeypatch: pytest.Mon
 
     def uncertain(pool: ThreadPoolExecutor, fn: Any, *args: Any, **kwargs: Any) -> Any:
         future = submit(pool, fn, *args, **kwargs)
-        if getattr(fn, "func", None) == dispatcher.run_step:
+        work = getattr(fn, "__self__", None)
+        if isinstance(work, _NativeWork) and fn == work.dispatch and work.dispatcher is dispatcher:
+            assert work.runner is pool and work.item == ("alpha", "once", None)
             submitted.append(future)
             raise RuntimeError("lost submission receipt")
         return future
@@ -568,10 +571,31 @@ async def test_uncertain_native_submit_is_never_replayed(monkeypatch: pytest.Mon
     async with asyncio.timeout(3):
         while not submitted or not submitted[0].done() or not all(w.task.done() for w in queue._native_work):
             await asyncio.sleep(.005)
+    work, = queue._native_work
+    await asyncio.sleep(0)  # Fence shutdown and paired retirement callbacks.
+    assert submitted[0].result() is None and work.task.result() is None
+    assert work.run is None and work.attachment is None and work.owner == "once"
+    failure, = work.failures
+    assert isinstance(failure, RuntimeError) and str(failure) == "lost submission receipt"
+    assert queue._queue._unfinished_tasks == 1 and queue._queue.empty()
     with pytest.raises(RuntimeError, match="native_task_drain_incomplete"):
         await queue.stop()
     assert calls == ["once"] and len(submitted) == 1 and not retired
     assert queue.pending_slugs() == {"alpha"} and admission.capacity()["usage"]["busy_tasks"] == 1
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", submit)
+    fresh, controller = TaskQueue(), AdmissionController(cap=4)
+    fresh.start_workers(dispatcher, admission=controller)
+    try:
+        fresh.enqueue("alpha", "once")
+        await asyncio.wait_for(fresh._queue.join(), 3)
+        await asyncio.sleep(0)
+        assert calls == ["once", "once"] and retired == ["once"]
+        assert not fresh.pending_slugs() and not fresh._native_work
+        assert controller.capacity()["usage"]["busy_tasks"] == 0
+        assert queue._native_work == {work} and queue._queue._unfinished_tasks == 1
+    finally:
+        await fresh.stop()
 
 
 @pytest.mark.asyncio
@@ -779,6 +803,7 @@ async def test_retained_cleanup_progress(
     orgs = {}
     for slug, db in (("A", env.db), ("B", other_db)):
         org = object.__new__(OrgState)
+        org._native_task_lock = threading.Lock()
         org.slug, org.db, org._native_task_users = slug, db, set()
         org.orchestrator = SimpleNamespace(_db=db, _slug=slug, run_step=run,
                                            _org_secrets=SimpleNamespace(ready=lambda: True))
@@ -945,6 +970,8 @@ def retry_org(env: Any, tmp_path: Path) -> Any:
     teams = SimpleNamespace(executable_manager_for_team=lambda _: "x", all_agents=lambda: {"x", "y"})
     moves.bind_teams(lambda: teams)
     org = object.__new__(OrgState)
+    org._native_task_lock = threading.Lock()
+    org._uncertain_publications = {}
     org.slug, org.db, org.root = "A", db, tmp_path
     org._native_task_users, org._runner_tasks = set(), set()
     orch = org.orchestrator = object.__new__(Orchestrator)
@@ -1214,6 +1241,7 @@ async def test_retained_retry_progress(
                     assert await task_pause.discover_root_pause_work(org, queue, "Y", 0)
                 elif case == "resume":
                     assert (await resume_task("Y", TaskPauseControlRequest(expected_generation=1), org))["changed"]
+                assert not org._runner_tasks and not org._uncertain_publications
                 stage = "retirement"
                 await y_retired.wait()
         except TimeoutError:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -124,8 +125,11 @@ class OrgState:
     _local_close_complete: bool = field(init=False, default=False, repr=False)
     _local_close_error: BaseException | None = field(init=False, default=None, repr=False)
     _runner_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
+    _uncertain_publications: dict[asyncio.Task, list] = field(init=False, default_factory=dict, repr=False)
+    _boot_rediscovery: asyncio.Lock = field(init=False, default_factory=asyncio.Lock, repr=False)
     # Queue tokens survive consumer cancellation through native retirement.
     _native_task_users: set[object] = field(init=False, default_factory=set, repr=False)
+    _native_task_lock: threading.Lock = field(init=False, default_factory=threading.Lock, repr=False)
 
     # Diagnostic acquisition is separate from ordinary runner/task busy state.
     # A revoked attachment is never re-admitted by detach refusal or reload.
@@ -190,18 +194,21 @@ class OrgState:
         try:
             yield True
         finally:
-            if registered:
+            if registered and task not in self._uncertain_publications:
                 self._runner_tasks.remove(task)
 
     def _acquire_native_task(self, owner: object) -> bool:
-        # Like runner registration, submission/close is event-loop-only.
-        if self._runner_admission_closed:
-            return False
-        self._native_task_users.add(owner)
-        return True
+        # The loop owns mutation. Native readers also need a coherent
+        # view of non-queue users, including the attachment's initial pin.
+        with self._native_task_lock:
+            if self._runner_admission_closed:
+                return False
+            self._native_task_users.add(owner)
+            return True
 
     def _release_native_task(self, owner: object) -> None:
-        self._native_task_users.remove(owner)
+        with self._native_task_lock:
+            self._native_task_users.remove(owner)
 
     def _assert_runners_idle(self, *, thread_releases: bool = True) -> None:
         if thread_releases:
@@ -523,6 +530,8 @@ class OrgState:
                 with _startup_span("org_thread_file_schema", org=slug):
                     from runtime.infrastructure.thread_file_operations import install_thread_file_schema
                     install_thread_file_schema(db)
+                with _startup_span("org_stage_lookup", org=slug):
+                    db.install_stage_lookup()
                 with _startup_span("org_teams_load", org=slug):
                     teams = TeamsRegistry.load(root)
                 # THR-095: one-shot seed — copy the 4 web-writable knobs from

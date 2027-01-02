@@ -19,9 +19,15 @@ this QA step, in addition to the existing review and delivery gates.
 | --- | --- |
 | `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
 | `runtime/daemon/dispatcher.py` | Reads current ordinary dispatch identity for narrow holds on a retained org attachment. |
-| `runtime/daemon/queue.py` | Shares paired admission with host grant. Preserves pending ownership through dequeue and native ownership through retirement. |
 | `runtime/daemon/capacity_config.py` | Serializes reviewed live writes, verification and publication outside the host grant lock. |
 | `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
+| `runtime/orchestrator/launch_refusals.py` | Checks spent attempts before preparation and verifies current ownership at debit and failure. |
+| `runtime/orchestrator/run_step.py` | Carries the consumed receipt and current roster through recovered joins and conditionally fails the current owner. |
+| `runtime/workflows/sequential_initiator.py` | Distinguishes ordinary membership from mail and control in the source snapshot. |
+| `runtime/orchestrator/ordinary_return.py` | Verifies current and historical membership, one-leg chains, terminal reports including legacy decisions, launch-bound failures and unapplied proposals, cancellation after refusal, producer retirement and ordered attribute feedback for a wait-set owner. Associates paid join retries only with eligible successful worker outcomes. |
+| `runtime/orchestrator/workflow_continuation.py` | Rechecks source authority and delivery under the roster and DB locks during discovery, prompt preparation and saved-result consumption. |
+| `runtime/orchestrator/task_pause.py` | Rechecks tagged and untagged return ownership before staging and at claim. Preserves Resume release intent across publication failures. |
+| `runtime/daemon/queue.py` | Shares paired admission with host grant. Pins pending scope reads without charging a delivery. Orders both native registrations and stop with each retired-child check. Binds a pre-reservation publication to its actual queue work and retains original takes through producer retirement, joins native heartbeats on the captured attachment and fences tagged puts, paid puts and pending matches at the loop callback. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
 
@@ -84,11 +90,11 @@ The host supervisor listed above also owns host session supervision.
 
 | Path | Why protected |
 | --- | --- |
-| `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. |
+| `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. Wiring shares the per-attachment rediscovery lock with validation through callback drain. |
 | `runtime/daemon/state.py` | Constructs process-wide supervision, attaches orgs and binds cleanup recovery before admission. |
-| `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
+| `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. Protects attachment users through native retirement and preserves the close barrier. |
 | `runtime/daemon/metrics_store.py` | Startup and periodic sampler collection, DB-lock waits and pruning run off-loop; shutdown must join active collection. |
-| `runtime/daemon/coding_startup_validation.py` | Owns deadline-only coding degradation, bounded off-loop complete validation, and the original invalid-data hold. |
+| `runtime/daemon/coding_startup_validation.py` | Owns deadline-only coding degradation, bounded off-loop complete validation, the original invalid-data hold and the once-only release of drained recovered joins. |
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
@@ -157,6 +163,10 @@ Reviewed exceptions are separate from the shrink-only #2190 baseline.
 | `runtime/infrastructure/database.py` | Owns shared SQLite connection construction, coordination and the database facade used by startup and runtime callers. |
 | `runtime/infrastructure/db/_shared.py` | Serializes shared database calls through the RLock and defines lock ordering and timing. |
 | `runtime/infrastructure/db/lock_diagnostics.py` | Wraps the native RLock and diagnoses holders/waiters without introducing another blocking lock cycle. |
+| `runtime/infrastructure/db/stage_lookup.py` | Installs and validates org stage coverage. A stale key could admit an invalid manager return after restart. |
+| `runtime/infrastructure/db/audit.py` | Keeps stage audits and certified keys in the same SQLite transaction. |
+| `runtime/identities/admission.py` | Checks the exact installed audit variant during naming install and no-op reload. |
+| `runtime/orchestrator/authority.py` | Builds separate complete schema references for legacy authority checks. |
 | `runtime/infrastructure/db/schema.py` | Bootstraps and migrates existing databases at startup, where history size and old layouts affect readiness. |
 
 ## Required QA: restart on a runtime copy

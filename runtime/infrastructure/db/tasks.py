@@ -3831,6 +3831,7 @@ class TasksMixin:
         attributes_refusal: str | None = None,
         expected_owner: TaskRecord | None = None,
         expected_outer_owner: TaskRecord | None = None,
+        recovery_current: Callable[[], bool] | None = None,
     ) -> bool:
         """Clear the exact chain; attribute refusal/failure commits with it.
 
@@ -3840,6 +3841,8 @@ class TasksMixin:
         """
         with self._task_owner_mutation(parent_id):
             current = self.get_task(parent_id)
+            if recovery_current is not None and not recovery_current():
+                return False
             if attributes_refusal is not None:
                 if (current is None or expected_owner is None
                         or RetryClaim.from_task(current) != RetryClaim.from_task(expected_owner)
@@ -3902,6 +3905,7 @@ class TasksMixin:
         uploaded_by: str = "orchestrator",
         attribute_targets: list[tuple[str, Any]] | None = None,
         attributes_actor_id: str | None = None,
+        recovery_current: Callable[[], bool] | None = None,
     ) -> bool | None:
         """Atomically update parent active_chain + insert next child +
         attachment links/audit in a single explicit transaction.
@@ -3922,7 +3926,8 @@ class TasksMixin:
             parent = self.get_task(parent_id)
             if (parent is None or parent.status != TaskStatus.IN_PROGRESS
                     or parent.block_kind != BlockKind.DELEGATED or parent.cancelled_at is not None
-                    or parent.active_chain != expected_active_chain_json):
+                    or parent.active_chain != expected_active_chain_json
+                    or recovery_current is not None and not recovery_current()):
                 self._conn.rollback()
                 return None
             attribute_values = (self._validate_decision_attributes(attribute_targets, attributes_actor_id)
@@ -5161,10 +5166,14 @@ class TasksMixin:
         """
         rows = self._conn.execute(
             """SELECT r.task_id, r.agent, r.recovery_session_id,
-                      r.accepted_result_id, t.status, t.parent_task_id
+                      r.accepted_result_id, t.status, t.parent_task_id, t.task_type,
+                      r.origin_session_id, r.provider_session_id, r.settled_at,
+                      p.current_session_id AS parent_sid, p.orchestration_step_count AS parent_step,
+                      p.active_chain AS parent_chain, p.active_fanout AS parent_fanout
                FROM task_completion_recoveries AS r
                JOIN task_results AS tr ON tr.id=r.accepted_result_id
                JOIN tasks AS t ON t.id=r.task_id
+               LEFT JOIN tasks AS p ON p.id=t.parent_task_id
                WHERE r.state='callback_consumed'
                  AND t.cancelled_at IS NULL
                  AND ((t.status=? AND t.task_type IN ('subtask', 'task'))

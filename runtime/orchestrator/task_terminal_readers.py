@@ -53,7 +53,7 @@ def _is_carrier(orch: "Orchestrator", parent: "TaskRecord") -> bool:
         return False
 
 
-def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
+def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord", *, manager: object = None) -> bool:
     """An unfinished chain or passive fan-out parent cannot run a session.
 
     `_is_carrier` is a parent predicate: a plain fan-out worker also has the
@@ -61,8 +61,8 @@ def _owns_passive_chain(orch: "Orchestrator", task: "TaskRecord") -> bool:
     Pipeline allocation atomically inserts the carrier and its first child.
     """
     from runtime.orchestrator.workflow_continuation import ready
-    if task.task_type == 'task' and ready(orch, task):
-        return False
+    if task.task_type == 'task':
+        return task.active_chain is not None and not ready(orch, task, manager=manager)
     return task.active_chain is not None or (
         _is_carrier(orch, task) and bool(orch._db.get_children(task.id))
     )
@@ -90,7 +90,7 @@ def _progress_passive_chain_owner(orch: "Orchestrator", task: "TaskRecord") -> b
     return True
 
 
-def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> bool:
+def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord", *, manager=None) -> bool:
     """After sibling evaluation, retain passive owners or handle terminal aborts.
 
     Re-read after chain progression: its snapshot may still contain the chain
@@ -108,7 +108,7 @@ def _passive_parent_wake_handled(orch: "Orchestrator", parent: "TaskRecord") -> 
         return True
     if current.active_chain is not None:
         from runtime.orchestrator.workflow_continuation import ordinary_children
-        children = ordinary_children(orch, current)
+        children = ordinary_children(orch, current, manager=manager)
         newest = children[-1] if children else None
         if (newest is None or newest.status not in TERMINAL_STATES
                 or newest.status == TaskStatus.COMPLETED):

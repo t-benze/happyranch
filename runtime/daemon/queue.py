@@ -12,13 +12,14 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future, ThreadPoolExecutor
 from collections import Counter
+from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Protocol
 
 if TYPE_CHECKING:
     from runtime.daemon.metrics import MetricsRegistry
@@ -66,6 +67,21 @@ class _NativeWork:
     owner: object = None
     abandoned: bool = False
     failures: list[BaseException] = field(default_factory=list)
+    overlap: tuple = field(default=(), repr=False)
+    invocation: Any = field(default=None, repr=False)
+    released: tuple | None = None
+    publication: _QueueItem | None = field(default=None, repr=False)
+    tick_returned: bool = True
+    selected: Any = field(default=None, repr=False)
+
+    def dispatch(self) -> None:
+        from runtime.orchestrator.task_pause import _queue_work
+
+        token = _queue_work.set(self)
+        try:
+            self.call("run_step", *self.item)()
+        finally:
+            _queue_work.reset(token)
 
     def call(self, method: str, *args: object) -> Callable[[], object]:
         callback = getattr(self.dispatcher, method)
@@ -104,7 +120,124 @@ class _TrackedAsyncQueue(asyncio.Queue[_QueueItem]):
             return item
 
 
-class _AttachmentNotificationQueue:
+_publication_owner: ContextVar[_Publication | None] = ContextVar('task_publication_owner', default=None)
+
+
+class _Publication:
+    """One rediscovery worker and all its actual loop callback returns."""
+
+    def __init__(self) -> None:
+        self.task_puts: list[Future] = []
+        self.deferred: list[tuple[TaskQueue, tuple[str, str]]] = []
+        self.unconfirmed: list[tuple[TaskQueue, tuple[str, str], _JoinObservation]] = []
+        self.returned = threading.Event()
+
+    def run(self, operation: Callable, *args: Any, **kwargs: Any) -> Any:
+        token = _publication_owner.set(self)
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            _publication_owner.reset(token)
+            self.returned.set()
+
+    @contextmanager
+    def track(self, org: OrgState) -> Iterator[None]:
+        task = asyncio.current_task()
+        if task is None or task not in org._runner_tasks:
+            raise RuntimeError('publication_owner_missing')
+        try:
+            yield
+        finally:
+            if not self.returned.is_set() or self.has_unretired_puts():
+                with org._native_task_lock:
+                    org._uncertain_publications.setdefault(task, []).append(self)
+
+    def _puts(self) -> tuple[Future, ...]:
+        return tuple(self.task_puts)
+
+    def has_unretired_puts(self) -> bool:
+        return any(not done.done() or done.cancelled() for done in self._puts())
+
+    def register(self, done: Future) -> None:
+        self.task_puts.append(done)
+        bounded = _native_publication_puts.get()
+        if bounded is not None:
+            bounded.append(done)
+
+    def send(self, loop: asyncio.AbstractEventLoop, action: Callable, deadline: float,
+             *, withdrawn: Callable | None = None) -> Any:
+        """Withdraw before entry, or observe the real synchronous effect.
+
+        Submission can enqueue AND raise. A withdrawn callback is inert but
+        still owes its own return, separately from the worker's refusal.
+        """
+        result, returned = Future(), Future()
+        self.register(returned)
+
+        def deliver() -> None:
+            try:
+                if not result.set_running_or_notify_cancel():
+                    if withdrawn is not None:
+                        withdrawn()
+                    return
+                try:
+                    value = action()
+                except BaseException as exc:
+                    result.set_exception(exc)
+                else:
+                    result.set_result(value)
+            finally:
+                returned.set_result(None)
+
+        try:
+            loop.call_soon_threadsafe(deliver)
+        except BaseException:
+            result.cancel()
+            raise
+        try:
+            returned.result(timeout=max(0, deadline - time.monotonic()))
+        except TimeoutError:
+            if result.cancel():
+                raise TimeoutError('task_queue_publication_timeout') from None
+            # Entry won. Its short synchronous action has the sole outcome.
+            returned.result()
+        return result.result()
+
+    async def join_puts(self) -> None:
+        # A failed earlier callback must not short circuit the rest. Never
+        # cancel a missing receipt to satisfy the close barrier.
+        callbacks = self._puts()
+        if not callbacks:
+            return
+        combined = asyncio.gather(*(asyncio.wrap_future(f) for f in callbacks), return_exceptions=True)
+        deadline = time.monotonic() + PUBLICATION_TIMEOUT_SECONDS
+        cancelled = None
+        while not combined.done():
+            try:
+                await asyncio.wait((combined,), timeout=max(0, deadline - time.monotonic()))
+                if not combined.done():
+                    raise TimeoutError('publication_return_unknown')
+            except asyncio.CancelledError as exc:
+                cancelled = cancelled or exc
+        results = combined.result()
+        if self.returned.is_set() and not self.has_unretired_puts():
+            for queue, key in self.deferred:
+                queue._release_bounded_enqueue(key)
+            self.deferred.clear()
+            for queue, key, observation in self.unconfirmed:
+                with queue._admission_lock:
+                    observation.uncertain -= 1
+                    if not observation.readers and not observation.uncertain:
+                        del queue._join_observations[key]
+            self.unconfirmed.clear()
+        if cancelled is not None:
+            raise cancelled
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+
+class _AttachmentNotificationQueue(_Publication):
     """Per-attachment adapter: native publisher, actual raw put on its loop.
 
     The native caller waits for the SAME synchronous put result before its
@@ -115,10 +248,13 @@ class _AttachmentNotificationQueue:
     """
 
     def __init__(self, queue: TaskQueue, loop: asyncio.AbstractEventLoop, thread_queue: Any) -> None:
+        super().__init__()
         self._queue = queue
         self._loop = loop
-        self.task_puts: list[Future] = []
         self.thread_queue = _AttachmentThreadQueue(thread_queue)
+
+    def join_queue(self) -> TaskQueue:
+        return self._queue
 
     def enqueue(self, *args: object, **kwargs: object) -> None:
         self._queue._publish_on_loop(
@@ -136,24 +272,8 @@ class _AttachmentNotificationQueue:
             publisher=publisher or (lambda: self.enqueue(slug, task_id, metadata=metadata)),
             _put_outcomes=lambda: tuple(self.task_puts[first_put:]))
 
-    def has_unretired_puts(self) -> bool:
-        return any(not done.done() or done.cancelled() for done in self._puts())
-
     def _puts(self) -> tuple[Future, ...]:
         return (*self.task_puts, *self.thread_queue.puts)
-
-    async def join_puts(self) -> None:
-        cancellation = None
-        for done in self._puts():
-            bridge = asyncio.wrap_future(done)
-            while not bridge.done():
-                try:
-                    await asyncio.shield(bridge)
-                except asyncio.CancelledError as exc:
-                    cancellation = cancellation or exc
-            bridge.result()
-        if cancellation is not None:
-            raise cancellation
 
 
 class _AttachmentThreadQueue:
@@ -177,13 +297,24 @@ class _AttachmentThreadQueue:
         return publish()
 
 
+@dataclass
+class _JoinObservation:
+    """Only retained across active discovery reads for this exact key."""
+
+    stamp: object = field(default_factory=object)
+    readers: int = 0
+    uncertain: int = 0
+
+
 class TaskQueue:
     """Wrapper around asyncio.Queue + a worker pool."""
 
     def __init__(self) -> None:
         self._admission_lock = threading.RLock()
         self._pending_counts: Counter[tuple[str, str]] = Counter()
+        self._pending_deliveries: Counter[tuple] = Counter()
         self._admission_reservations: set[tuple[str, str]] = set()
+        self._join_observations: dict[tuple[str, str], _JoinObservation] = {}
         # Native async redelivery needs an insertion receipt that
         # survives dequeue while its native generation acknowledgement runs.
         self._native_publication_puts: dict[tuple[str, str], bool] = {}
@@ -196,17 +327,303 @@ class TaskQueue:
         self._workers: AdmissionController | None = None
         self._stopping = False
         self._publication_loop: asyncio.AbstractEventLoop | None = None
+        # Leaf order: pending counts (loop mutations only), native work,
+        # attachment users. Native readers never take the pending-count
+        # lock. No database access, callbacks or awaits inside these leaves.
+        self._native_lock = threading.Lock()
         self._native_work: set[_NativeWork] = set()
+        # The single pump borrows a runner before taking a delivery. Its
+        # read pins both close barriers but is never an overlap producer.
+        self._scope_read: _NativeWork | None = None
         self._stop_task: asyncio.Task | None = None
         self._metrics_registry: MetricsRegistry | None = None  # set by daemon wiring
 
     def _record_dequeue(self, item: _QueueItem) -> None:
         key = item[0], item[1]
+        if observation := self._join_observations.get(key):
+            observation.stamp = object()
+        delivery = (item[2] or {}).get('ordinary_return')
+        if item[2] is None or delivery is not None:
+            marker = (*key, delivery.pending_key if delivery is not None else None)
+            self._pending_deliveries[marker] -= 1
+            if not self._pending_deliveries[marker]:
+                del self._pending_deliveries[marker]
         count = self._pending_counts[key]
         if count <= 1:
             self._pending_counts.pop(key, None)
         else:
             self._pending_counts[key] = count - 1
+
+    def ordinary_pending(self, slug: str, task_id: str, delivery: Any) -> bool:
+        """Pause requires a matching pending delivery, never just a reservation."""
+        with self._admission_lock:
+            return not self._stopping and self._pending_deliveries[
+                slug, task_id, delivery.pending_key] > 0
+
+    def untagged_pending(self, slug: str, task_id: str) -> bool:
+        """Existing workflow mail can coalesce even after new admission closes."""
+        with self._admission_lock:
+            return self._pending_deliveries[slug, task_id, None] > 0
+
+    def join_queue(self) -> TaskQueue:
+        return self
+
+    def _scope_uncertain(self) -> bool:
+        work = self._scope_read
+        return work is not None and (work.preparation is None or work.preparation.cancelled())
+
+    def retired_available(self, org: OrgState, keys: frozenset[str], budget: Any) -> bool:
+        """Order one original action against live registrations and stop.
+
+        A successful cut assigns this action its order. It conveys no
+        clearance for the next action, even on the same invocation.
+        """
+        from runtime.daemon.thread_runner import _InvocationWorker
+        from runtime.orchestrator.thread_move import ThreadPreparation
+
+        with self._native_lock, org._native_task_lock:
+            if (self._stopping or org._runner_admission_closed or org._startup_publication_held
+                    or org._uncertain_publications or self._scope_uncertain()
+                    or org.orchestrator._queue is not self):
+                return False
+            size = len(self._native_work) + len(org._native_task_users)
+            if size > budget.traversal_limit - budget.traversed:
+                return False
+            budget.work(size)
+            for work in self._native_work:
+                if type(work) is not _NativeWork or type(work.attachment) is not type(org):
+                    return False
+                slug, key, _ = work.item
+                if type(slug) is not str or not slug or type(key) is not str or not key:
+                    return False
+                if work.attachment is org:
+                    if slug != org.slug or key in keys or work not in org._native_task_users:
+                        return False
+                else:
+                    other = work.attachment
+                    if slug == org.slug or slug != other.slug or other.orchestrator._queue is not self:
+                        return False
+                    with other._native_task_lock:
+                        if (other._runner_admission_closed or other._startup_publication_held
+                                or work not in other._native_task_users):
+                            return False
+            for user in org._native_task_users:
+                if type(user) is _NativeWork:
+                    if user not in self._native_work or user.attachment is not org:
+                        return False
+                elif type(user) is _InvocationWorker and type(user.owner) is ThreadPreparation:
+                    owner = user.owner
+                    state = owner.state
+                    if (owner.admission is not org.orchestrator._team_moves.threads
+                            or owner.abort_control.admission is not owner.admission
+                            or state.org_slug != org.slug or user.key != owner.abort_control.key
+                            or user.key != (state.invocation_id, state.agent_id, state.thread_id,
+                                            state.session_id, state.preparation_id)
+                            or user.key[:3] != (owner.inv.id, owner.inv.agent_name, owner.inv.thread_id)):
+                        return False
+                else:
+                    # A dynamic attachment can still publish to this key.
+                    # An opaque pin or unconfirmed put is never an exemption.
+                    return False
+            return True
+
+    @contextmanager
+    def observe_join(self, slug: str, task_id: str) -> Iterator[tuple]:
+        # Begin before selection. Even a failed take followed by retirement
+        # and an identical replacement tuple invalidates the earlier read.
+        key = slug, task_id
+        with self._admission_lock:
+            observation = self._join_observations.setdefault(key, _JoinObservation())
+            observation.readers += 1
+            stamp = observation.stamp
+        try:
+            yield observation, stamp
+        finally:
+            with self._admission_lock:
+                observation.readers -= 1
+                if not observation.readers and not observation.uncertain:
+                    del self._join_observations[key]
+
+    def join_credit_current(self, org: OrgState, loop: asyncio.AbstractEventLoop, paid: dict) -> bool:
+        """Final veto after the provisional debt update, before commit.
+
+        The worker owns the root writer. Never wait here or perform a DB
+        operation while holding queue custody. A take permanently invalidates
+        the original stamp even if it failed before dispatch or was replaced.
+        """
+        if not self._admission_lock.acquire(blocking=False):
+            return False
+        try:
+            if (self._stopping or self._publication_loop is not loop or org.orchestrator._queue is not self
+                    or org._runner_admission_closed or org._startup_publication_held):
+                return False
+            for task_id, (_, (observation, token)) in paid.items():
+                key = org.slug, task_id
+                if (self._join_observations.get(key) is not observation or observation.stamp is not token
+                        or observation.uncertain or key in self._admission_reservations
+                        or self._scope_uncertain()
+                        or self._scope_read is not None and self._scope_read.item[:2] == key
+                        or not self._pending_deliveries[*key, None]):
+                    return False
+            return True
+        finally:
+            self._admission_lock.release()
+
+    def join_available(self, org: OrgState, task_id: str, budget: Any, *, reserved: bool) -> bool:
+        """Loop-only. Dequeue frees a slot, but never retires native work."""
+        if self._publication_loop is not asyncio.get_running_loop() or org.orchestrator._queue is not self:
+            return False
+        key = org.slug, task_id
+        if not self._admission_lock.acquire(blocking=False):
+            return False
+        try:
+            if (self._stopping or org._runner_admission_closed or org._startup_publication_held
+                    or self._scope_uncertain()
+                    or (key in self._admission_reservations) != reserved):
+                return False
+            if reserved:
+                if self._pending_counts[key]:
+                    return False
+            elif not self._pending_deliveries[*key, None]:
+                return False
+            # No copy, external call, wait or DB operation in this scan.
+            # Compare both registrations even after a failed worker's task_done.
+            size = len(self._native_work) + len(org._native_task_users)
+            if size > budget.traversal_limit - budget.traversed:
+                return False
+            budget.work(size)
+            for work in self._native_work:
+                if work.item[0] == org.slug and (work.attachment is not org
+                        or work not in org._native_task_users or work.item[1] == task_id):
+                    return False
+            return all(work in self._native_work and work.attachment is org and work.item[0] == org.slug
+                       for work in org._native_task_users)
+        finally:
+            self._admission_lock.release()
+
+    def publish_join(self, bridge: Any, task_id: str, observed: tuple, selected: Any,
+                     *, reserved: bool, verify: Callable) -> bool:
+        """Lend one paid action the serving gates, never a native lock.
+
+        The original worker repeats selection and routing. The loop grants
+        only an uncontended interval, then waits asynchronously for that
+        worker. Neither callback borrows a connection or requests a thread.
+        """
+        owner, loop = _publication_owner.get(), self._publication_loop
+        if owner is None or loop is None or not observed:
+            return False
+        org = bridge.org
+        authority, namespace, stamp = selected.authority
+        key = org.slug, task_id
+        observation, token = observed
+        deadline = min(selected.budget.deadline, time.monotonic() + PUBLICATION_TIMEOUT_SECONDS)
+        granted, retired = Future(), Future()
+        first = len(owner.task_puts)
+        owner.register(retired)
+
+        def remaining() -> float:
+            return max(0, deadline - time.monotonic())
+
+        def current() -> bool:
+            return (remaining() > 0 and observation.stamp is token and not observation.uncertain
+                    and org.workflow_authority is authority and org.db is bridge.db
+                    and org.db._workflow_continuation is selected.identity[0]
+                    and org.orchestrator._workflow_continuation is selected.identity[1] is bridge
+                    and org.orchestrator._queue is self and self._publication_loop is loop)
+
+        async def interval() -> None:
+            try:
+                async with AsyncExitStack() as gates:
+                    for gate in (authority._async_writer_lock, org.teams_lock, org.db_lock):
+                        # A released Lock can still have an earlier waiter.
+                        # Never queue behind a writer that might need this worker.
+                        if gate.locked() or getattr(gate, '_waiters', None):
+                            return
+                        await gates.enter_async_context(gate)
+                    if not current():
+                        return
+                    before = selected.budget.traversed
+                    if not self.join_available(org, task_id, selected.budget, reserved=reserved):
+                        return
+                    release = asyncio.Event()
+                    if not granted.set_running_or_notify_cancel():
+                        return
+                    granted.set_result((release, selected.budget.traversed - before))
+                    try:
+                        async with asyncio.timeout(remaining()):
+                            await release.wait()
+                    except TimeoutError:
+                        pass
+                    finally:
+                        release.set()
+            finally:
+                if not granted.done():
+                    granted.set_result(None)
+
+        def complete(task: asyncio.Task) -> None:
+            try:
+                task.result()
+            except BaseException as exc:
+                retired.set_exception(exc)
+            else:
+                retired.set_result(None)
+
+        def start() -> None:
+            if granted.cancelled():
+                retired.set_result(None)
+                return
+            loop.create_task(interval()).add_done_callback(complete)
+
+        def deliver() -> bool:
+            try:
+                if release.is_set() or not proof or not current():
+                    return False
+                # The local generation cannot authorize an effect. It can
+                # only veto the worker's proof across the final unlocked gap.
+                with authority.publication_current(namespace, stamp) as unchanged:
+                    if not unchanged or not self._admission_lock.acquire(blocking=False):
+                        return False
+                    try:
+                        if not current() or not self.join_available(org, task_id, proof.budget, reserved=reserved):
+                            return False
+                        if not current():
+                            return False
+                        if reserved:
+                            self.put_nowait(*key)
+                        return self.untagged_pending(*key)
+                    finally:
+                        self._admission_lock.release()
+            finally:
+                release.set()
+
+        try:
+            try:
+                loop.call_soon_threadsafe(start)
+                grant = granted.result(timeout=remaining())
+            except BaseException:
+                granted.cancel()
+                raise
+            if grant is None:
+                retired.result(timeout=remaining())
+                return False
+            release, charged = grant
+            proof = None
+            try:
+                proof = verify()
+                if proof:
+                    proof.budget.work(charged)
+            except BaseException:
+                proof = None
+                raise
+            finally:
+                delivered = owner.send(loop, deliver, deadline, withdrawn=release.set)
+                retired.result(timeout=remaining())
+            return delivered
+        finally:
+            if any(not done.done() or done.cancelled() for done in owner.task_puts[first:]):
+                with self._admission_lock:
+                    observation.uncertain += 1
+                    owner.unconfirmed.append((self, key, observation))
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Bind raw publication; DB-aware native publishers keep their own work."""
@@ -233,11 +650,80 @@ class TaskQueue:
                     "task queue is stopping; refusing %s/%s", slug, task_id,
                 )
                 return
-            self._queue.put_nowait((slug, task_id, metadata))
+            delivery = (metadata or {}).get('ordinary_return')
+            if delivery is not None and delivery.custody is not None:
+                # On the bound loop, no submit or retire can interleave
+                # this final check and put. close_admission also owns the
+                # pending-count lock. Never perform a DB read here.
+                if not delivery.custody.current(self):
+                    return
+            item = (slug, task_id, metadata)
+            self._queue.put_nowait(item)
+            if metadata is None:
+                from runtime.orchestrator.task_pause import _queue_work
+                publisher = _queue_work.get()
+                if (publisher is not None and publisher.invocation is None and publisher.item[0] == slug
+                        and publisher.item[1] != task_id and publisher in self._native_work):
+                    # A pre-reservation failure has no invocation release.
+                    # Keep the actual untagged put on its publishing lifetime.
+                    publisher.publication = item
             self._pending_counts[(slug, task_id)] += 1
+            if metadata is None or delivery is not None:
+                marker = delivery.pending_key if delivery is not None else None
+                self._pending_deliveries[slug, task_id, marker] += 1
             self._ready.set()
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
+
+    def publish_recovery(self, receipt_lock: Any, publish: Callable[[], bool]) -> bool:
+        """Enter the receipt fence on the bound loop, never wait inside it."""
+        return self.on_publication_loop(publish, receipt_lock)
+
+    def on_publication_loop(self, publish: Callable[[], bool], receipt_lock: Any = None) -> bool:
+        """Dispatch before taking any receipt, roster or DB lock."""
+        loop = self._publication_loop
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if loop is None:
+            return publish()
+        if current is loop:
+            if receipt_lock is None:
+                return publish()
+            if not receipt_lock.acquire(blocking=False):
+                return False
+            try:
+                return publish()
+            finally:
+                receipt_lock.release()
+        result = Future()
+
+        def deliver() -> None:
+            if result.cancelled():
+                return
+            if receipt_lock is not None and not receipt_lock.acquire(blocking=False):
+                loop.call_later(0.01, deliver)
+                return
+            try:
+                if result.set_running_or_notify_cancel():
+                    try:
+                        result.set_result(publish())
+                    except BaseException as exc:
+                        result.set_exception(exc)
+            finally:
+                if receipt_lock is not None:
+                    receipt_lock.release()
+
+        loop.call_soon_threadsafe(deliver)
+        try:
+            return result.result(timeout=PUBLICATION_TIMEOUT_SECONDS)
+        except TimeoutError:
+            if result.cancel():
+                return False
+            # Already entered the bounded synchronous effect. Its actual
+            # outcome, not cancellation of a waiter, retires this publication.
+            return result.result()
 
     def _publish_on_loop(
         self, loop: asyncio.AbstractEventLoop, publish: Callable[[], None],
@@ -250,6 +736,10 @@ class TaskQueue:
         is never held during the loop wait. Thus a DB writer can refuse a queued
         callback without releasing its claim reservation or allowing a late put.
         """
+        owner = _publication_owner.get()
+        if owner is not None:
+            owner.send(loop, publish, time.monotonic() + PUBLICATION_TIMEOUT_SECONDS)
+            return
         done: Future = Future()
         if outcomes is not None:
             outcomes.append(done)  # retain before even an uncertain submission
@@ -327,6 +817,8 @@ class TaskQueue:
             outcomes = (*native_puts, *(_put_outcomes() if _put_outcomes is not None else ()))
             if all(done.done() and not done.cancelled() for done in outcomes):
                 self._release_bounded_enqueue(key)
+            elif owner := _publication_owner.get():
+                owner.deferred.append((self, key))
 
     def _reserve_bounded_enqueue(self, slug: str, task_id: str, *, track_put: bool = False) -> bool:
         key = slug, task_id
@@ -395,11 +887,36 @@ class TaskQueue:
     async def _heartbeat(work: _NativeWork) -> None:
         """Keep attribution on the captured attachment until native return."""
         slug, task_id, _metadata = work.item
-        while True:
+        loop = asyncio.get_running_loop()
+
+        def tick(returned: threading.Event) -> None:
             try:
                 work.call("heartbeat", slug, task_id, work.owner)()
             except Exception:
                 logger.exception("heartbeat for %s/%s failed", slug, task_id)
+            finally:
+                returned.set()
+
+        while True:
+            returned = threading.Event()
+            work.tick_returned = False
+            try:
+                future = loop.run_in_executor(None, tick, returned)
+                cancellation = None
+                # Normal teardown also cancels this coroutine. Join the same
+                # native tick, without treating this as consumer abandonment.
+                while not future.done():
+                    try:
+                        await asyncio.shield(future)
+                    except asyncio.CancelledError as exc:
+                        cancellation = exc
+                future.result()
+                if cancellation is not None:
+                    raise cancellation
+            finally:
+                work.tick_returned = returned.is_set()
+                if not work.tick_returned:
+                    work.failures.append(RuntimeError("native_heartbeat_return_unknown"))
             await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
 
     @staticmethod
@@ -444,9 +961,16 @@ class TaskQueue:
         if attachment_reader is not None and attachment is None:
             return None
         work = _NativeWork(dispatcher, item, attachment, runner)
-        if attachment is not None and not attachment._acquire_native_task(work):
-            return None
-        with self._admission_lock:
+        with self._admission_lock, self._native_lock:
+            if self._stopping or attachment is not None and not attachment._acquire_native_task(work):
+                return None
+            if observation := self._join_observations.get((item[0], item[1])):
+                observation.stamp = object()
+            if attachment is not None and item[2] is None:
+                # The loop has not yielded since tracked removal. Keep the
+                # actual older lifetimes even if they retire before selection.
+                work.overlap = tuple(w for w in self._native_work
+                                     if w.attachment is attachment and w is not self._scope_read)
             self._native_work.add(work)
         work.task = asyncio.create_task(self._run_owned(work))
 
@@ -472,10 +996,10 @@ class TaskQueue:
                 return
             runner = work.runner
             admission = getattr(work.dispatcher, "task_admission_allowed", None)
-            if admission is not None and not work.call(
-                "task_admission_allowed", slug, task_id, metadata,
-            )():
-                return
+            if admission is not None:
+                allowed = loop.run_in_executor(runner, work.call("task_admission_allowed", slug, task_id, metadata))
+                if not await self._join_native(work, allowed) or work.abandoned or self._stopping:
+                    return
             if getattr(work.dispatcher, "worker_started", None) is not None:
                 work.preparation = loop.run_in_executor(
                     runner, work.call("worker_started", slug, task_id),
@@ -485,29 +1009,55 @@ class TaskQueue:
             # owner, without launching another native run during shutdown.
             if not self._stopping and not work.abandoned:
                 hb = asyncio.create_task(self._heartbeat(work))
+                if work.overlap and getattr(work.dispatcher, "select_join", None) is not None:
+                    selection = loop.run_in_executor(runner, work.call("select_join", task_id, work.overlap))
+                    work.selected = await self._join_native(work, selection)
+                    work.overlap = ()
+                    if work.selected is not None:
+                        if not work.selected.join_owner:
+                            return
+                        pending = work.selected.join_pending
+                        for producer, release in pending:
+                            if release is None and producer.publication is not work.item:
+                                return
+                            # Await only older deliveries. No thread or native
+                            # lock is held, including on the last free slot.
+                            await self._join_native(work, producer.task)
+                        if any(producer.failures or producer.released != release or not producer.tick_returned
+                               or producer.attachment is not work.attachment
+                               or release is None and (producer.publication is not work.item
+                                   or producer.invocation is not None or producer.run is None
+                                   or not producer.run.done() or producer.run.cancelled() or producer.run.exception())
+                               or producer in self._native_work or producer in work.attachment._native_task_users
+                               for producer, release in pending):
+                            raise RuntimeError("native_join_retirement_unconfirmed")
+                        work.selected.join_pending = ()
+                    if work.abandoned or self._stopping:
+                        return
                 # Reuse the proven worker through retirement. Long host waits
                 # cannot borrow the loop pool needed by replies.
                 submitting_run = True
-                work.run = loop.run_in_executor(
-                    runner, work.call("run_step", slug, task_id, metadata),
-                )
+                work.run = loop.run_in_executor(runner, work.dispatch)
                 submitting_run = False
                 await self._join_native(work, work.run)
         except BaseException as exc:
             work.failures.append(exc)
             logger.exception("native task %s/%s failed; retaining close barrier", slug, task_id)
         finally:
+            work.overlap = ()
             if hb is not None:
                 hb.cancel()
                 # Join teardown independently of repeated lifetime cancellation.
-                await self._join_native(work, asyncio.gather(hb, return_exceptions=True))
+                outcome, = await self._join_native(work, asyncio.gather(hb, return_exceptions=True))
+                if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
+                    work.failures.append(outcome)
             # A failed run still genuinely returned and can retire its owner;
             # cancellation of its future is NOT that proof. Retain failures
             # even when worker_finished succeeds; never infer settlement.
             returned = not submitting_run and (
                 work.run is None or (work.run.done() and not work.run.cancelled())
             )
-            if work.owner is not None and returned:
+            if work.owner is not None and returned and work.tick_returned:
                 try:
                     work.retirement = loop.run_in_executor(
                         runner, work.dispatcher.worker_finished, slug, task_id, work.owner,
@@ -517,9 +1067,9 @@ class TaskQueue:
                     work.failures.append(exc)
                     logger.exception("native retirement %s/%s failed; retaining close barrier", slug, task_id)
             if not work.failures:
-                if work.attachment is not None:
-                    work.attachment._release_native_task(work)
-                with self._admission_lock:
+                with self._admission_lock, self._native_lock:
+                    if work.attachment is not None:
+                        work.attachment._release_native_task(work)
                     self._native_work.remove(work)
                 self._queue.task_done()
             if self._metrics_registry is not None:
@@ -547,8 +1097,11 @@ class TaskQueue:
         slug, key, metadata = item
         attachment = dispatcher.task_attachment(slug)
         work = _NativeWork(dispatcher, item, attachment, runner, task=asyncio.current_task())
-        if attachment is None or not attachment._acquire_native_task(work):
-            return None
+        with self._admission_lock, self._native_lock:
+            if self._stopping or attachment is None or not attachment._acquire_native_task(work):
+                return None
+            self._scope_read = work
+            self._native_work.add(work)
         try:
             work.preparation = asyncio.get_running_loop().run_in_executor(
                 runner, partial(reader, slug, key, metadata, attachment=attachment))
@@ -561,11 +1114,11 @@ class TaskQueue:
             logger.warning("task scope unavailable for %s/%s", slug, key)
             result = None
         finally:
-            if work.preparation is None or work.preparation.cancelled():
-                with self._admission_lock:
-                    self._native_work.add(work)
-            else:
-                attachment._release_native_task(work)
+            if work.preparation is not None and not work.preparation.cancelled():
+                with self._admission_lock, self._native_lock:
+                    attachment._release_native_task(work)
+                    self._native_work.remove(work)
+                    self._scope_read = None
         if work.abandoned:
             raise asyncio.CancelledError
         return result if dispatcher.task_attachment(slug) is attachment else None
@@ -678,7 +1231,7 @@ class TaskQueue:
             } | {work.item[0] for work in self._native_work}
 
     def close_admission(self) -> None:
-        with self._admission_lock:
+        with self._admission_lock, self._native_lock:
             self._stopping = True
             if self._workers is not None:
                 self._workers.close_workers()

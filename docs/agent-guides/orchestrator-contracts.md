@@ -4467,6 +4467,77 @@ The orchestrator creates all children atomically and parks the parent in
 Once all children have terminal outcomes, the parent wakes once for the join.
 The orchestrator records `width`, `children_ids` and `context_markdown` in
 the `fanout_join` audit row for the owner’s prompt and clears `active_fanout`.
+The ordered prompt includes a failed child manager even when its current
+session ended without a report. A passive pipeline contributes its own
+failure context for an inner cancellation, a refused next leg or a
+rolled-back insertion. Its inner legs stay out of the sibling list.
+For a summary-only legacy manager, verify the native decision against
+the applied step before accepting escalation or supersede denial. A
+parser fallback cannot supply this proof. Preserve distinct manager
+and passive feedback failures when both appear in the same join.
+To verify a past join, reproduce the display from each child's latest
+task-wide result. A prior delegation can supply the displayed confidence
+after the next session fails without a POST. If the decision instead
+produced a later system feedback row, display its zero. Verify the
+[feedback and terminal evidence](contracts/task-orchestration.md#workflow-continuation-terminality-s6a)
+separately, including cancellation before the retry. Match the entire earlier
+batch, including any never-started siblings, before a repeated delegate
+or a new one-member chain can return.
+
+Check a retry against the allocations at lookup. A later child can take
+an unused ID and return before another matching delegation. Check each
+allocation against its own pre-insertion population. Recover the actual
+children from ordered reports, advance links and cancellation controls.
+A mismatch can end a planned chain early. Same-step retry feedback
+leaves no child and wakes a pending turn. An external task can save a
+delegation with a verdict before a failed exit. Only an absent decision
+column permits a strict legacy summary. Check storage and absence of
+application separately. Between rejections or rollback clears, match each
+worker wait to its own report, including any verdict. Only the fresh
+terminal disposition resolves the allocation. A silent exit and a
+self-block without jobs both end the chain on failure. Neither uses a
+preceding wait as the terminal report. Check each fanout against the
+ordered direct slots, including passive carriers, and its own join.
+The same terminal evidence must still hold when an earlier worker
+becomes history. Preserve refusal identities without inventing a
+session, distinguish preclaim refusal from consumed recovery and keep
+earlier waits separate. The latest wait may still supply a fanout
+display after a silent failure or cancellation. The same result can
+supply the verdict in a failed carrier's causal text. Confirm each
+review and the terminal control separately. Only the worker launches
+inside a passive slot. Date its owner's failure from the actual batch,
+failed leg, review and join when checking a later retry.
+
+Use the same launch evidence for a current failure, prior worker,
+stored proposal and dated retry target. Match an exact Codex reason
+only against the executor in that view's charged start. Keep the
+historical comparisons. Failure text alone establishes no owner.
+A completed worker with only a reserved assessment or a legacy
+delegation in its summary can still fail the chain's terminal check.
+Preserve the original wake without granting paid delivery.
+
+Check the exact parked owner on resume refusals. A winning terminal
+failure can leave a final park without a resume. Authenticate a manager
+doing worker work by its own policy binding and worker purpose.
+The reserved assessment supplies no action for a successor. Keep the
+[worker and wait checks](contracts/task-orchestration.md) in the same
+bounded read and repeat them at the next admission.
+
+Match each recovery to its own origin,
+acceptance and settlement. A blocked recovery parks with one report.
+Completion by a later ordinary session cannot settle the earlier episode.
+A nested first leg dates with its carrier in both historical walks,
+including outer insertions that postdate inner feedback. Keep the
+direct retry populations specific to each parent. For initial attachment
+feedback verify each
+marked pair on that task across the join. Plain feedback spends no
+opportunity. A rollback after a real advance retains its trigger.
+A manager park has no applied decision. Its original result, job list,
+resume outcomes and following start must agree. A delayed notification
+from an earlier verified wait can trigger the current resume. The current wait supplies the exact outcomes. A historical
+match confers no present retry right. Pause rechecks producer custody
+immediately before the ordinary claim. The claim rechecks job ownership
+and outcomes and supplies the resume receipt to the launch journal.
 
 ## Inline Delegation Chains
 
@@ -4487,7 +4558,10 @@ Then settings persist as optional additive JSON keys; omitted keys, legacy
 state and unset audits stay unchanged. Auto-advance stores the saved setting;
 the unchanged PR1 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
-See [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
+For a linked chain or fanout return, match the effective tuple to the
+predecessor and reconstruct both sibling queries before allocation.
+See [manager handoffs](contracts/task-orchestration.md#manager-model-and-effort-handoffs-thr-356)
+and [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
 
 A manager can declare a multi-leg workflow in one `delegate` decision using `NextStep.then` and optional per-leg `expect_verdict` gates. The orchestrator auto-advances to the next leg when a child terminates completed with a matching verdict. Since THR-211, auto-advance may also fire from a child whose completion report has durably landed while its task row still reads `in_progress` (the completion-status-lag window) — the recognition is session-safe and at-most-once, and the chain gate consumes the exact authenticated `(task_id, assigned_agent, current_session_id)` report so a newer unrelated row can never advance or clear the chain.
 
@@ -6113,8 +6187,24 @@ Actual non-hold refusals before durable preparation allow at most THREE consecut
 attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
-first safe cause; the latest three bounded payloads suffice without new schema or
-journal fields. Reconstruction/redelivery does not reset this count. A genuine
+first safe cause. For a pending ordinary worker or a manager returning on
+a child delivery, workflow event or completed native join, the writer checks up to three
+matching payloads before preparation, at debit and at conditional failure.
+Each read seeks the task in `idx_audit_log_task_id` and works backwards
+by audit ID. It can examine other actions on that task until it finds
+three launch boundaries or reaches the end of the task range. Capacity
+readback uses the same range and stops at the first match.
+An original join waiting for producer close and move release spends no
+attempt. For rediscovery require a successful worker join, matching
+capacity debit, readback and positive retirement. Neither native failure
+nor a manager or carrier outcome qualifies for that retry.
+Pause fences each writer without resetting the count. A third debit that
+outlives a lost failure stays spent on Resume. Only a fresh current owner
+can fail the task, without new pricing, preparation, launch or debit.
+A rival that already priced cannot borrow the winning receipt. Contradictory
+evidence authorizes neither launch nor failure. The separate parent reader
+checks the entire bounded child history, including the prefix before any
+saturated counts. Reconstruction and redelivery preserve this limit. A genuine
 positive-PID native launch callback records a zero-count boundary before fallible
 phase persistence. A reserved SID and memory telemetry never prove launch.
 

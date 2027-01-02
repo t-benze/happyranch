@@ -34,8 +34,13 @@ main/expected absolute path, foreign_keys=1, no attached schema, bounded main/te
 inventory, required task identity/parent lookup shape and exactly six audit columns.
 The audit grammar admits shipping declarations in any order with ordinary quoting;
 it requires INTEGER PRIMARY KEY AUTOINCREMENT id, TEXT NOT NULL task_id/agent/
-action/timestamp and nullable TEXT payload. Extra constraints/columns, audit
-triggers, unique/expression indexes and unknown partial predicates refuse. Plain
+action/timestamp and nullable TEXT payload. Extra constraints/columns,
+unique/expression indexes and unknown partial predicates refuse. Audit
+triggers are forbidden except as members of the exact complete org
+result-stage lookup. The installer validates all of its declarations,
+indexes, trigger bodies, targets and version together. Extra triggers,
+dependencies, missing guards and temp shadows refuse on both the source
+and target checks, including the compare-only source read. Plain
 BINARY column indexes and the shipping cleanup action predicate remain allowed.
 Complete unchanged workflow/Pause/move/naming validators run in that transaction;
 Pause/move absence is compatible. Naming objects remain closed to their pinned

@@ -28,8 +28,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 791 spellings include 129 full selectors, 1 conditional selector,
-15 on-demand selectors, 538 subsets and 108 aliases. Five additional classic
+The 799 spellings include 129 full selectors, 1 conditional selector,
+15 on-demand selectors, 546 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -898,7 +898,7 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 (
   usage_failed=0
   for py in 3.12 3.14; do
-    for name in successor ordinary_return ordinary_usage; do
+    for name in successor ordinary_return ordinary_usage ordinary_volume ordinary_validation ordinary_pages ordinary_collisions ordinary_failures ordinary_contention ordinary_mail ordinary_scale; do
       usage_rc=0
       WORKFLOW_SCHEMA_PYTHON="$py" bash scripts/test-workflow-schema-load.sh --sequential="$name" || usage_rc=$?
       printf 'WORKFLOW_SCHEMA_PYTHON=%s bash scripts/test-workflow-schema-load.sh --sequential=%s # exit %d\n' \
@@ -912,7 +912,7 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequenti
 )
 ```
 
-Use `--sequential=<name>` for any of the 43 selections below. The `all`
+Use `--sequential=<name>` for any of the 51 selections below. The `all`
 selection runs them in declaration order and emits one result per name.
 The old suite name and case IDs are retired without aliases.
 
@@ -944,7 +944,6 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight on both layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
-| ordinary_return | Check ordinary child return, intact and periodic continuation, and recovery after loss at dequeue. |
 | controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
@@ -954,7 +953,15 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
 | scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
-| ordinary_return | Ordinary delegated worker completion, parent wake and completion with and without prior sequential work, including private restart and periodic rediscovery. Checks task Usage for the ordinary worker. |
+| ordinary_return | Trace intact delivery and both loss cuts (drop after dequeue and failed dependency read) through periodic and single-boot recovery. Verify the committed claim and executor input before the callback, then distinguish done with retained cleanup uncertainty from escalation with positive release. Keep ordinary worker Usage and reopen controls. |
+| ordinary_volume | Check transactional backfill, native projection, raw invalidation, replacement and stale promotion. Compare indexed seeks and the physical oracle. Retain 7,417 and 8,593 stages with 65,536 bytes of child output through original delivery, dropped periodic and single-boot repair and idle reopen. Retain another 400 distinct 918-byte stages, a 64 KiB child summary and both together through the real claim. Check adjacent row exhaustion separately. Compare strict ordinary omission with the native reader at the last of 6,869 stage audits, including conflicting identities, malformed input, dispatch drift and budget exhaustion. Keep the volume through real admission for original delivery and periodic recovery. Run separately on both Python versions with and without `--pr2-classic`. |
+| ordinary_validation | Interrupt the startup SQL deadline, then finish background validation before wiring or after Pause discovery. Check that invalid or exhausted validation cannot publish the return. |
+| ordinary_pages | Isolate the periodic source and Pause publishers after each loss. Check tail recovery beyond 32 source keys and 32 Pause controls, including single boot. |
+| ordinary_collisions | Reverse the winners of competing manager deliveries before and after dequeue. Check stale work across Resume and a second delegation to the same worker. Commit a projected hit, dirty replacement or malformed payload after preparation. Verify writer refusal, rollback, near misses and reversed commit order. |
+| ordinary_scale | At 0, 4, 12 and 61 unrelated settled sources, keep the target first. Compare the ordinary control, intact escalation, and both losses through periodic and single-boot recovery. Keep each layout and runtime separate. The scale groups record statements, plans, materialized rows and text/blob bytes, native ledger charges and outer lock wait/hold for the dependency reads. For envelope and coding scan labels, match the statement fingerprint to the SQL and check the work behind the plan. The time groups omit those observers. Measure through the writer’s post-commit callback and identify the fixture gate before dequeue. A missed claim has no latency sample. |
+| ordinary_mail | Trace the membership query in the snapshot that distinguishes ordinary work from notifications and the drained control wake. Delay both kinds of old return across a new two-member Start. Check stale refusal, rollback of a nonempty delivery before commit, mail arriving after snapshot, explicit spending and the drained wake. |
+| ordinary_contention | Complete eight admission captures before dequeue or overlap the last snapshot with the first eligibility read, prepared child read or final writer. Check roster order and nesting, a real timeout, concurrent writer and other-org progress, bounded diagnostic volume, changed manager bytes at admission and healthy rediscovery. |
+| ordinary_failures | Exercise a nested fanout manager, consumed recovery and three pre-admission child refusals through the original, lost periodic and lost single-boot paths. Check refusal accounting before and after manager preparation, including loser predicates, lock order and retained uncertainty. Compare the next manager prompt with every direct child after a blocked callback or an executor failure without a result. Check intact delivery, a periodic sweep and one fresh boot. Exercise missing, invalid and over-depth retry links, the pending preview and fresh stored delivery, linked success, the 20-root boundary, changed ancestry at admission and the revision cap. Check a legacy summary-only delegate, a tagged spending delegate and an identical later delegation. Fail the initial attribute audit, verify rollback and refuse ambiguous children or damaged receipts at selection and admission. Check supersession, competing jobs, completion recovery, missing control, delayed first activity and tied or reversed worker clocks. Distinguish 256 active siblings, overflow at 257 and 262 settled siblings at eligibility and admission. Check tied ordering, retained joins, the child query plan, malformed and oversized rows, interruption and subsequent read health. At the spending delegate’s return, withhold or alter the writer’s preparation and move reservation. Verify the exact refusal without writes, then restore the initial attempt for one claim, applied decision and reopen. Cancel a sweep during a reserved put and check attachment ownership through native retirement. Delay each producer before journal close and before move release. |
 | ordinary_usage | Separate ordinary phases for thread dispatch, missing-callback recovery, Pause, consumer-only adoption and a false launch indication. |
 | successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Checks both completed visits and the retained engine-1 author, plus per-invocation task Usage on waits, replay, holds, cancellation, teardown and storage faults. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
@@ -967,6 +974,377 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | allocation_race | A concurrent ordinary SQLite writer allocates only after the workflow transaction. |
 | retained_ids | Old hash, carrier, first-task and visit IDs stay linked through full and scoped history. |
 | numbering | Atomic run numbers, replay, rollback, legacy rows, views, briefs, CLI and wake labels. |
+
+In `ordinary_failures`, check allocation audit order and attachment links
+on fanout and chain advances. Compare inherited, cleared and edited retry
+settings against the failed predecessor. Match both retry projections
+and their size checks to the population before allocation. Keep prior
+failures and their retiring edges, challenge inherited settings at
+both refusal writers and deny rediscovery after an original failure.
+Observe original manager input
+for native failures, manager children and passive carriers. Require the
+same early take through the last producer's retirement, including both
+sibling orders and the last available executor slot. Check the legacy
+binding range through terminal misses and exhaustion on both views.
+
+Use the same keeper for manager escalation, refused supersede and
+first- or second-turn failure without POST in both closing orders.
+Compare the prompt against the actual history, including default 80
+and the earlier delegation's 63. Cancel a pending first or advanced
+leg directly and inside a carrier. Separate attachment validation
+failure from a denied insert and rollback. Archive a future attribute
+before the first or later advance in both shapes. Check the older
+identical delegate at step four and reject an unresolved twin.
+Include prior unstarted cancellation, joined pipeline and exhausted
+worker retry. Check a repeated plain delivery and the separate one-leg
+chain with an empty or supplied expectation. Compare valid legacy JSON
+with parser fallback in both closing orders. Retire pending capacity
+refusals before cancellation and challenge both live registrations.
+Keep the parent's count and first cause independent.
+
+Carry cancelled and exhausted fanout members through the actual join
+at step four and a sole stop or matching plain child at step five.
+Damage or retain only the exhausted sibling in a mixed batch. Compare
+the saved and displayed join in both closing orders, including zero,
+the previous delegation's 63 and the absent result's 80. Reverse release
+and subscription when the manager closes last. Check the subsequent
+stop and direct feedback without another join.
+
+In `ordinary_failures`, check a child manager's bound 63 followed by a
+system zero, then either a new failed turn without a POST or cancellation
+before the retry. Compare the saved and rendered [80, 0] join and the
+direct children at both manager inputs. Require one join and clear,
+the original step-five claim and an idle reopen. Interleave a plain
+rejection between two marked corrections and challenge each marker,
+cost and timestamp separately. Include late direct feedback after a
+rolled-back advance. Move only the feedback audit before its delegate
+and verify that terminal proof still succeeds while pairing fails at
+selection, before preparation and inside the claim writer. Exercise
+both the tagged put and the untagged take. Change old producer custody
+separately at the refusal writers and preserve any committed debit.
+
+In the same table, exercise a self-link, a changing external target,
+the already-failed control and the first of two invalid fanout links.
+Check both aliases of one renamed definition against a single version
+cut and prove two independent rollbacks and clears. Run single waits
+with immediate and terminal notification and two disjoint waits. Change
+only the first outcome on both return paths at selection, preparation
+and claim. Observe the uncommitted park, rollback, duplicate hint and
+matching resume ID in the committed launch journal. A stale parent
+producer prevents entry to the DB claim. In the separate `job-loss`
+phase, one listed job changes inside the writer and the claim rolls back.
+Check the full parked task at selection and on both sides of the losing
+claim, accounting for the two timestamps from each observed queue heartbeat.
+
+In both the tagged return and the sole stop, let the next delegation
+allocate a missing retry target. Compare a still missing target and an
+already allocated passive carrier. Save an external result before exit 7.
+Keep the original terminal notice from A in flight until B parks, let
+it claim B alone and dispatch B's own notice before the next POST.
+Complete a plain delegation between two rollback clears. At selection,
+before preparation and inside the claim, independently substitute the
+wrong reason, a foreign result session, an unlisted terminal job or
+a different middle brief. Check the exact refusal and retained charges.
+Withhold the middle worker and the first trigger separately.
+
+Extend those same `ordinary_failures` histories on both return paths.
+In `retry-repeat`, the fourth turn's worker always returns on its original
+tag. The fifth turn delegates again and only its child varies. Check the
+sixth turn against `retry-repeat-missing` and `retry-repeat-carrier`.
+In `retry-proposal`, match the external delegation POST to its saved row
+and verify zero application after exit 7. In `middle-wait`, check the
+worker's park, job, atomic resume, input, completion and single parent
+wake between the two clears. Require the fifth turn in both cases.
+Check the saved and rendered confidence pair `[80, 0]` and one join.
+At each of the three cuts above, change only the earlier worker report,
+external result session or worker resume outcome. Verify refusal before
+any new launch, retained charges and exact restoration.
+
+Use the same two final paths for these optional callback fields.
+
+* `retry-chain` and `retry-chain-missing` cover the future worker ID
+  and continued absence. Require a matched one-leg clear and original
+  untagged 4→5 before a distinct worker returns for 5→6.
+* `retry-proposal-pass` saves PASS on the same self-delegation. Verify
+  exit 7 before consumption and no child, recovery or application.
+* `middle-wait-block`, `middle-expect` and `middle-expect-block` isolate
+  BLOCK on the wait, the one-leg expectation and both together. The
+  pointer survives park and resume. Only the fresh completion can clear
+  it. Require exactly the two surrounding rollback feedback pairs.
+
+Require one live claim before each manager POST, applied decisions
+through done and an idle reopen. At each cut change just the earlier
+worker's completion audit verdict, the saved proposal's session or the
+BLOCK wait's audit verdict. Check the specific veto and all prior
+effects. Keep the original tagged and verdict-free controls.
+
+Extend both paths through the original next turn in these histories.
+
+* `retry-tail` and `retry-tail-missing` clear on a mismatch despite the
+  plan. Compare `retry-cancel` before launch and `retry-advance` through
+  the linked successor. Require 4→5 and 5→6. In `retry-reject` and
+  `retry-advance-reject`, step five writes feedback with no child.
+  Check the pending 5→6 input and original 6→7 return. The combined
+  case allocates two, zero and one children and has 18 or 19 results.
+* Between two retry rejections compare `middle-tail` without a wait,
+  `middle-opposite` and `middle-no-tail` with opposite wait verdicts,
+  `middle-advance` and `middle-cancel`. In `middle-rollback` retain
+  the two distinct attribute rollbacks around the wait and mismatch.
+* `retry-legacy` and `retry-legacy-key` store PASS with a NULL decision
+  column. `retry-precedence` stores a structured delegate over a
+  conflicting summary. Require exit 7 without application and 4→5.
+* At selection, before preparation and inside claim, isolate a changed
+  terminal verdict, advance origin, cancellation rationale, system
+  confidence, foreign session or duplicate JSON key. Keep earlier
+  charges and the saved join intact. Require no new claim or launch.
+
+Keep both original paths for the following retained outcomes in
+`ordinary_failures`. Check the first join and rendered [80, 0], each
+subsequent claim before POST, applied done, release and idle reopen.
+
+* `w-refused`, `w-consumed` and `w-preclaim` require a tagged 4→5
+  followed by a different worker and 5→6. Check three retired refusals,
+  one recovery result with two reports, or an original session ending
+  before a recovery claim. Displace only the last refusal, retain its
+  producer or promise separately, change settlement or change the
+  started count.
+* `w-attachment` commits missing-reference feedback on turn five,
+  publishes pending 5→6 and returns through 6→7. `w-prefix` shifts
+  the join to 4→5, with marked corrections on turns three and six and
+  plain feedback on five. Require 7→8. After dispatch, independently
+  cross the first accepted session or repeat opportunity one. Check
+  each fault at selection, before staging and inside the fresh claim.
+
+* Compare `w-distinct` with `w-fail` and `w-block` on the same plan.
+  Separate a mismatch, a silent exit and a blocked report without jobs.
+  Check 4→5 then 5→6. In `y-fail` and `y-wait-fail`, the failed leg
+  belongs to the inner manager. Only the latter has a preceding wait.
+* In `w-archive` keep the trigger and the failed advance together.
+  In `w-initial` and `w-fanreject`, check the unallocated field or
+  first invalid child and the real pending 5→6.
+* `y-joined` has one join on each manager, a passive inner slot and
+  a final 4→5. `w-joined` and `w-parallel` have two joins on the
+  source and end at 6→7. Check the actual ordering even when totals
+  agree. Verify admission for the earlier rejected and parallel
+  proposals separately from their normalized reports.
+* In `w-wait` observe the actual park and publisher on a pre-existing
+  owned job. The publisher stops before enqueue. Once that worker
+  retires, supply its trigger and null cause once at the attached
+  consumer. Require a real resume receipt, journal, binding, jobs
+  input, stale session refusal and release. Count six source puts
+  and takes and seven claims and inputs. Only the intermediate 5→6
+  is controlled. Require the original unassisted 6→7. This case
+  cannot establish production delivery of the job wake.
+
+Check these additional histories on the same two original paths.
+
+* Compare `peer-wait` with `peer-silent` and `peer-post`. In
+  `w-joined-wait` check the later join and the earlier wait verdict.
+  Keep the silent exit and its release separate from the display.
+* In `w-nested`, `w-direct`, `w-present`, `w-absent` and `y-nested`,
+  compare the original lookup with the committed fanout. Check
+  both parents' retry reads and the actual carrier membership.
+* In `w-park-refused` check the resumed worker fingerprint before
+  the first tagged return and again in history. In `w-park-recovered`
+  bind the accepted wait and single report to the recovery that
+  parked. `w-park-late` exercises only database arbitration with the
+  actual worker identity. It establishes no late HTTP delivery.
+* In `w-late` and `w-rollback`, observe attachment loss and failed
+  insertion at the writer. Check the same closed prefix at the next
+  return. Contrast a displaced link in `retry-advance` and the
+  attribute feedback in `w-archive`.
+* In the silent-worker and retry cases, capture the dispatched synthetic
+  provider, handle, session and outcome. Compare historical and current
+  writers, mapped reasons, signed, missing and zero status, another
+  provider and a later roster change. Keep the first loss distinct
+  from a fixture assertion. Check stored copies and the next input.
+  Contrast zero POST, one unapplied proposal and a dated rejection.
+* For a cancelled plain child, distinguish a pending tag, a held take
+  and a refused take followed by settled discovery. For a stopped
+  chain or passive leg, follow the same original take across producer
+  retirement. For an exhausted recovered park, check the publishing
+  work itself. Check the live bound claim before POST, application,
+  release and idle reopen. Retained audit uncertainty stays visible.
+* In the scope cases, hold the pending read across a coverage change,
+  then check actual removal and both registrations. Compare disjoint
+  and same-key pins at pending match and release. In the capacity
+  cases, lose the receipt after accepted dispatch. Check the completed
+  future, retained capacity and a separate healthy retirement.
+
+* Compare `leg-wait`, `leg-empty` and `leg-silent` for the leg and
+  carrier reviews. In `peer-stop-wait` and `peer-stop`, check the
+  founder's cancellation and actual release before the sibling ends.
+* Compare `slot-retry` and `slot-retry-wait` with `slot-complete` and
+  `slot-missing`. Require the mismatch without allocation, pending
+  correction and later return. Preserve both retry query populations.
+* Compare `peer-two` and `direct-two` with `peer-three` and
+  `direct-three`. Require the real resume or the winning failure and
+  reread. Observe the request and subsequent retirement independently.
+* Compare `self-static` and `self-v2` with `self-static-plan`,
+  `self-v1-plan` and `self-v2-plan`. Check the binding, worker input,
+  admission and report. Observe the legacy insertion rollback and
+  the v2 wake before insertion at the live consumer.
+
+At selection, before preparation and in the claim writer, isolate
+the terminal disposition, paired cause, slot order, applied child or
+resume outcome. Separately contradict just the inner manager's third
+marker and add a physical conflict for the parallel result alone.
+Exercise the append-only attempt in savepoints and the losing claim
+transaction. At selection and before staging, commit a result-keyed
+stage from a WAL peer, then restore that row and its projection.
+Keep the current decision intact. Require the targeted veto, retained
+prior effects and a fresh read after restoration or rollback.
+
+For cross-version checks use the same private child procedure below,
+with `--sequential=ordinary_failures` and the phase suffix
+`:none:done:direct-terminal:sole-stop+wait-again`. Use the current
+keeper and selector in both roots. In each pair, run the first phase
+on production from `d8b8b29fbb7dbd9196a7ac240a266a3127e4f957` and
+the remaining phases on the candidate. Use a fresh private home for
+each group, close each process before starting the next and verify
+the source hashes, database identity and committed rows.
+
+* Run `old-join` then `read-join`. Check ordinary eligibility against
+  the saved join with the last IDs retained. Substitute the first list,
+  then a different serialization of the last list. Require refusal in
+  each case and restore the exact bytes between checks. Publish no wake.
+* Run `park-b`, `resume-b` and `reopen`. Close the old owner with
+  B parked and one job running. On the new attachment, without a
+  startup sweep, finish that job and notify once. Require B alone on
+  the next input, both wait fields cleared, the original parent return
+  and no replay on reopen.
+
+Hold an unrelated queue reservation across selection, revalidation,
+preparation, claim and the two refusal writers separately. Exercise the
+actual tagged callback and a change to old custody alone before staging.
+Check a bound thread worker, another attachment with the same local ID,
+live retries, one-sided registration, lost readback and stop after a
+clean observation. Record the initial price and reservation separately
+from ordinal zero, claim and launch upgrades and shrinking saves.
+
+Exercise whole-map attribute drift on direct and passive advances.
+Bracket actual validation and rollback with definition edits. Compare
+the ordered exception to the winning clear and require one possible
+history for every field. Check configuration and version seeks through
+their terminal misses. Preserve post-clear and post-selection edits.
+Challenge the stored evidence at selection, preparation, claim and both
+refusal writers. Require the original claim before POST, applied result
+and idle reopen, or the precise refusal without paid rediscovery.
+On a charged escalation, verify that the manager POST precedes the
+debit and that startup records the matching refusal stage and receipt
+before the recovered child's handoff is denied.
+
+For zero and sparse carrier advances, compare the actual task-index
+seek, task boundary and terminal miss against the same-task stream.
+Check interrupted final probes, cursor closure and restored outer
+metering on both layouts and frozen runtimes. Preserve the separate
+cross-task result-stage conflict cases.
+
+In `ordinary_contention`, observe the actual paid put and pending match
+separately from release acknowledgement. Race the supported writers
+and tracked removal. Check both task and attachment custody on missing
+callback return. In `ordinary_validation`, require both charged sources
+past page one to reach the manager on one boot in either discovery
+order and with late readiness. Allow no later sweep before the claims.
+
+In `ordinary_failures`, distinguish admission from a later first set and
+clear, including a same-actor edit. Check live and startup recovery through
+the next chain leg, rollback and conditional clear, both fanout orders,
+stale owners and pre-claim refusal on the original SID. On a plain
+recovered-child boot, let cleanup publish the original after the repair
+leaves the queue. Require one manager claim and native retirement of
+the late original without another effect. Observe native retirement
+independently from queue acknowledgement. Check both unread
+mail and drained controls at refusal debit and failure, including held
+takes, real Resume, competing pricing and no fourth preparation. An
+unread second page takes priority even with a consumption receipt. The
+retained-error case checks refused drain and close inside the disposable
+child and verifies external resource release after exit.
+
+Exercise both cleanup and validation orders, their race and wiring before
+or after validation for recovered then and fanout joins. Check the exact
+owned job set, lost settlement, failed drain, displaced owners and the
+two unavailable validation outcomes. Interleave dispatcher heartbeats
+before advance and before the actual put, including after the final
+recovered leg clears. Check stale policy at each writer and displaced
+post-commit owners on the bound loop. The `ordinary_usage` resume case
+also checks a heartbeat on the legacy path and an idle reopen.
+
+For each completed join without mail, lose the first wake before
+submission and check that discovery cannot invent it. Exercise pure
+capacity refusal, failed readback and unclosed preparation. Compare the
+same charge before and after worker retirement. Restore capacity for
+the sweep alone and separately for direct Resume. Observe the actual
+untagged pending item, matching generation acknowledgement, fresh
+manager claim and applied result. Include the lost failure after debit
+three, where no further preparation or price is permitted. Challenge
+the current payment with an earlier wait debit and with a report after
+the charge. Distinguish the original consumed-child publisher from
+discovery during one wired boot, before and after tracked removal.
+The recovered final leg and last fanout member can publish or coalesce.
+An earlier leg after clear must leave the paid delivery as the only put.
+Complete that delivery before the independent idle reopen.
+Race two spent workers and, separately, a rival priced before the
+third debit. Require a single conditional failure. For an unclosed
+preparation that loses to Pause, check the retained journal on reopen.
+The retained-error checks include the actual failed worker and an
+external lock check after that private child exits.
+
+**Refusal query plans.** In the intact `refused-child` and
+`manager-capacity` cases, inspect the actual allowance, debit, readback
+and failure queries. Add launch records for other tasks on both sides
+of the target key and interleave other actions on the target task.
+Compare returned records with the committed history on a second
+connection. Use the captured SQL and bindings with `EXPLAIN QUERY PLAN`
+and `EXPLAIN` to check the reverse task seek and stop, the action
+comparison and the limit on matches. Start with an absent task key for
+the worker. Derive the number of task rows visited from the row order
+and the program, separately from the index boundary probe. The payload count alone
+does not measure the rows examined.
+
+**Cross-version refusal history.** Use the private child procedure below
+with `--sequential=ordinary_failures` and the current keeper, child and
+selector input for both processes. In a separate private source root
+use production from `364e3ae494929de0c9e1ba4eddd913721dab9404` for
+`lose:periodic:escalate:saturated-child`. Its actual third failure loses
+to Pause and its fourth refusal after Resume produces counts 1, 2, 3, 3.
+After close, run `periodic:periodic:escalate:saturated-child`, then
+`reopen:periodic:escalate:saturated-child` on current source in that same
+home. Independently repeat with `boot` replacing each `periodic` field.
+Keep the two production trees off each other's import paths and verify the
+printed file digests against each tree. Check both layouts and interpreters.
+Require the unchanged file identity and receipt bytes, prefix vetoes with
+an identical suffix at both gates, one manager claim before POST, applied
+escalation and idle reopen. Periodic delivery must have no earlier startup
+publication. The boot arm gets one wired sweep without periodic rescue.
+
+**Cross-version ordinary volume.** The normal `ordinary_volume` selector
+starts all three `physical` phases on current source. For an upgrade check,
+use the same child from `scripts/workflow_ordinary_return_cases.py::run_cases`
+and its private environment. Run these phases as separate processes, in
+order, with the same fresh 0700 home and layout for each group.
+
+| Phase argument | Working directory |
+| --- | --- |
+| `lose:drop:done:physical-old-X` | Verified pre-lookup source with the ordinary return keeper |
+| `boot:drop:done:physical-old-X` | Current source |
+| `reopen:drop:done:physical-old-X` | Current source |
+
+Use the absolute frozen interpreter for each process. Pass `-c`, the keeper’s
+`child` string, the phase argument, the absolute home, optional
+`--pr2-classic` and `--sequential=ordinary_volume`. Feed the Python here-document
+from `scripts/test-workflow-schema-load.sh` on stdin. Check the child and
+here-document match between versions and verify each printed source path.
+Keep the old package out of the current interpreter’s search path. The
+losing child drains without claiming. Before the first install, boot adds
+the conflicting raw row and unrelated rows to that very file. Check the
+unchanged backfill and a discovery veto with no put or claim, then a single
+step 3 → 4 after removing only the hit. Reopen must stay idle. Record every
+exit and remove the private home even on failure.
+
+Repeat with `X` replaced in all three arguments by each other key in
+`_physical_seed`’s `bad` table, including the `raw_only` additions. Run each
+group with both layouts on 3.12 and 3.14.
 
 Retain the ordinary focused keepers on **both** Python versions:
 `--start2=all`, `--setup-admission=all`, `--generic-abi=all`, `--s8a=all`,
@@ -6287,6 +6665,10 @@ and the same command with `3.14`, or `--s6a=CASE`. Cases are
 `fanout_metadata_refused` (23 cases total). The fanout cases use the real native
 serializer, retain the unfinished-sibling barrier, publish one parent wake,
 and refuse malformed/oversize metadata without an empty join fallback.
+The control binding case also verifies the saved report and delegated
+preview before publication. It checks roster order, contention, changed
+manager and team, mismatched session and result, handled notices, cursor
+retention and reconsideration after restoration.
 The manager case covers structured and legacy-summary
 delegate/fanout/parallel callbacks behind two-manager fanout and manager then-leg
 barriers, followed by genuine final done and once-only continuation publication.

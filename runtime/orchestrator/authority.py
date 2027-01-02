@@ -1953,10 +1953,10 @@ COMMIT;
 """
 
 
-_release_schema_digest_cache: dict[tuple[str, str, int, bool, bool, bool, bool, bool], str] | None = None
+_release_schema_digest_cache: dict[tuple[str, str, int, bool, bool, bool, bool, bool, bool], str] | None = None
 
 
-def _release_schema_digest(layout: str = "F", history: str = "fresh", naming_version: int = 0, *, pause_layout: bool = False, team_move_layout: bool = False, coding_extension: bool = False, owner_indexed: bool = False, owner_marked: bool = False) -> str:
+def _release_schema_digest(layout: str = "F", history: str = "fresh", naming_version: int = 0, *, pause_layout: bool = False, team_move_layout: bool = False, coding_extension: bool = False, owner_indexed: bool = False, owner_marked: bool = False, stage_lookup: bool = False) -> str:
     """Digest of the complete release-pinned org-database schema surface.
 
     Independent fresh or pinned whole-historical inputs run the actual current
@@ -1964,39 +1964,39 @@ def _release_schema_digest(layout: str = "F", history: str = "fresh", naming_ver
     hashing every SQL object. No candidate schema is used as an input. No
     persistent generic or runtime-audit database is changed. Cache identity
     includes layout, source history, naming version, pause layout, inert team-move
-    layout, coding extension, complete owner-index and task-mark variants;
+    layout, coding extension, complete owner-index, task-mark and stage-lookup variants;
     unavailable construction fails closed.
     """
     # Legacy admission must reject workflow-only histories BEFORE shared cache.
     if (layout not in ("F", "E", "G", "H", "I", "J") or history not in _RELEASE_REFERENCE_HISTORIES
             or type(naming_version) is not int or naming_version not in (0, 1, 2)
-            or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool):
+            or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool or type(stage_lookup) is not bool):
         return "unavailable"
     return _build_release_schema_digest(layout, history, naming_version,
-        pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked)
+        pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked, stage_lookup=stage_lookup)
 
 
-def _workflow_release_schema_digest(layout: str = "F", history: str = "fresh", naming_version: int = 0, *, pause_layout: bool = False, team_move_layout: bool = False, coding_extension: bool = False, owner_indexed: bool = False, owner_marked: bool = False) -> str:
+def _workflow_release_schema_digest(layout: str = "F", history: str = "fresh", naming_version: int = 0, *, pause_layout: bool = False, team_move_layout: bool = False, coding_extension: bool = False, owner_indexed: bool = False, owner_marked: bool = False, stage_lookup: bool = False) -> str:
     """Whole workflow references; legacy authority retains its four histories."""
     if history in _RELEASE_REFERENCE_HISTORIES:
         return _release_schema_digest(layout, history, naming_version,
-            pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked)
+            pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked, stage_lookup=stage_lookup)
     if (layout not in ("F", "E", "G", "H", "I", "J") or history not in _WORKFLOW_RELEASE_REFERENCE_HISTORIES
             or type(naming_version) is not int or naming_version not in (0, 1, 2)
-            or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool):
+            or type(coding_extension) is not bool or type(owner_indexed) is not bool or type(owner_marked) is not bool or type(stage_lookup) is not bool):
         return "unavailable"
     return _build_release_schema_digest(layout, history, naming_version,
-        pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked)
+        pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding_extension, owner_indexed=owner_indexed, owner_marked=owner_marked, stage_lookup=stage_lookup)
 
 
-def _build_release_schema_digest(layout: str, history: str, naming_version: int, *, pause_layout: bool, team_move_layout: bool, coding_extension: bool, owner_indexed: bool = False, owner_marked: bool = False) -> str:
+def _build_release_schema_digest(layout: str, history: str, naming_version: int, *, pause_layout: bool, team_move_layout: bool, coding_extension: bool, owner_indexed: bool = False, owner_marked: bool = False, stage_lookup: bool = False) -> str:
     """Shared disposable lifetime, entered only after family-specific admission."""
     global _release_schema_digest_cache
-    if type(owner_indexed) is not bool or type(owner_marked) is not bool:
+    if type(owner_indexed) is not bool or type(owner_marked) is not bool or type(stage_lookup) is not bool:
         return "unavailable"
     if _release_schema_digest_cache is None:
         _release_schema_digest_cache = {}
-    key = (layout, history, naming_version, pause_layout, team_move_layout, coding_extension, owner_indexed, owner_marked)
+    key = (layout, history, naming_version, pause_layout, team_move_layout, coding_extension, owner_indexed, owner_marked, stage_lookup)
     if key in _release_schema_digest_cache:
         return _release_schema_digest_cache[key]
     try:
@@ -2088,6 +2088,8 @@ def _build_release_schema_digest(layout: str, history: str, naming_version: int,
                 from runtime.infrastructure.thread_message_operations import install_send_schema
                 install_thread_file_schema(fresh)
                 install_send_schema(fresh)
+                if stage_lookup:
+                    fresh.install_stage_lookup()
                 _release_schema_digest_cache[key] = _live_schema_digest(fresh)
             finally:
                 fresh.close()
@@ -3508,7 +3510,9 @@ def _server_evidence(
             owner_indexed = bool(_owner_indexes_present(conn))
             from runtime.infrastructure.workflow_task_ownership import ownership_storage_present
             owner_marked = ownership_storage_present(conn)
-        references = tuple(_release_schema_digest(layout, history, names, pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding is not None, owner_indexed=owner_indexed, owner_marked=owner_marked) for history in _RELEASE_REFERENCE_HISTORIES)
+            from runtime.infrastructure.db.stage_lookup import installed
+            stage_lookup = installed(conn)
+        references = tuple(_release_schema_digest(layout, history, names, pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding is not None, owner_indexed=owner_indexed, owner_marked=owner_marked, stage_lookup=stage_lookup) for history in _RELEASE_REFERENCE_HISTORIES)
         reference = live_schema_digest if 'unavailable' not in references and live_schema_digest in references else 'unavailable'
     except Exception as exc:
         from runtime.workflows._read_exhaustion import exhausted

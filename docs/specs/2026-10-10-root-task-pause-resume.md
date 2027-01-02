@@ -24,6 +24,26 @@ refuse root_task_required and identify their actual root. Unknown tasks are404;
 terminal roots refuse task_terminal. Generation overflow, invalid control or
 journal evidence refuses pause_control_unavailable.
 
+When a wait-set initiator has a completed ordinary delegation, Resume uses
+the same delivery proof as periodic rediscovery. A pending ordinary item
+covers the return only for the matching attachment, dispatch, manager and
+generation. A reservation, stale pending hint or refused put leaves release
+intent set. A workflow event needs its own untagged pending publication.
+The consumer rechecks eligibility and the current generation at admission.
+
+For a completed native join with a proven capacity debit, recheck the
+current obligation and custody through publication. An accepting queue
+with an actual untagged pending item can cover it. A live or failed
+worker, uncertain proof or incompatible item leaves the release due.
+The old discovery pass cannot acknowledge a later generation after
+another Pause and Resume.
+
+For a nested wait-set source the enclosing root owns the generation.
+The source keeps its own manager, session, decision and child. Both the
+original handoff and discovery recheck the live ancestry and actual
+root control. A hold or generation change also fences refusal accounting
+for an earlier ordinary return.
+
 An accepted Resume immediately rediscovers that root after the control COMMIT,
 using the same bounded per-root owner publishers and eligibility checks as the
 periodic sweep. Release intent is cleared only after complete inspection and
@@ -363,8 +383,20 @@ Actual non-hold refusals before durable preparation allow at most THREE consecut
 attempts for the same logical task continuation. Existing audit rows
 `task_native_launch_boundary` retain the original fingerprint/owner/agent/generation
 key, actual reserved SID, invocation and attempt identities, cumulative count and
-first safe cause; the latest three bounded payloads suffice without new schema or
-journal fields. Reconstruction/redelivery does not reset this count. A genuine
+first safe cause. For a pending ordinary worker or a manager returning on
+a child delivery, workflow event or completed native join, the writer checks up to three
+matching payloads before preparation, at debit and at conditional failure.
+Each read seeks the task in `idx_audit_log_task_id` and works backwards
+by audit ID. It can examine other actions on that task until it finds
+three launch boundaries or reaches the end of the task range. Capacity
+readback uses the same range and stops at the first match.
+Pause fences each writer without resetting the count. A third debit that
+outlives a lost failure stays spent on Resume. Only a fresh current owner
+can fail the task, without new pricing, preparation, launch or debit.
+A rival that already priced cannot borrow the winning receipt. Contradictory
+evidence authorizes neither launch nor failure. The separate parent reader
+checks the entire bounded child history, including the prefix before any
+saturated counts. Reconstruction and redelivery preserve this limit. A genuine
 positive-PID native launch callback records a zero-count boundary before fallible
 phase persistence. A reserved SID and memory telemetry never prove launch.
 

@@ -126,7 +126,8 @@ SEQUENTIAL_CASES = (
     'setup_procedure', 'launch', 'render', 'scratch', 'rediscovery',
     'successor', 'stale_queue', 'launch_refusals', 'never_launched', 'close_scope',
     'parser_budget', 'final_policy', 'allocation', 'allocation_race', 'retained_ids',
-    'numbering', 'ordinary_return', 'ordinary_usage',
+    'numbering', 'ordinary_return', 'ordinary_usage', 'ordinary_volume', 'ordinary_validation', 'ordinary_pages',
+    'ordinary_collisions', 'ordinary_failures', 'ordinary_contention', 'ordinary_mail', 'ordinary_scale',
 )
 pin_history_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
@@ -6948,6 +6949,102 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     def s6queue(f):
         return [item[1] for item in f.queue._queue._queue]
 
+    def s6_result_and_preview(f, row, report, delivered):
+        """Read the real saved control and its delegated preview before publication."""
+        from runtime.orchestrator import canonical_roster as roster
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        bridge = f.db._workflow_continuation
+        task = f.db.get_task(f.source.id)
+        assert (task.status, task.block_kind) == ('in_progress', 'delegated')
+        before = s5snap(f), s6queue(f)
+        def saved():
+            return bridge.admitted_result(task, row['id'], report)
+        def preview():
+            return json.loads(bridge.prompt_context(task).splitlines()[-1])['page']
+        # Observe the actual first acquisition. Reentrant file reads under
+        # the same uninterrupted roster are safe even within the DB view.
+        actual = roster.canonical_roster
+        depth = 0
+        acquisitions = []
+        @contextmanager
+        def traced(root, **kwargs):
+            nonlocal depth
+            assert root == f.root
+            if not depth:
+                acquisitions.append((label, f.db._lock._is_owned()))
+            with actual(root, **kwargs):
+                depth += 1
+                try:
+                    yield
+                finally:
+                    depth -= 1
+        with patch.object(roster, 'canonical_roster', traced):
+            label = 'saved'
+            assert saved()
+            label = 'preview'
+            page = preview()
+        assert page['cursor'] == delivered
+        assert [n['notification_id'] for n in page['notifications']] == ([delivered] if pr2_classic else [])
+        assert not bridge.admitted_result(task.model_copy(update={'current_session_id': 'stale'}), row['id'], report)
+        assert not bridge.admitted_result(task, row['id'] + 1, report)
+        assert not bridge.admitted_result(task, row['id'], report.model_copy(update={'output_summary': 'changed'}))
+        def refused():
+            assert not saved()
+            owner = f.org.orchestrator._workflow_continuation
+            with patch.object(owner, 'publish_result', wraps=owner.publish_result) as published:
+                _consume_completion_report(f.org.orchestrator, task.id, report, result_row_id=row['id'])
+                published.assert_not_called()
+            if not pr2_classic:
+                try:
+                    preview()
+                except HistoryRefusal as error:
+                    assert error.code == 'initiator_agent_unavailable'
+                else:
+                    raise AssertionError('unavailable manager received a delegated preview')
+            assert (s5snap(f), s6queue(f)) == before
+        with patch.object(f.org.teams, 'executable_manager_for_team', return_value='s3_other_manager'):
+            refused()
+        agent = f.root / 'org/agents' / (task.assigned_agent + '.md')
+        original = agent.read_bytes()
+        try:
+            agent.write_text(render_agent_text(replace(f.agents[task.assigned_agent], team='other')))
+            refused()
+        finally:
+            agent.write_bytes(original)
+        print('S6a saved/preview valid and refused. First roster under DB:', acquisitions, flush=True)
+        assert {name for name, _ in acquisitions} == {'saved', 'preview'}
+        assert not any(owned for _, owned in acquisitions), acquisitions
+        # Hold the real roster on another thread. The contender must
+        # defer without retaining the DB while the owner needs it.
+        from threading import Event, Thread
+        acquired, waiting, released = Event(), Event(), Event()
+        progress = []
+        def holder():
+            with actual(f.root):
+                acquired.set()
+                if waiting.wait(5):
+                    progress.append(f.db.get_task(task.id).current_session_id)
+                released.wait(5)
+        @contextmanager
+        def contention(root, **kwargs):
+            assert not f.db._lock._is_owned(), 'first roster wait under DB'
+            waiting.set()
+            with actual(root, **kwargs):
+                yield
+        worker = Thread(target=holder)
+        worker.start()
+        try:
+            assert acquired.wait(5)
+            with patch.object(roster, 'canonical_roster', contention):
+                refused()
+            assert progress == [task.current_session_id]
+        finally:
+            released.set()
+            worker.join(5)
+            assert not worker.is_alive()
+        assert saved() and preview() == page and (s5snap(f), s6queue(f)) == before
+        print('S6a saved/preview contention and authority changes refused, restored', flush=True)
+
     def s6sid(f, sid):
         f.conn.execute("UPDATE tasks SET current_session_id=?,block_kind=NULL WHERE id=?", (sid, f.source.id))
         f.conn.commit()
@@ -7321,8 +7418,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 attempt = f.db.get_authority_policy_v2_attempt_for_result(row['id'])
                 assert attempt is not None and attempt.result_id == row['id']
                 report = completion_report_from_result_row(f.source.id, row, fallback_agent=f.source.assigned_agent)
+                s6_result_and_preview(f, row, report, value['consume_notifications'][0])
                 unchanged = s5snap(f)
-                _consume_completion_report(f.org.orchestrator, f.source.id, report, result_row_id=row['id'])
+                publisher = f.org.orchestrator._workflow_continuation
+                with patch.object(publisher, 'publish_result', wraps=publisher.publish_result) as published:
+                    _consume_completion_report(f.org.orchestrator, f.source.id, report, result_row_id=row['id'])
+                    published.assert_called_once_with(row['id'], f.source.id)
                 assert s5snap(f) == unchanged and s6queue(f) == [], 'consumer replayed effects or released parent'
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 1
                 before = s5snap(f)
@@ -17591,10 +17692,13 @@ with guardian_test_scope():
     if sequential_case:
         for case in SEQUENTIAL_CASES:
             if sequential_case in ('all',case):
-                if case in ('ordinary_return', 'ordinary_usage'):
+                if case in ('ordinary_return', 'ordinary_usage', 'ordinary_volume', 'ordinary_validation',
+                            'ordinary_pages', 'ordinary_collisions', 'ordinary_failures', 'ordinary_contention', 'ordinary_mail', 'ordinary_scale'):
                     from scripts.workflow_ordinary_return_cases import run_cases
                     with patch('runtime.org_secrets.store.OSKeyring.read',return_value=bytes(32)):
-                        run_cases(globals(), usage=case == 'ordinary_usage')
+                        run_cases(globals(), usage=case == 'ordinary_usage', volume=case == 'ordinary_volume',
+                                  opportunity=case if case in ('ordinary_validation', 'ordinary_pages',
+                                                               'ordinary_collisions', 'ordinary_failures', 'ordinary_contention', 'ordinary_mail', 'ordinary_scale') else '')
                 elif case == 'final_policy':
                     asyncio.run(dr_manager_policy())
                 elif case == 'launch':

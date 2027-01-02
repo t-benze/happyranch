@@ -13,7 +13,7 @@ import os
 import sys
 import uuid
 from copy import deepcopy
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
@@ -55,6 +55,7 @@ class DeferredRootPause(Exception):
     """A hold winner, never an ExecutorResult failure or business claim."""
 
 
+_queue_work: ContextVar[Any] = ContextVar("task_queue_work", default=None)
 _invocation: ContextVar[TaskInvocation | None] = ContextVar("task_pause_invocation", default=None)
 
 
@@ -81,22 +82,30 @@ def fingerprint(task: TaskRecord) -> dict:
             "brief_digest": hashlib.sha256(task.brief.encode()).hexdigest()}
 
 
-def eligible(orch: Any, task: TaskRecord) -> bool:
+def eligible(orch: Any, task: TaskRecord, *, manager: Any = None, invocation: Any = None,
+             refusal: bool = False) -> bool:
     """Ordinary session admission; chain owners and carriers stay passive."""
     from runtime.orchestrator.run_step import _child_has_landed_terminal_result, TERMINAL_STATES
     from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
-    from runtime.orchestrator.workflow_continuation import ready
-    if task.cancelled_at is not None or _owns_passive_chain(orch, task):
+    if invocation and ('ordinary_return' in invocation.metadata or invocation.join_owner is not None) and (
+            task.status != TaskStatus.IN_PROGRESS or task.block_kind != BlockKind.DELEGATED):
         return False
-    if ready(orch, task):
-        return True
+    if task.cancelled_at is not None or _owns_passive_chain(orch, task, manager=manager):
+        return False
     if task.status == TaskStatus.PENDING:
         return True
     if task.status != TaskStatus.IN_PROGRESS:
         return False
     if task.block_kind == BlockKind.DELEGATED:
-        from runtime.orchestrator.workflow_continuation import ordinary_children
-        children = ordinary_children(orch, task)
+        from runtime.orchestrator.workflow_continuation import delegated_entry
+        event, children = delegated_entry(orch, task, ordinary_return=True, admission=True,
+                                          manager=manager, invocation=invocation,
+                                          refusal_check=refusal and ('ordinary_return' in invocation.metadata
+                                                                     or invocation.join_owner is not None),
+                                          compare_event=bool(invocation and invocation.event_owner is not None
+                                                             and (refusal or invocation.commit_entered)))
+        if event:
+            return True
         # An empty active set is a clear ordinary barrier. Historical settled
         # children must neither supply nor veto admission of a queued join.
         if children is None:
@@ -182,6 +191,7 @@ class TaskInvocation:
     reclaim_enabled: bool = False
     recovery_deadline: float | None = None
     recovery_proof: dict | None = field(default=None, repr=False)
+    refused_origin: str | None = None
     admission_effects: Callable[[], None] | None = None
     publish_binding: Callable[[], None] | None = None
     final_prompt: Callable[[], Any] | None = None
@@ -197,6 +207,15 @@ class TaskInvocation:
     reserve_entered: bool = False
     journal_entered: bool = False
     prepare_complete: bool = False
+    return_reason: str = "claim_lost"
+    # Comparison witnesses only. Neither changes the durable refusal key.
+    event_owner: tuple | None = None
+    join_owner: tuple | None = None
+    return_custody: Any = field(default=None, repr=False, compare=False)
+    selecting_original: bool = False
+    join_overlap: tuple = field(default=(), repr=False)
+    join_pending: tuple = field(default=(), repr=False)
+    admission_generation: tuple[str, int] | None = None
     preparation_effects_entered: bool = False
     _repository_preparations: dict = field(default_factory=dict, repr=False)
     _repository_effect_intervals: list = field(default_factory=list, repr=False)
@@ -279,8 +298,30 @@ class TaskInvocation:
         if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
                 raise DeferredRootPause("sequential_queue_unavailable")
-        with self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
+        from contextlib import nullcontext
+        delivery = self.metadata.get('ordinary_return')
+        roster = self._manager_view() if self.join_owner is not None or delivery is not None else nullcontext()
+        with roster as manager, self.store.writer(self.task.id, admission=True, invocation=self) as (root, row):
             self.store.held_uncommitted(self.task.id)
+            if self.join_owner is not None:
+                current = self.orch._db.get_task(self.task.id)
+                if (manager is None or current is None or fingerprint(current) != fingerprint(self.task)
+                        or not eligible(self.orch, current, manager=manager, invocation=self)):
+                    raise DeferredRootPause("ordinary join changed")
+            if delivery is not None:
+                # A second dequeue may have won since eligibility. Do not
+                # create a control, journal entry or preparation for its loser.
+                current = self.orch._db.get_task(self.task.id)
+                if (manager is None or row is None or row['generation'] != delivery.identity[12] or current is None
+                        or fingerprint(current) != fingerprint(self.task)
+                        or current.revision_count != self.task.revision_count
+                        or not eligible(self.orch, current, manager=manager, invocation=self)):
+                    raise DeferredRootPause("ordinary return changed")
+            from runtime.orchestrator.launch_refusals import check_allowance
+            self.admission_generation = (root["id"], row["generation"] if row else 0)
+            check_allowance(self)
+            if not self.return_current():
+                raise DeferredRootPause("ordinary producer changed")
             self.journal_entered = True
             row = row or self.store.ensure_uncommitted(root["id"])
             _observe_settled_producers(self.store, row)
@@ -383,15 +424,51 @@ class TaskInvocation:
                 exc.add_note("task preparation cause unavailable; original error retained")
             raise
 
-    def _business_uncommitted(self, entry: dict) -> float | None:
+    @contextmanager
+    def _manager_view(self) -> Iterator[tuple[Any, str] | None]:
+        """Hold the canonical roster before the root, move and DB writer gates."""
+        if (self.admitted or self.owner not in ('ordinary', 'v2') or self.task.task_type != 'task'
+                or self.task.block_kind != 'delegated'):
+            yield None
+            return
+        from runtime.workflows.recovery import classify_task
+        if self.orch._db._lock._is_owned():
+            self.return_reason = "roster"
+            raise DeferredRootPause("initiator manager view requires outer ownership")
+        if classify_task(self.orch._db, self.task.id, org_slug=self.orch._slug).kind != 'seq_source_wait_set':
+            yield None
+            return
+        from contextlib import ExitStack
+        from runtime.orchestrator.canonical_roster import canonical_roster
+        from runtime.orchestrator.prompt_loader import load_agent_with_revision
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(canonical_roster(self.orch._paths.root))
+                manager = load_agent_with_revision(self.orch._paths, self.agent)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self.return_reason = "roster"
+                raise DeferredRootPause("initiator manager unavailable") from exc
+            if manager is None:
+                self.return_reason = "roster"
+                raise DeferredRootPause("initiator manager missing")
+            yield manager
+
+    def return_current(self) -> bool:
+        """Order this one action after its DB proof, independent of pending counts."""
+        if self.return_custody is None or self.return_custody.current(self.orch._queue):
+            return True
+        self.return_reason = 'producer'
+        return False
+
+    def _business_uncommitted(self, entry: dict, manager: Any = None) -> float | None:
         from runtime.orchestrator.task_terminal_readers import _owns_passive_chain
         db = self.orch._db
         recovery_deadline = None
         audit_ids: list[int] = []
         current = db.get_task(self.task.id)
         if (current is None or fingerprint(current) != entry["fingerprint"]
-                or _owns_passive_chain(self.orch, current)
-                or (self.owner != "recovery" and not eligible(self.orch, current))):
+                or _owns_passive_chain(self.orch, current, manager=manager)
+                or (self.owner != "recovery" and not eligible(self.orch, current, manager=manager, invocation=self))):
             raise DeferredRootPause("preparation owner changed")
         if self.owner == "recovery":
             import time
@@ -434,7 +511,7 @@ class TaskInvocation:
         elif self.owner == "sequential":
             self.workflow_dispatcher._claim_launch_uncommitted(self)
         elif self.owner == "ordinary":
-            if not db._try_claim_for_step_uncommitted(
+            if not self.return_current() or not db._try_claim_for_step_uncommitted(
                     self.task.id, self.task.status, self.task.block_kind, self.task.orchestration_step_count + 1,
                     expected=self.task, metadata=self.metadata, audit_ids=audit_ids):
                 raise DeferredRootPause("ordinary claim refused")
@@ -475,7 +552,13 @@ class TaskInvocation:
     def commit(self, ctx: Any = None) -> bool:
         if self.owner == "sequential":
             return self.workflow_dispatcher._on_loop(self.workflow_dispatcher._commit_pause_launch(self, ctx))
-        return self._commit_local(ctx)
+        delivery = self.metadata.get('ordinary_return')
+        if delivery is None or self.admitted:
+            return self._commit_local(ctx)
+        try:
+            return self._commit_local(ctx)
+        finally:
+            delivery.observe('writer', 'claimed' if self.admitted else self.return_reason, committed=self.admitted)
 
     def _commit_local(self, ctx: Any = None) -> bool:
         """One writer commits with the terminal lock last and still owned."""
@@ -506,7 +589,7 @@ class TaskInvocation:
                 if ctx is not None:
                     ctx._task_pause_launch_committed = True
         cancelled_binding = None
-        with lease:
+        with lease, self._manager_view() as manager:
             with self.store.writer(self.task.id,
                     commit_guard=ctx._lock if ctx is not None else None, committed=record_commit, admission=True, invocation=self) as (_, row):
                 if row is None:
@@ -528,7 +611,7 @@ class TaskInvocation:
                     upgrade[(self.identity, self.session_id)] = (self.codex_original, self.reclaim_enabled, False)
                     self._price_admission(row, upgrade=upgrade)
                 if not self.admitted:
-                    recovery_deadline = self._business_uncommitted(entry)
+                    recovery_deadline = self._business_uncommitted(entry, manager)
                 else:
                     current = self.orch._db.get_task(self.task.id)
                     if (current is None or current.cancelled_at is not None
@@ -551,8 +634,10 @@ class TaskInvocation:
                 self.store.save_journal_uncommitted(row)
                 if self.owner == "sequential":
                     from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
-                    run, _, _ = self.workflow_dispatcher._entry(self.store.db._conn, self.task.id)
-                    validate_selected_run_uncommitted(self.store.db._conn, org_slug=self.store.org_slug, run_id=run["id"], scope="session")
+                    with self.store.db.coherent_read_view() as conn:
+                        run, _, _ = self.workflow_dispatcher._entry(conn, self.task.id)
+                        validate_selected_run_uncommitted(conn, org_slug=self.store.org_slug,
+                                                          run_id=run["id"], scope="session")
                 won = True
             if self.publish_binding is not None:
                 cancelled_binding = self.publish_binding()
@@ -1124,6 +1209,25 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
                         owner_live=reservation.owner_live, cleanup_failed=reservation.cleanup_failed,
                         possible_launch=reservation.possible_launch, quiescent=reservation.quiescent,
                         removed=owned and invocation.orch._team_moves._reservations.get(reservation.owner_id) is None)
+                    work = _queue_work.get()
+                    if (work is not None and work.invocation is invocation
+                            and not failed and tail_error is None and cleanup and cleanup.kind == 'safe'
+                            and close_disposition and close_disposition['removed'] and release_disposition['removed']
+                            and not reservation.owner_live and reservation.quiescent and not reservation.cleanup_failed
+                            and not invocation.unsettled and all(reservation.repository_obligations.values())
+                            and native_entry['phase'] == 'result_processing'
+                            and not native_entry['context'].get('execution_unknown')
+                            and native_entry['context'].get('recovery_return') == invocation.recovery_proof
+                            and native_entry['id'] == reservation.owner_id == invocation.identity
+                            and native_entry['agent'] == reservation.identity.agent_id == invocation.agent
+                            and native_entry['session_id'] == reservation.session_id == invocation.session_id
+                            and native_entry['task_id'] == reservation.task_id == invocation.task.id
+                            and native_entry['owner'] == invocation.owner
+                            and (invocation.identity, invocation.session_id) not in invocation.store._promises):
+                        # This receipt never outlives the overlapping queue users.
+                        # Absence of a reservation cannot replace either removal.
+                        work.released = (invocation.identity, id(reservation), invocation.task.id, invocation.agent,
+                                         invocation.session_id, invocation.owner, native_entry['generation'])
         except BaseException as exc:
             failed = True
             if tail_error is None:
@@ -1141,6 +1245,19 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
                         continuation = getattr(invocation.orch, '_workflow_continuation', None)
                         if continuation is not None:
                             continuation.settled(invocation.task.id)
+                            if (invocation.refused_origin and not failed and active_error is None
+                                    and close_disposition and close_disposition['removed']
+                                    and release_disposition and release_disposition['removed']
+                                    and release_disposition['owner_id'] == native_entry['id'] == invocation.identity
+                                    and release_disposition['task_id'] == native_entry['task_id'] == invocation.task.id
+                                    and release_disposition['session_id'] == invocation.session_id
+                                    and native_entry['session_id'] == invocation.session_id
+                                    and native_entry['owner'] == invocation.owner == 'recovery'
+                                    and native_entry['context']['recovery_return'] == invocation.recovery_proof
+                                    and native_entry['context']['recovery_return']['origin_session_id']
+                                    == invocation.refused_origin):
+                                from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
+                                _enqueue_parent_if_waiting(invocation.orch, invocation.task.id)
                     except BaseException as exc:
                         if active_error is None:
                             raise
@@ -1478,12 +1595,28 @@ async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generatio
         loop = asyncio.get_running_loop()
         if queue is not None and hasattr(queue, "bind_loop"):
             queue.bind_loop(loop)
-        return await joined_thread(_discover_root_pause_work, org, queue, root_id, generation, loop)
+        from runtime.daemon.queue import _Publication
+        owner = _Publication()
+        with owner.track(org):
+            try:
+                return await joined_thread(owner.run, _discover_root_pause_work, org, queue, root_id, generation, loop)
+            finally:
+                await owner.join_puts()
 
 
 def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int,
                              loop: asyncio.AbstractEventLoop) -> bool:
     """Rediscover one root; acknowledge release only after a complete inspection."""
+    with ExitStack() as observations:
+        return _rediscover_root(org, queue, root_id, generation, loop, observations)
+
+
+class _DeliveryLost(Exception):
+    """Roll back only this acknowledgement if a take won during the write."""
+
+
+def _rediscover_root(org: Any, queue: Any, root_id: str, generation: int,
+                     loop: asyncio.AbstractEventLoop, observations: ExitStack) -> bool:
     store = getattr(org.db, "_task_pause_store", None)
     if store is None or queue is None:
         return False
@@ -1545,6 +1678,14 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                 queue.enqueue_if_absent(org.slug, entry["task_id"], metadata=dict(entry["owner_identity"]))
     else:
         release_failed = False
+        paid = {}
+
+        def remember(task_id, delivery, observed, scope):
+            # Transfer the exact pre-selection observation without a gap.
+            # The stack owns no locks, and unwinds after the root writer.
+            observations.enter_context(scope.pop_all())
+            paid[task_id] = delivery, observed
+
         deferred = {e["task_id"]: e for e in entries if e["owner"] != "job"
                     and not e["context"].get("producer_settled")
                     and e["phase"] in {"retry_deferred", "recovery_deferred"}}
@@ -1559,6 +1700,8 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                 continue
             publication = False
             owner_notification = False
+            delegated_owner = (classify_task(org.db, task_id, org_slug=org.slug)
+                               if task.block_kind == BlockKind.DELEGATED and task_id not in deferred else None)
             if task_id in deferred:
                 entry = deferred[task_id]
                 if "authority_v2_generation" in entry["owner_identity"]:
@@ -1575,21 +1718,23 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                     publication = queue.enqueue_if_absent(org.slug, task_id,
                         publisher=lambda task_id=task_id, entry=entry: enqueue_task_generation_aware(
                             org.orchestrator, queue, org.slug, task_id, metadata=dict(entry["owner_identity"])))
+            elif delegated_owner and delegated_owner.kind == 'reconciliation_required':
+                release_failed = True
+                continue
+            elif delegated_owner and delegated_owner.kind == 'seq_source_wait_set':
+                publication = org.orchestrator._workflow_continuation.wake(
+                    task_id, queue=queue, recover=True, resume=True, paid=remember)
+                if publication is None:
+                    continue
             elif eligible(org.orchestrator, task):
                 ownership = classify_task(org.db, task_id, org_slug=org.slug)
                 owner_notification = ownership.kind == "seq_visit"
                 if ownership.kind == 'seq_visit':
                     publication = org.workflow_sequential_dispatch.notify_queued(task_id, queue)
                 elif ownership.kind == 'seq_source_wait_set':
-                    publication = org.orchestrator._workflow_continuation.wake(task_id, queue=queue)
+                    publication = org.orchestrator._workflow_continuation.wake(task_id, queue=queue, resume=True)
                     if publication is None:
                         continue  # No longer ready; no current release work.
-                    if publication is False:
-                        # enqueue_if_absent also refuses coalesced delivery.
-                        # Only an actual pending item, not a reservation, is
-                        # publication evidence. No DB work under this lock.
-                        with queue._admission_lock:
-                            publication = queue._pending_counts[(org.slug, task_id)] > 0
                 elif ownership.kind == "legacy":
                     publication = queue.enqueue_if_absent(org.slug, task_id,
                         publisher=lambda task_id=task_id: enqueue_task_generation_aware(
@@ -1624,9 +1769,20 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                         logging.getLogger(__name__).exception("pause rediscovery job remains pending: %s", job_id)
                 elif job is None or job.status.value != "running":
                     release_failed = True
-        with store.writer(root_id) as (_, current):
-            if not release_failed and current["generation"] == generation and not current["held"]:
-                store.write_control_uncommitted("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
+        if not release_failed:
+            from contextlib import nullcontext
+            from runtime.orchestrator.workflow_continuation import _source_roster
+            # Acquire roster before the writer. Only a nonblocking local
+            # delivery veto may touch queue state inside the transaction.
+            with _source_roster(org.db) if paid else nullcontext(True) as held_roster:
+                if held_roster:
+                    with suppress(_DeliveryLost), store.writer(root_id) as (_, current):
+                        if (current["generation"] == current["release_pending_generation"] == generation
+                                and not current["held"]
+                                and (not paid or org.orchestrator._workflow_continuation.paid_release_current(queue, paid))):
+                            store.write_control_uncommitted("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
+                            if paid and not queue.join_credit_current(org, loop, paid):
+                                raise _DeliveryLost
     return True
 
 
