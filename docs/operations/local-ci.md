@@ -1153,6 +1153,19 @@ Check these additional histories on the same two original paths.
   insertion at the writer. Check the same closed prefix at the next
   return. Contrast a displaced link in `retry-advance` and the
   attribute feedback in `w-archive`.
+* Compare `leg-wait`, `leg-empty` and `leg-silent` for the leg and
+  carrier reviews. In `peer-stop-wait` and `peer-stop`, check the
+  founder's cancellation and actual release before the sibling ends.
+* Compare `slot-retry` and `slot-retry-wait` with `slot-complete` and
+  `slot-missing`. Require the mismatch without allocation, pending
+  correction and later return. Preserve both retry query populations.
+* Compare `peer-two` and `direct-two` with `peer-three` and
+  `direct-three`. Require the real resume or the winning failure and
+  reread. Observe the request and subsequent retirement independently.
+* Compare `self-static` and `self-v2` with `self-static-plan`,
+  `self-v1-plan` and `self-v2-plan`. Check the binding, worker input,
+  admission and report. Observe the legacy insertion rollback and
+  the v2 wake before insertion at the live consumer.
 
 At selection, before preparation and in the claim writer, isolate
 the terminal disposition, paired cause, slot order, applied child or

@@ -210,6 +210,15 @@ on distinct sessions. `ClosedPrefix` needs a corroborated terminal
 verdict, no next member or link and a later owner. The model cannot
 identify the live failure cause.
 
+`LegExit` and `PeerStop` retain the earlier display while checking
+the second session's disposition. `FailedSlot` dates a passive retry
+from the joined slot and its own leg. `TwoLosses` resumes the parked
+owner. `ThreeLosses` requires the same owner, a winning failure,
+reread, retained list and retirement. `SelfStatic`, `SelfLegacy` and
+`SelfAdmitted` distinguish worker purpose and binding from the live
+advance outcome. The model abstracts the binding and debit identities.
+The native cases check their fields and actual release on both paths.
+
 `JoinOwner` checks selection against that explicit set of witnesses.
 `JoinProgress` also detects a reader that strands a valid witness.
 `ordered` abstracts the per-turn decision and feedback order. The

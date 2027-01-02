@@ -370,3 +370,21 @@ displayed wait from a silent exit and checks the earlier lookup, the
 resumed launch, the recovered park and the closed prefix. Only the
 native cases can distinguish loss of an attachment from a rolled-back
 insert at the writer.
+
+## Worker controls, passive retries and manager assignments
+
+TLC 2.19 (5a47802) on OpenJDK 21.0.13.1 used the pinned jar, one
+worker, fingerprint 0, seed 1, a 512 MiB heap and separate metadirs.
+Each configuration started with 2,868 distinct states.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 760,370 | 326,460 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 150,389 | 64,570 | 5 | A stale paid chain publishes and violates JoinOwner |
+
+The positive search exhausted the queue. The model distinguishes a
+resumed worker's exit from cancellation, dates a failed passive slot
+and checks whether a park was spent or retained after refusal. It also
+separates a manager's worker purpose from the outcome of a planned
+advance. The native cases check the exact bindings, actual rollback
+or wake and release of the worker.

@@ -1390,10 +1390,26 @@ the chain pointer through resume. Only the final report can resolve the
 expectation. Require retirement before excluding the child from an earlier allocation.
 An extra child or an unexplained successor blocks the return.
 
+A team manager assigned as a worker keeps the actor's launch binding
+and the worker's execution purpose. Match the session to its static
+binding, legacy release and selector, or active v2 binding and admitted
+attempt. The reserved assessment conveys no decision authority.
+The manager has no delegated review of its own work. Keep the review
+check for other workers. With a planned successor, a legacy report can
+reach insertion and rollback. A v2 assessment alone leaves no action
+for the chain reader and wakes the parent before insertion. A stored
+clear cannot distinguish these causes or reconstruct an earlier verdict.
+
 A preceding blocked job report uses one result and no decision, system
 feedback or correction opportunity. For each wait match the session,
 report, reserved evaluation and admission where bound, park, terminal
-jobs, resume receipt and following start. Check every interval even
+jobs and, on a successful resume, the receipt and following start.
+Two capacity refusals can precede that start. At the refusal limit a
+winning failure leaves the last park unmatched, with its original
+session and job list. Check each debit against the blocked owner and
+verify the terminal outcome. A request to wake the parent can precede
+release of the worker. Require both registrations to retire before
+admission. Check every interval even
 when [the claim cleared both wait fields](../../specs/2026-05-28-task-blocked-by-job-design.md).
 An older retained list must match the writer's exact JSON for the
 sorted, distinct IDs of the final wait. An earlier terminal notification

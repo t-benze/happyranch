@@ -4472,7 +4472,16 @@ session's failure, lack of report and retirement independently. Only the
 terminal report can resolve a verdict gate. If the next leg fails before
 insertion, a closed prefix can explain the later manager turn. A clear
 alone gives no right to repair or payment.
-The last list can be cleared or retained by different writer versions.
+
+The same split applies when a founder cancels the resumed worker.
+Match the original job wait to its result, then check the new session,
+cancellation, silent end and retirement. A failed inner leg can also
+leave a wait verdict in its carrier's cause. Verify the leg's review
+and the carrier's rejection separately. Date a retry of the passive
+slot by its batch, leg, terminal review and join, without requiring a
+session on the slot. Rebuild this evidence for each fresh admission.
+
+After a resume the last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check
 each terminal report. Admission joins and clears those IDs atomically.

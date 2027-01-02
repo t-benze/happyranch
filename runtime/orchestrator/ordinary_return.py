@@ -483,6 +483,8 @@ class _Dispatch:
         # siblings in either of the retry writer's indexed populations.
         self.nested_insertions: set[str] = set()
         self.worker_turns: dict[str, _WorkerTurns] = {}
+        self.passive_failures: dict[str, int] = {}
+        self.worker_policies: dict[tuple[str, str], Any] = {}
         self.prior_allocation = False
         self.source_events = []
         self.retired = {}
@@ -741,10 +743,7 @@ class _Dispatch:
         """Reconstruct the pending child's native logical owner, before any SID."""
         from types import SimpleNamespace
         from runtime.models import TaskStatus
-        from runtime.orchestrator.launch_refusals import (
-            _ACTION, _LIMIT, _STARTED_FIELDS, _logical_owner, validate_preparation_cause,
-        )
-        from runtime.workflows.coding_start_history import same
+        from runtime.orchestrator.launch_refusals import _ACTION, _LIMIT
 
         code = 'ordinary_no_launch'
         key, agent = child['id'], child['assigned_agent']
@@ -764,12 +763,27 @@ class _Dispatch:
             return ()
         _require(rows and rows[0]['id'] > step and (
             len(rows) >= _LIMIT if stop is None else rows[-1]['id'] < stop), code)
+        pending = SimpleNamespace(**dict(child, status=TaskStatus.PENDING))
+        receipts = self.refusals(child, pending, rows, code, exhausted=stop is None)
+        if stop is not None or self.prior_allocation:
+            self.retired[key] = agent, receipts
+        return receipts
+
+    def refusals(self, child: dict, snapshot: Any, rows: list, code: str, *, exhausted: bool) -> tuple:
+        from types import SimpleNamespace
+        from runtime.orchestrator.launch_refusals import (
+            _LIMIT, _STARTED_FIELDS, _logical_owner, validate_preparation_cause,
+        )
+        from runtime.workflows.coding_start_history import same
+
+        agent = child['assigned_agent']
+        _require(rows and (not exhausted or len(rows) >= _LIMIT), code)
         # Saturated histories can exceed three rows. Budget three set entries
         # and a four-field receipt per row, including container growth. The
         # strings themselves are already charged by audits().
-        self.budget.reserve(8192 + 4 * len(child['brief']) + 1024 * len(rows))
-        pending = SimpleNamespace(**dict(child, status=TaskStatus.PENDING))
-        logical = _logical_owner(SimpleNamespace(task=pending, agent=agent, owner='ordinary', metadata={}))
+        self.budget.reserve(8192 + 4 * len(child['brief']) + 16 * len(snapshot.blocked_on_job_ids or '')
+                            + 1024 * len(rows))
+        logical = _logical_owner(SimpleNamespace(task=snapshot, agent=agent, owner='ordinary', metadata={}))
         first = validate_preparation_cause(rows[0]['payload']['first_cause'])
         ids = set()
         for count, event in enumerate(rows, 1):
@@ -787,15 +801,12 @@ class _Dispatch:
                 pattern = r'sess-[0-9a-f]{32}' if field == 'session_id' else r'[0-9a-f]{32}'
                 _require(re.fullmatch(pattern, value) and value not in ids, code)
                 ids.add(value)
-        _require(stop is not None or child['note'] == (
+        _require(not exhausted or child['note'] == (
             f"launch_refused: bounded_admission; attempts={_LIMIT}; first_stage={first['stage']}; "
             "inspect task_native_launch_boundary audit and resolve preparation/storage failure "
             "before an explicit manager retry"), code)
-        receipts = tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
-                          e['payload']['session_id']) for e in rows)
-        if stop is not None or self.prior_allocation:
-            self.retired[key] = agent, receipts
-        return receipts
+        return tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
+                      e['payload']['session_id']) for e in rows)
 
     def preclaim(self, child: dict, events: list, step: int) -> tuple:
         """A selection refusal has no recovery claim. Prove the original interval."""
@@ -853,7 +864,10 @@ class _Dispatch:
                  and all(r['agent'] == agent for r in ends), 'ordinary_session_end')
         modern = self.modern
         binding = None
-        if manager and task['id'] != self.source:
+        if not manager:
+            binding = self.worker_policy(task, start)
+            modern = binding is not None
+        elif task['id'] != self.source:
             reader = _BindingRead(self.db, self.conn, self.budget)
             binding = reader.get_authority_policy_v2_session_binding(
                 root_task_id=task['id'], manager_agent=agent, manager_session_id=sid)
@@ -921,7 +935,16 @@ class _Dispatch:
         expected = report.model_dump()
         if not manager:
             report.output_summary = expected['output_summary'] = summary or ''
-        elif modern:
+            if self.manager_actor(agent):
+                code = 'ordinary_worker_admission'
+                raw = row['decision_json']
+                body = {} if raw is None else _strict_object(raw, self.budget)
+                _require(report.decision is None and (raw is None or set(body) == {'_manager_self_evaluation'}
+                         and type(body['_manager_self_evaluation']) is dict), code)
+                end = _one(ends, code)
+                _require(end['id'] < reports[0]['id'], code)
+                self.prior_admission(task, row, body, binding, start['id'], end['id'], code)
+        if modern:
             expected.update(_result_row_id=row['id'], _result_session_id=sid)
         _decoded(expected, self.budget)
         _require(all(r['agent'] == agent and same(expected, r['payload']) for r in reports),
@@ -1089,10 +1112,12 @@ class _Dispatch:
             report, completion, start = self.report(child, row, events, manager=False,
                                                     settled=settled, recovered=recovered)
             _require(step < start < completion, 'ordinary_child_interval')
+        if sid is not None and not recovered:
+            completion = self.worker_end(child, events, step, row, report, completion)
         if report is not None:
             if failure is not None:
-                _require(report.status == 'blocked' and not report.waiting_on_job_ids
-                         and child['note'] == 'self-blocked: ' + report.output_summary, 'ordinary_child_blocked')
+                _require(report.status == 'blocked' and (not recovered if report.waiting_on_job_ids else
+                         child['note'] == 'self-blocked: ' + report.output_summary), 'ordinary_child_blocked')
             else:
                 _require(report.status == 'completed', 'ordinary_child_outcome')
         # Mirror the spawn writer's accounting only. Never spend again,
@@ -1141,6 +1166,14 @@ class _Dispatch:
                  and orch._workflow_continuation.org is org and not reason(self.db), 'ordinary_attachment')
         entries = pause['journal']['entries']
         _decoded(entries, self.budget)
+        if settled or invocation is not None:
+            # A pre-reservation loss has no live invocation. The original
+            # plain tag can be published inside its failure tail. By the
+            # next admission the queue and attachment must both be clear.
+            self.budget.work(len(self.worker_turns))
+            for key, proof in self.worker_turns.items():
+                if proof.waits and proof.waits[-1][3] is None:
+                    self.retired[key] = proof.starts[-1]['agent'], proof.receipts
         if self.retired:
             self.retired_custody(org)
         producers = {self.source: self.task['current_session_id'], child[0]: child[1]}
@@ -1382,12 +1415,16 @@ class _Dispatch:
                 _require(sid is None, code)
             if sid is None and not carrier and child['status'] == 'cancelled':
                 special = (*special, self.no_launch(child, events, after, stop=completion))
+            if sid and not manager and not result:
+                self.worker_end(child, events, after, None, None, completion)
             report = None
         elif carrier:
             _require(sid is None and not child['orchestration_step_count']
                      and not any(e['action'] in ('session_start', 'session_end', 'completion_report',
                                                  'task_native_launch_boundary') for e in events), code)
             self.absent('task_results WHERE task_id=?', key)
+            self.worker_bindings(key)
+            self.absent('session_token_usage WHERE task_id=?', key)
             steps = [e for e in events if e['action'] == 'orchestration_step']
             special, completion = self.carrier(child, leg, lower, after, fanout_index, steps)
             report = None
@@ -1413,8 +1450,10 @@ class _Dispatch:
             elif child['status'] == 'completed':
                 _require(report and report.status == 'completed', code)
             elif report is not None:
-                _require(report.status == 'blocked' and not report.waiting_on_job_ids
-                         and child['note'] == 'self-blocked: ' + report.output_summary, code)
+                _require(report.status == 'blocked' and (not manager and not recovered if report.waiting_on_job_ids
+                         else child['note'] == 'self-blocked: ' + report.output_summary), code)
+            if not manager and not recovered:
+                completion = self.worker_end(child, events, after, result, report, completion)
         self.absent("task_completion_recoveries WHERE task_id=? AND state IN ('claimed','callback_accepted')", key)
         self.budget.reserve(8192 + 80 * sum(len(v.encode()) for v in (result or {}).values() if type(v) is str))
         digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).digest()
@@ -1927,7 +1966,7 @@ class _Dispatch:
                          attempt, 'admitted', require_finalization=True, _history=matches), code)
 
     def feedback_wait(self, turn: dict, post: dict, report: Any, binding: Any, audits: list,
-                      start: int, completed: int, following: int, known_jobs: set[str]) -> tuple:
+                      start: int, completed: int, following: int | None, known_jobs: set[str]) -> tuple:
         """A park consumes one result. Its resume belongs to the *next* claim."""
         from runtime.workflows.coding_start_history import same
 
@@ -1948,21 +1987,24 @@ class _Dispatch:
             _require(set(body) == {'_manager_self_evaluation'} and type(body['_manager_self_evaluation']) is dict, code)
         self.prior_admission(turn, post, body, binding, start, completed, code)
 
-        _require(len(audits) == 2, code)
-        park, resume = audits
-        _require(completed < park['id'] < resume['id'] < following
-                 and (park['action'], park['agent']) == ('task_blocked_on_jobs', agent)
-                 and (resume['action'], resume['agent']) == ('task_resumed_from_jobs', 'orchestrator')
+        _require(len(audits) == (1 if following is None else 2), code)
+        park = audits[0]
+        _require(completed < park['id'] and (park['action'], park['agent']) == ('task_blocked_on_jobs', agent)
                  and same(_strict_object(park['payload'], self.budget), dict(
                      agent=agent, blocking_job_ids=ids, output_summary_excerpt=report.output_summary[:200])), code)
-        payload = _strict_object(resume['payload'], self.budget)
-        trigger, cause = payload['trigger'], payload['triggering_job_id']
         outcomes = {}
         for job in ids:
             record = _one(self.rows('jobs', 'id=?', (job,), ('task_id', 'agent_name', 'status')), code)
             _require(record['task_id'] == key and record['agent_name'] == agent
                      and record['status'] in ('completed', 'failed', 'rejected'), code)
             outcomes[job] = record['status']
+        if following is None:
+            return sid, post['id'], park['id'], None, None, None, tuple(outcomes.items())
+        resume = audits[1]
+        _require(park['id'] < resume['id'] < following
+                 and (resume['action'], resume['agent']) == ('task_resumed_from_jobs', 'orchestrator'), code)
+        payload = _strict_object(resume['payload'], self.budget)
+        trigger, cause = payload['trigger'], payload['triggering_job_id']
         # A terminal notification can already be in flight when the
         # immediate post-park check wins. It never changes the claimed set.
         self.budget.work(len(ids))
@@ -1989,10 +2031,87 @@ class _Dispatch:
             _require(_decoded(json.loads(retained), self.budget) == last
                      and retained == json.dumps(last), 'ordinary_feedback_wait')
 
+    def manager_actor(self, agent: str) -> bool:
+        return self.db._workflow_continuation.org.orchestrator.teams.is_team_manager(agent)
+
     def worker_bindings(self, key: str) -> None:
         self.absent('authority_policy_v2_session_bindings WHERE root_task_id=?', key)
-        self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
-                    "AND action='authority_policy_session_binding'", key)
+        self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action IN "
+                    "('authority_policy_session_binding','authority_policy_selector_session_binding')", key)
+
+    def worker_policy(self, task: dict, start: dict) -> Any:
+        """Authenticate the actor's launch. The subtask still has worker purpose only."""
+        from runtime.orchestrator.active_authority_policy import (
+            ActivePolicySnapshot, SELECTOR_SESSION_BINDING_ACTION, SESSION_POLICY_BINDING_ACTION,
+            _prepare_session_policy_binding,
+        )
+        from runtime.workflows.coding_start_history import same
+
+        key, agent = task['id'], task['assigned_agent']
+        launch = start['payload']
+        sid = launch['session_id']
+        if (key, sid) in self.worker_policies:
+            return self.worker_policies[key, sid]
+        self.budget.reserve(4096)
+        if not self.manager_actor(agent):
+            self.worker_bindings(key)
+            self.worker_policies[key, sid] = None
+            return None
+
+        reader = _BindingRead(self.db, self.conn, self.budget)
+        binding = reader.get_authority_policy_v2_session_binding(
+            root_task_id=key, manager_agent=agent, manager_session_id=sid)
+        rows = self.rows('audit_log', "task_id=? AND action IN "
+            "('authority_policy_session_binding','authority_policy_selector_session_binding')", (key,),
+            ('id', 'action', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+        selected = []
+        self.budget.work(4 * len(rows))
+        self.budget.reserve(512 * len(rows))
+        for row in rows:
+            body = _strict_object(row['payload'], self.budget)
+            if body.get('session_id') == sid:
+                selected.append((row['action'], row['agent'], row['id'], body))
+        provider, model = launch['executor'], launch['model'] or 'default'
+        team = task['team']
+        if binding is not None:
+            _require(not selected, 'ordinary_mixed_binding')
+            _require(binding.team == team and binding.provider_id == binding.executor_kind == provider
+                     and binding.model_id == model, 'ordinary_worker_admission')
+            reader._authenticate_v2_session_binding_uncommitted(binding)
+        else:
+            code = 'ordinary_legacy_binding'
+            _require(1 <= len(selected) <= 2 and all(a == agent and i < start['id'] for _, a, i, _ in selected)
+                     and selected[0][0] == SESSION_POLICY_BINDING_ACTION, code)
+            legacy = selected[0][3]
+            snapshot = selector = None
+            if len(selected) == 2:
+                _require(selected[1][0] == SELECTOR_SESSION_BINDING_ACTION, code)
+                selector = reader.get_authority_policy_selector_by_id(team, selected[1][3]['selector_id'])
+                _require(selector and selector.family == 'legacy_v1'
+                         and selector.legacy_activation_id == legacy['activation_id'], code)
+            if legacy['mode'] == 'db_release':
+                activation = reader.get_authority_policy_activation(legacy['activation_id'])
+                _require(activation and activation.team == team, code)
+                release = reader.get_authority_policy_release(activation.release_id)
+                snapshot = ActivePolicySnapshot(release, activation, selector=selector)
+            _, expected, pin = _prepare_session_policy_binding(task_id=key, session_id=sid,
+                agent_name=agent, snapshot=snapshot, provider_id=provider, executor_kind=provider, model_id=model)
+            _require(same(legacy, expected) and same(selected[1][3] if len(selected) == 2 else None, pin), code)
+        self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action='review_verdict'", key)
+        self.worker_policies[key, sid] = binding
+        return binding
+
+    def worker_end(self, child: dict, events: list, step: int, row: dict | None,
+                   report: Any, completion: int) -> int:
+        """The last report, terminal control and last execution can have different owners."""
+        key = child['id']
+        parked = report and report.waiting_on_job_ids
+        if parked or row is None or child['orchestration_step_count'] > 1 or self.manager_actor(child['assigned_agent']):
+            proof = self.worker_turns.get(key) or self.worker_history(child, events, step, row and row['id'])
+            if parked:
+                _require(child['status'] == 'failed' and proof.completion > completion, 'ordinary_failed_session')
+                return proof.completion
+        return completion
 
     def worker_history(self, child: dict, events: list, step: int, result: int | None, *,
                        refused: bool = False) -> _WorkerTurns:
@@ -2013,7 +2132,6 @@ class _Dispatch:
                              selected_index='idx_task_completion_recoveries_task')
         self.budget.work(7 * len(events) + 3 * len(posts) + len(audits) + 3 * len(episodes))
         self.budget.reserve(1536 * len(events) + 1024 * (len(posts) + len(episodes)))
-        self.worker_bindings(key)
         stream = [e for e in events if e['action'] in (
             'session_start', 'session_end', 'completion_report', 'orchestration_step')]
         starts = tuple(e for e in stream if e['action'] == 'session_start')
@@ -2021,11 +2139,20 @@ class _Dispatch:
         launched = tuple(e for e in boundaries if e['payload']['kind'] == 'started')
         by_origin = {e['origin_session_id']: e for e in episodes}
         _require(len(by_origin) == len(episodes) and len(starts) == turns + len(episodes), recovery)
+        exhausted = bool(child['status'] == 'failed' and result is not None and posts
+                         and posts[-1]['waiting_on_job_ids'] is not None)
         _require(turns > 0 and step < starts[0]['id'] and starts[-1]['payload']['session_id'] == sid
-                 and len(posts) == turns - int(result is None) and len(audits) == 2 * (turns - 1), code)
+                 and len(posts) == turns - int(result is None)
+                 and len(audits) == 2 * (turns - 1) + int(exhausted), code)
         # A result alone cannot identify a silent launch, a converted
         # recovery or the parked snapshot of a later ordinary launch.
-        strict = result is None or len(starts) > 1
+        strict = result is None or len(starts) > 1 or exhausted or self.manager_actor(agent)
+        completion = stream[-1]['id']
+        debits = iter(e for e in boundaries if e['payload']['kind'] != 'started')
+        debit = next(debits, None)
+        # Pending losses belong to a different owner than any parked turn.
+        while debit and debit['id'] < starts[0]['id']:
+            debit = next(debits, None)
         if strict:
             _require(len(launched) == len(starts) and all(e['id'] > step for e in boundaries), failed)
         sessions, attempts, invocations = {}, set(), set()
@@ -2044,6 +2171,7 @@ class _Dispatch:
             purpose = 'unattributed' if converted else 'worker_execution'
             _require(session and session not in sessions and start['payload']['invocation_purpose'] == purpose,
                      'ordinary_session')
+            self.worker_policy(child, start)
             sessions[session] = (start['payload']['executor'], purpose)
             if strict:
                 boundary = launched[launch]
@@ -2078,7 +2206,12 @@ class _Dispatch:
             if last and result is None:
                 # The new launch can be silent even when an earlier wait
                 # supplied a display. No episode can claim this origin.
-                _require(session == sid and session not in by_origin and child['status'] == 'failed', failed)
+                _require(session == sid and session not in by_origin, failed)
+                if child['status'] == 'cancelled':
+                    self.absent("audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action='review_verdict'",
+                                key)
+                    break
+                _require(child['status'] == 'failed', failed)
                 if refused:
                     _require(start['payload']['executor'] == 'codex', failed)
                 else:
@@ -2107,11 +2240,12 @@ class _Dispatch:
                              and expires.isoformat() == episode['expires_at']
                              and settled.isoformat() == episode['settled_at'], recovery)
             _require(post['session_id'] == session, 'ordinary_start')
-            _require(post['agent'] == agent and post['decision_json'] is None and cursor < len(stream)
+            _require(post['agent'] == agent and (post['decision_json'] is None or self.manager_actor(agent))
+                     and cursor < len(stream)
                      and stream[cursor]['action'] == 'completion_report', code)
             completed = stream[cursor]
             cursor += 1
-            if last:
+            if last and not exhausted:
                 # The terminal reader has already matched the report body
                 # and, for a completed recovery, both settlement reports.
                 _require(post['id'] == result and session == sid and post['waiting_on_job_ids'] is None
@@ -2123,18 +2257,36 @@ class _Dispatch:
                              and child['final_output_dir'] == post['output_dir'], recovery)
                     cursor += 1
                 break
-            _require(post['status'] == 'blocked' and launch < len(starts), code)
+            _require(post['status'] == 'blocked' and (launch < len(starts) if not last else
+                     not episode and post['id'] == result and session == sid and child['blocked_on_job_ids']), code)
             turn = dict(child, current_session_id=session, status='in_progress', orchestration_step_count=number + 1)
             report, done, begin = self.report(turn, post, [start, end, completed], manager=False,
                                               settled=True, recovered=bool(episode))
-            waits.append(self.feedback_wait(turn, post, report, None, audits[2*number:2*number+2],
-                                            begin, done, starts[launch]['id'], known))
+            following = None if last else starts[launch]['id']
+            wait = self.feedback_wait(turn, post, report, self.worker_policies[key, session],
+                                      audits[2*number:2*number+2], begin, done, following, known)
+            waits.append(wait)
             previous = session
             self.budget.reserve(512 + 12 * len(post['waiting_on_job_ids'].encode()))
             jobs = json.dumps(report.waiting_on_job_ids)
+            # A refusal debits the still-blocked snapshot. A successful
+            # resume spends that park, but a winning failure leaves it intact.
+            losses = []
+            while debit and (last or debit['id'] < following):
+                _require(wait[2] < debit['id'] and (last or debit['id'] < wait[3]), failed)
+                losses.append(debit)
+                debit = next(debits, None)
+            if losses or last:
+                blocked = SimpleNamespace(**dict(turn, status=TaskStatus.IN_PROGRESS,
+                    block_kind=BlockKind.BLOCKED_ON_JOB, blocked_on_job_ids=jobs))
+                self.refusals(child, blocked, losses, failed, exhausted=last)
+                if last:
+                    completion = self.delegated_review(child, losses[-1]['id'], report.verdict, failed)
         _require(not by_origin and launch == len(starts) and cursor == len(stream), recovery)
+        _require(debit is None, failed)
         self.wait_residue(child, waits)
         if strict:
+            refused_sessions = set()
             for event in boundaries:
                 if event['payload']['kind'] == 'started':
                     continue
@@ -2143,6 +2295,11 @@ class _Dispatch:
                          and payload['attempt_id'] not in attempts and payload['attempt_id'] not in invocations
                          and payload['invocation_id'] not in invocations and payload['invocation_id'] not in attempts
                          and (not refused or event['id'] < starts[-1]['id']), failed)
+                refused_sid = payload['session_id']
+                _require(refused_sid not in refused_sessions, failed)
+                refused_sessions.add(refused_sid)
+                attempts.add(payload['attempt_id'])
+                invocations.add(payload['invocation_id'])
             usage = self.rows('session_token_usage', 'task_id=?', (key,),
                 ('agent', 'session_id', 'executor', 'scope_type', 'scope_id', 'thread_id', 'invocation_purpose'),
                 selected_index='idx_session_token_usage_task')
@@ -2157,7 +2314,7 @@ class _Dispatch:
                          and row['invocation_purpose'] in (None, sessions[session][1]), failed)
         receipts = tuple((e['id'], e['payload']['attempt_id'], e['payload']['invocation_id'],
                           e['payload']['session_id']) for e in boundaries)
-        proof = _WorkerTurns(starts, launched, stream[-1]['id'], posts, tuple(waits), receipts)
+        proof = _WorkerTurns(starts, launched, completion, posts, tuple(waits), receipts)
         self.worker_turns[key] = proof
         return proof
 
@@ -2176,12 +2333,20 @@ class _Dispatch:
                      and special[-1][0] == completion and self.retired[key] == (agent, special), code)
             return ()
         proof = self.worker_turns.get(key) or self.worker_history(child, events, step, result)
+        self.worker_bounds(proof, member, step, end, accepted, limit)
+        return proof.waits
+
+    def worker_bounds(self, proof: _WorkerTurns, member: tuple, step: int, end: int,
+                      accepted: int, limit: int) -> None:
+        key, _, _, completion, agent = member[:5]
+        code = 'ordinary_feedback_allocation'
         self.budget.work(len(proof.receipts) + len(proof.posts) + 1)
-        _require(proof.completion == completion and proof.starts[0]['id'] > step
+        _require((proof.completion == completion or member[11] == 'cancelled'
+                  and proof.starts[-1]['id'] < completion and proof.completion < end)
+                 and proof.starts[0]['id'] > step
                  and all(step < row[0] < end for row in proof.receipts)
                  and all(accepted < row['id'] < limit for row in proof.posts), code)
         self.retired[key] = agent, proof.receipts
-        return proof.waits
 
     def feedback_result(self, row: dict, post: dict, agent: str) -> str:
         from runtime.infrastructure.db.tasks import _attachment_emitted_timestamp
@@ -2468,14 +2633,7 @@ class _Dispatch:
             # failed insert and lost attachment leave the same prefix.
             # The delegated outcome independently corroborates the trigger
             # even if both the result and report have been displaced.
-            from runtime.workflows.coding_start_history import same
-            trigger = members[-1]
-            review = _one(self.rows('audit_log', "task_id=? AND action='review_verdict'", (trigger[0],),
-                ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id'), code)
-            _require(trigger[3] < review['id'] < end and review['agent'] == turn['assigned_agent']
-                     and same(_strict_object(review['payload'], self.budget), dict(
-                         verdict=trigger[-1] if trigger[-1] is not None else 'approved',
-                         reviewed_agent=trigger[4], feedback=trigger[12])), code)
+            self.delegated_review(selections[-1][0], members[-1][3], members[-1][-1], code, end)
         else:
             _require(action is None or action.kind == 'wake' and action.reason in
                      ('chain_complete', 'verdict_mismatch', 'reviewer_non_approve'), code)
@@ -2635,6 +2793,13 @@ class _Dispatch:
         task = _one(rows, code)
         if task['status'] != 'failed':
             return 'not_failed'
+        # The earlier batch already matched the passive slot to its
+        # failed chain and distinct terminal review. finish_history still
+        # has to authenticate the entire join in this same snapshot.
+        if target in self.passive_failures:
+            _require(task['parent_task_id'] == self.source and task['current_session_id'] is None
+                     and self.passive_failures[target] < step, code)
+            return 'failed'
         events = self.rows('audit_log', "task_id=? AND action IN ('session_start','session_end',"
                            "'completion_report','review_verdict')", (target,), ('id', 'agent', 'action', 'payload'),
                            selected_index='idx_audit_log_task_id')
@@ -2923,6 +3088,9 @@ class _Dispatch:
             _require(all(spawn['id'] < e['id'] < joined['id'] for e in selection[2] if e['action'] in (
                 'session_start', 'session_end', 'completion_report', 'task_native_launch_boundary',
                 'task_cancelled', 'orchestration_step')), code)
+            if (leg.then or leg.expect_verdict is not None) and member[11] == 'failed':
+                self.budget.reserve(256)
+                self.passive_failures[cid] = joined['id']
             members.append((member, report))
             selections.append(selection)
         return joined, members, selections
@@ -2939,12 +3107,16 @@ class _Dispatch:
             self.budget.step()
             _require(spawn['id'] < member[3] < joined['id']
                      and (member[2] is None or accepted < member[2] < limit), 'ordinary_feedback_allocation')
+            proof = self.worker_turns.get(member[0])
+            if proof:
+                self.worker_bounds(proof, member, spawn['id'], joined['id'], accepted, limit)
         children, reports, members = [], {}, []
         for (member, report), selection in zip(evidence, selections, strict=True):
             self.budget.step()
             task, leg, events = selection
             if (task['task_type'] == 'subtask' and not (leg.then or leg.expect_verdict is not None)
-                    and task['status'] in ('completed', 'failed')):
+                    and (task['status'] in ('completed', 'failed') or task['status'] == 'cancelled'
+                         and member[1] and member[2] is None)):
                 self.worker_intervals(task, events, member, spawn['id'], joined['id'], accepted, limit)
             self.budget.reserve(4096 + 16 * sum(len(v) for v in task.values() if type(v) is str))
             children.append(SimpleNamespace(**dict(task, status=TaskStatus(task['status']))))
@@ -3161,6 +3333,26 @@ class _Dispatch:
                 admitted = True
         raise ValueError(code)
 
+    def delegated_review(self, task: dict, after: int, verdict: str | None, code: str,
+                         before: int | None = None) -> int:
+        from runtime.workflows.coding_start_history import same
+
+        agent = task['assigned_agent']
+        rows = self.rows('audit_log', "task_id=? AND action='review_verdict'", (task['id'],),
+                         ('id', 'agent', 'payload'), selected_index='idx_audit_log_task_id')
+        if self.manager_actor(agent):
+            _require(not rows, code)
+            return after
+        review = _one(rows, code)
+        manager = self.db._workflow_continuation.org.orchestrator.teams.manager_for_team(task['team'])
+        reviewer = self.agent if manager.kind == 'human' else manager.name
+        if verdict is None:
+            verdict = 'approved' if task['status'] == 'completed' else 'rejected'
+        _require(after < review['id'] and (before is None or review['id'] < before)
+                 and review['agent'] == reviewer and same(_strict_object(review['payload'], self.budget),
+                     dict(verdict=verdict, reviewed_agent=agent, feedback=task['note'])), code)
+        return review['id']
+
     def carrier(self, child: dict, leg: Any, step: int, announcement: int, index: int, steps: list) -> tuple:
         from runtime.orchestrator.task_selection import override_fields
         from types import SimpleNamespace
@@ -3196,11 +3388,18 @@ class _Dispatch:
             feedback = _one(steps, code)
             self.archived_feedback(child, action, members, feedback, f'children[{index}].', step, selections, announcement)
             return (tuple(members), later, policy, feedback['id']), feedback['id']
+        completion = trigger[3]
         if action is None:
+            # Only the current outcome can advance. The failure writer
+            # independently uses the latest authenticated display verdict.
+            proof = self.worker_turns.get(last['id'])
+            verdict = proof.posts[-1]['verdict'] if proof and proof.posts else trigger[-1]
+            if last['status'] == 'failed' and not (proof and proof.waits and proof.waits[-1][3] is None):
+                completion = self.delegated_review(last, completion, verdict, code)
             _require(child['status'] == 'failed' and last['status'] in ('failed', 'cancelled')
                      and child['note'] == (
                          f"carrier chain leg {last['id']} failed; causal_leaf_id={last['id']}; "
-                         f"causal_status={last['status']}; causal_verdict={trigger[-1] or '(none)'}; "
+                         f"causal_status={last['status']}; causal_verdict={verdict or '(none)'}; "
                          f"causal_revisit_of_task_id={last['revisit_of_task_id'] or '(none)'}; "
                          f"causal_reason={last['note'] or '(no summary)'}"), code)
         elif action.kind == 'advance':
@@ -3215,7 +3414,9 @@ class _Dispatch:
                        if action.reason in ('verdict_mismatch', 'reviewer_non_approve')
                        else f"carrier chain aborted after {last['id']}")
             _require(child['status'] == 'failed' and child['note'] == message, code)
-        return (tuple(members), later, policy), members[-1][3]
+        if child['status'] == 'failed':
+            completion = self.delegated_review(child, completion, None, code)
+        return (tuple(members), later, policy), completion
 
     def join_members(self, decision: Any, step: int, changes: list, feedback: dict | None, result_id: int) -> tuple:
         from runtime.orchestrator.fanout import FanoutState
@@ -3270,6 +3471,9 @@ class _Dispatch:
                      and task['note'] == f'Fan-out to {len(ids)} children: ' + ', '.join(note), code)
             repairable = not self.inner_members and all(
                 c['status'] == 'completed' and c['task_type'] == 'subtask' for c, _, _ in selections)
+            for proof in self.worker_turns.values():
+                self.budget.work(1 + len(proof.posts))
+                _require(all(post['id'] > result_id for post in proof.posts), 'ordinary_feedback_allocation')
             return verified(members, fanout=True), (), repairable
 
         _require(decision.action == 'delegate' and (decision.then or decision.expect_verdict is not None)
@@ -3296,8 +3500,10 @@ class _Dispatch:
                      and all(row[k] is None for k in ('decision_json', 'verdict', 'waiting_on_job_ids', 'local_ci',
                          'learnings', 'duration_seconds', 'token_count', 'output_dir')), code)
             policy = policy, feedback['id'], row['id'], task['note']
-        elif not decision.then or selections[-1][0]['status'] == 'cancelled':
+        else:
             _require(self.current_chain(step) == [m[0] for m in members], code)
+            if action is not None and action.kind == 'advance':
+                self.delegated_review(selections[-1][0], members[-1][3], members[-1][-1], code)
         checked = verified(members, fanout=False)
         self.finish_history(tuple(m[0] for m in checked), step)
         if self.history:
@@ -3338,6 +3544,11 @@ class _Dispatch:
             if self.prior_allocation and parent is None and decision.then:
                 _require(selection[0]['note'] == report.output_summary
                          and selection[0]['final_output_dir'] == report.output_dir, code)
+            # A worker with only an assessment has no parseable action
+            # for the terminal chain reader. It wakes before any advance.
+            if self.manager_actor(leg.agent) and report.manager_self_evaluation is not None:
+                _require(index == len(changes), code)
+                return members, selections, policy, None
             action = compute_advance_action(chain=chain, report=report, completed_agent=leg.agent,
                                             reviewer_agents=reviewers)
             if index == len(changes):

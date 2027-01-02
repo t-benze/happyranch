@@ -4502,7 +4502,20 @@ The same terminal evidence must still hold when an earlier worker
 becomes history. Preserve refusal identities without inventing a
 session, distinguish preclaim refusal from consumed recovery and keep
 earlier waits separate. The latest wait may still supply a fanout
-display after a silent failure. Match each recovery to its own origin,
+display after a silent failure or cancellation. The same result can
+supply the verdict in a failed carrier's causal text. Confirm each
+review and the terminal control separately. Only the worker launches
+inside a passive slot. Date its owner's failure from the actual batch,
+failed leg, review and join when checking a later retry.
+
+Check the exact parked owner on resume refusals. A winning terminal
+failure can leave a final park without a resume. Authenticate a manager
+doing worker work by its own policy binding and worker purpose.
+The reserved assessment supplies no action for a successor. Keep the
+[worker and wait checks](contracts/task-orchestration.md) in the same
+bounded read and repeat them at the next admission.
+
+Match each recovery to its own origin,
 acceptance and settlement. A blocked recovery parks with one report.
 Completion by a later ordinary session cannot settle the earlier episode.
 A nested first leg dates with its carrier in both historical walks,

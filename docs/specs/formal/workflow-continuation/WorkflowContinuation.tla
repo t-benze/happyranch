@@ -127,6 +127,7 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           spawn |-> <<>>, receipt |-> <<>>, passive |-> <<>>,
           native |-> <<>>, accepted |-> <<>>, corrections |-> <<>>,
           peer |-> <<>>, nested |-> <<>>, resume |-> <<>>, closed |-> <<>>,
+          disposition |-> <<>>, retrySlot |-> <<>>, losses |-> <<>>, worker |-> <<>>,
           admission |-> "matched", physical |-> FALSE]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -231,6 +232,22 @@ ResumedRefusal == [Silent EXCEPT !.resume = <<"A","A","A","ordinary",<<"A">>,"">
 RecoveredPark == [Repeated EXCEPT !.resume = <<"Q","Q","Q","park",<<"Q","B">>,"B">>]
 \* Both failed advances leave the same exhausted prefix with a later owner.
 ClosedPrefix == [ClearedWorker EXCEPT !.tail = TRUE, !.closed = <<"W","APPROVE","V">>]
+\* A supplied the display, B ended silently. The control and the
+\* passive owner's own review are independent of A's reported verdict.
+LegExit == [PeerExit EXCEPT !.waitResult = "APPROVE", !.waitReport = "APPROVE",
+            !.disposition = <<"B","exit","APPROVE","rejected">>]
+PeerStop == [LegExit EXCEPT !.disposition = <<"B","cancel","founder","">>]
+FailedSlot == [SecondJoin EXCEPT !.passive = <<"A","leg">>,
+               !.retrySlot = <<"A","leg","rejected","joined","agentMismatch",0>>]
+\* The same parked owner is debited until either a resume or a winning failure.
+TwoLosses == [Mixed EXCEPT !.parks = <<"A-ok">>, !.resumes = <<"A-ok">>,
+              !.losses = <<"A","A">>]
+ThreeLosses == [TwoLosses EXCEPT !.losses = <<"A","A","A">>, !.resumes = <<>>,
+                !.residue = "A-ok", !.disposition = <<"A","failed","won","reread">>]
+\* Policy evidence follows the actor. The purpose remains worker execution.
+SelfStatic == [ClosedPrefix EXCEPT !.worker = <<"worker","static","W","rollback">>]
+SelfLegacy == [SelfStatic EXCEPT !.worker[2] = "v1"]
+SelfAdmitted == [SelfStatic EXCEPT !.worker = <<"worker","v2","W","wake">>]
 BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
@@ -275,6 +292,15 @@ Prior(k,a) ==
           RecoveredPark, [RecoveredPark EXCEPT !.resume[3] = "B"],
           [RecoveredPark EXCEPT !.resume[5] = <<"Q","Q","B">>],
           ClosedPrefix, [ClosedPrefix EXCEPT !.closed[2] = "REQUEST_CHANGES"],
+          LegExit, [LegExit EXCEPT !.disposition[3] = ""], [LegExit EXCEPT !.disposition[4] = ""],
+          PeerStop, [PeerStop EXCEPT !.disposition[1] = "A"], [PeerStop EXCEPT !.peer[3] = "B"],
+          FailedSlot, [FailedSlot EXCEPT !.retrySlot[2] = "B"], [FailedSlot EXCEPT !.retrySlot[4] = "pending"],
+          [FailedSlot EXCEPT !.retrySlot[5] = "notFailed"],
+          TwoLosses, ThreeLosses, [TwoLosses EXCEPT !.resumes = <<>>],
+          [ThreeLosses EXCEPT !.losses[2] = "pending"], [ThreeLosses EXCEPT !.retired = FALSE],
+          [ThreeLosses EXCEPT !.disposition[3] = "contended"],
+          SelfStatic, SelfLegacy, SelfAdmitted, [SelfStatic EXCEPT !.worker[1] = "manager"],
+          [SelfLegacy EXCEPT !.worker[3] = "other"], [SelfAdmitted EXCEPT !.worker[4] = "rollback"],
           [ClosedPrefix EXCEPT !.closed[3] = "W"], [ClosedPrefix EXCEPT !.links = <<<<"W","U",1>>>>],
           NoLaunch, [NoLaunch EXCEPT !.native[2] = 2], [NoLaunch EXCEPT !.retired = FALSE],
           Consumed, [Consumed EXCEPT !.native[5][1] = "other"], [Consumed EXCEPT !.native[6] = FALSE],
@@ -315,7 +341,23 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ p.displayed = (IF p.results = <<>> THEN 80 ELSE p.results[Len(p.results)])
               /\ p.reported \in p.cuts
               /\ (p.invalid # <<>> => p.reported = Head(p.invalid))
-              /\ p.parks = p.resumes
+              /\ IF Len(p.losses) = 3
+                 THEN /\ p.losses = <<"A","A","A">> /\ p.parks = <<p.residue>> /\ p.residue = "A-ok"
+                      /\ p.resumes = <<>> /\ p.disposition = <<"A","failed","won","reread">>
+                 ELSE /\ p.parks = p.resumes
+                      /\ (p.losses # <<>> => p.losses = <<"A","A">> /\ p.parks = <<"A-ok">>)
+              /\ (p.peer # <<>> /\ p.disposition # <<>> =>
+                    /\ p.disposition[1] = p.peer[2]
+                    /\ IF p.disposition[2] = "exit"
+                       THEN p.disposition[3] = p.waitReport /\ p.disposition[4] = "rejected"
+                       ELSE p.disposition = <<p.peer[2],"cancel","founder","">>)
+              /\ (p.retrySlot # <<>> =>
+                    /\ p.passive[1] = p.receipt[3][1]
+                    /\ p.retrySlot = <<p.passive[1],p.passive[2],"rejected","joined","agentMismatch",0>>)
+              /\ (p.worker # <<>> =>
+                    /\ p.worker[1] = "worker" /\ p.worker[3] = p.closed[1]
+                    /\ IF p.worker[2] = "v2" THEN p.worker[4] = "wake"
+                       ELSE p.worker[2] \in {"static","v1"} /\ p.worker[4] = "rollback")
               /\ (p.residue # "" => p.residue = p.parks[Len(p.parks)])
               /\ p.later = p.intervals /\ DOMAIN p.later = DOMAIN p.excluded
               /\ \A i \in DOMAIN p.later :
@@ -404,6 +446,8 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                                          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
                                          PeerExit, LaterPeer, Nested, InnerNested, ResumedRefusal,
                                          RecoveredPark, ClosedPrefix,
+                                         LegExit, PeerStop, FailedSlot, TwoLosses, ThreeLosses,
+                                         SelfStatic, SelfLegacy, SelfAdmitted,
                                          NoLaunch, Consumed, Preclaim, Correction, Prefix,
                                          Silent, Blocked, InnerExit, WaitExit, RolledBack, InitialError, FirstInvalid,
                                          SecondJoin, InnerJoin, ManagerWait, MiddleMiss, Opposite, LegacyPass, Precedence}
