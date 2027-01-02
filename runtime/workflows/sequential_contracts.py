@@ -462,6 +462,24 @@ class GenericDefinitionPin(Closed):
     capabilities: Literal['workflow-sequential-capabilities@2']
 
 
+class AgentOverride(BindingClaim):
+    principal: Annotated[Token, Field(json_schema_extra={'not': {'const': 'founder'}})]
+
+    @model_validator(mode='after')
+    def agent_only(self) -> Self:
+        if self.principal == 'founder':
+            raise ValueError('reserved principal')
+        return self
+
+
+class FounderOverride(Closed):
+    role: Name
+    assignee: Literal['founder']
+
+
+RoleOverride = AgentOverride | FounderOverride
+
+
 class GenericStepOverride(Closed):
     node: Name
     # model_fields_set retains omission versus explicit null. Resolution and
@@ -477,7 +495,7 @@ class GenericStartCommand(Closed):
     settings: SettingsPin
     request: Text
     inputs: Annotated[tuple[InputValue, ...], BeforeValidator(_array), Field(max_length=32)]
-    role_overrides: Annotated[tuple[BindingClaim, ...], BeforeValidator(_array), Field(max_length=16)] = ()
+    role_overrides: Annotated[tuple[RoleOverride, ...], BeforeValidator(_array), Field(max_length=16)] = ()
     step_overrides: Annotated[tuple[GenericStepOverride, ...], BeforeValidator(_array), Field(max_length=32)]
     lower_limits: GenericLimits
 

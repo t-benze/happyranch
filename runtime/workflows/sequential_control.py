@@ -19,7 +19,7 @@ from runtime.infrastructure.db.tasks import RetryClaim
 from runtime.models import TaskRecord, TaskStatus
 from runtime.workflows.authority import generic_assignment_authority
 from runtime.workflows.sequential_assignments import (
-    _roles, resolve_node_assignment, selection_agent,
+    AssignmentRefusal, _roles, resolve_node_assignment, selection_agent, stored_agent_roles,
 )
 from runtime.workflows.sequential_contracts import GenericControl, GenericCounters, GenericNodeCounters, GenericStepOverride
 from runtime.workflows.sequential_definition import SequentialContractError, _json, generic_limits, parse_generic_start
@@ -130,9 +130,14 @@ def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> C
         history = _engine_rows(conn, 'workflow_seq_assignments', budget, 'run_id=?', (run['id'],))
     workflow_content(org.root, command.model_dump(mode='json'))
     if assignment is not None:
+        _require(isinstance(assignment, dict) and 'assignee' not in assignment
+                 and isinstance(assignment.get('principal'), str) and assignment['principal'] != 'founder'
+                 and assignment.get('node') == run['held_node_id'], 'control_assignment_conflict')
         node = next(node for node in compiled.definition.nodes if node.id == assignment['node'])
         target = command.target_agent_id if command.action == 'reassign' else assignment['principal']
-        overrides = {row['role']: row['principal'] for row in resolved['roles']}
+        overrides = stored_agent_roles(start, resolved)
+        if target == 'founder':
+            raise AssignmentRefusal('principal_unavailable', role=node.role)
         overrides[node.role] = target
         roles = tuple(dict(role=role, principal=principal) for role, principal in overrides.items())
         value = json.loads(run['start_bytes'])

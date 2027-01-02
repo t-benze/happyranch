@@ -14,7 +14,7 @@ from pydantic import WithJsonSchema, field_serializer
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.infrastructure.task_pause_controls import MAX_GENERATION
 from runtime.workflows.coding_authority_history import _bounded_rows
-from runtime.workflows.sequential_assignments import eligible_role_agents
+from runtime.workflows.sequential_assignments import FOUNDER_ASSIGNMENT_READY, eligible_role_agents, founder_rules
 from runtime.workflows.sequential_contracts import (
     Closed, GenericDefinitionPin, GenericLimits, GenericRoleRequirement,
     RequiredInput, SettingsPin, Token,
@@ -64,10 +64,14 @@ class CustomRoleView(StartRoleViewV2):
     node_id: str
     title: str
     revisions: int
+    founder_assignable: bool
+    founder_assignment_reason: Literal['founder_assignment_entry_node', 'founder_assignment_return_into'] | None
+    founder_incompatible_with: tuple[str, ...]
 
 
 class CustomDefinitionView(StartDefinitionViewV2):
     roles: tuple[CustomRoleView, ...]
+    founder_assignment_ready: bool = FOUNDER_ASSIGNMENT_READY
 
 
 class SelectorEntry(Closed):
@@ -262,8 +266,13 @@ def _definitions(conn: sqlite3.Connection, org: Any, budget: _ReadBudget,
             raise ProjectionRefusal('sequential_definition_unavailable')
         definition = compiled.definition
         requirements = dict(definition.roles)
+        budget.work(sum(1 + len(node.outcomes) for node in definition.nodes))
+        rules = founder_rules(compiled)
         yield compiled, CustomDefinitionView(selector=key, pin=pin, description=definition.description,
             roles=tuple(CustomRoleView(role=node.role, node_id=node.id, revisions=node.limits.revisions,
+                founder_assignable=rules[node.role].reason is None,
+                founder_assignment_reason=rules[node.role].reason,
+                founder_incompatible_with=rules[node.role].neighbors,
                 title=json.loads(node.responsibilities[1])['name'], requirement=requirements[node.role],
                 responsibilities=node.responsibilities) for node in definition.nodes),
             required_inputs=definition.required_inputs, definition_limits=definition.limits, registered=True,

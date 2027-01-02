@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from runtime.orchestrator.agent_def import AgentDef
 from runtime.orchestrator.executor_registry import get_registry
@@ -12,7 +12,7 @@ from runtime.orchestrator.task_selection import (
     TaskSelectionError, resolve_handoff_selection, resolve_task_selection,
 )
 from runtime.workflows.authority import AuthorityAdmissionCapture, generic_assignment_authority
-from runtime.workflows.sequential_contracts import GenericStartCommand, GenericStepOverride
+from runtime.workflows.sequential_contracts import BindingClaim, FounderOverride, GenericStartCommand, GenericStepOverride
 from runtime.workflows.sequential_definition import GenericCompiledDefinition
 
 
@@ -58,6 +58,57 @@ def _executor(agent: AgentDef) -> dict:
                 command_adapter_id=profile.command_adapter_id)
 
 
+# Release boundary. No request, settings or environment override.
+FOUNDER_ASSIGNMENT_READY = False
+
+
+class FounderRule(NamedTuple):
+    node: str
+    reason: str | None
+    neighbors: tuple[str, ...]
+
+
+def founder_rules(compiled: GenericCompiledDefinition) -> dict[str, FounderRule]:
+    """Only authenticated org graphs have one launch role per node."""
+    if not compiled.pin.identity.startswith('org/'):
+        return {}
+    definition = compiled.definition
+    roles = {node.id: node.role for node in definition.nodes}
+    adjacent = {role: set() for role in roles.values()}
+    returns = set()
+    for node in definition.nodes:
+        for _, edge in node.outcomes:
+            if edge.action == 'next':
+                target = roles[edge.node]
+                adjacent[node.role].add(target)
+                adjacent[target].add(node.role)
+                if edge.consume_counter == 'node_revisions':
+                    returns.add(edge.node)
+    return {role: FounderRule(key,
+            'founder_assignment_entry_node' if key == definition.entry_node else
+            'founder_assignment_return_into' if key in returns else None,
+            tuple(sorted(adjacent[role]))) for key, role in roles.items()}
+
+
+def founder_conflict(command: GenericStartCommand, rules: dict[str, FounderRule]) -> str | None:
+    """Same precedence for compiled pins and read-only discovery projections."""
+    founders = {item.role for item in command.role_overrides if isinstance(item, FounderOverride)}
+    if not founders:
+        return None
+    if not founders <= rules.keys():
+        return 'founder_assignment_unsupported_definition'
+    if any(rules[role].reason == 'founder_assignment_entry_node' for role in founders):
+        return 'founder_assignment_entry_node'
+    if any(founders.intersection(rules[role].neighbors) for role in founders):
+        return 'founder_assignment_adjacent'
+    if any(rules[role].reason for role in founders):
+        return 'founder_assignment_return_into'
+    founder_nodes = {rules[role].node for role in founders}
+    if any(edit.node in founder_nodes for edit in command.step_overrides):
+        return 'founder_assignment_step_override'
+    return None
+
+
 def require_explicit_roles(compiled: GenericCompiledDefinition, command: GenericStartCommand) -> None:
     """Fresh-only semantic check; historical syntax may contain empty arrays."""
     validate_assignment_keys(compiled, command)
@@ -65,11 +116,20 @@ def require_explicit_roles(compiled: GenericCompiledDefinition, command: Generic
     for role, _ in compiled.definition.roles:
         if role not in supplied:
             raise AssignmentRefusal('role_required', role=role)
+    # Both fresh selection and the preselected batch writer call this after
+    # replay. Refuse before projecting agent fields or applying agent ceilings.
+    if any(isinstance(item, FounderOverride) for item in command.role_overrides):
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        conflict = founder_conflict(command, founder_rules(compiled))
+        if conflict:
+            raise SequentialRefusal(conflict)
+        if not FOUNDER_ASSIGNMENT_READY:
+            raise SequentialRefusal('founder_assignment_not_ready')
 
 
 def _eligible(requirement: Any, principal: str, agents: dict, teams: dict, team: str) -> str | None:
     agent = agents.get(principal)
-    if agent is None or agent['status'] != 'active' or not agent['executor']:
+    if principal == 'founder' or agent is None or agent['status'] != 'active' or not agent['executor']:
         return 'principal_unavailable'
     member = teams.get(agent['team'])
     if agent['team'] != team or member is None:
@@ -107,12 +167,38 @@ def _check_role_principals(compiled: GenericCompiledDefinition, roles: list[dict
             raise AssignmentRefusal('independence', role=role)
 
 
+def captured_entry_principal(resolved: dict, compiled: GenericCompiledDefinition) -> str:
+    """Preflight and batch projection precede full snapshot authentication."""
+    nodes = resolved.get('nodes') if isinstance(resolved, dict) else None
+    if isinstance(nodes, list):
+        for item in nodes:
+            if isinstance(item, dict) and item.get('node') == compiled.definition.entry_node:
+                principal = item.get('principal')
+                if isinstance(principal, str) and principal != 'founder' and 'assignee' not in item:
+                    return principal
+                break
+    raise AssignmentRefusal('principal_unavailable')
+
+
+def stored_agent_roles(start: GenericStartCommand, resolved: dict) -> dict[str, str]:
+    """Never replace mixed historical claims with an agent-only reconstruction."""
+    from runtime.workflows.sequential_history import _require
+    roles = resolved.get('roles') if isinstance(resolved, dict) else None
+    _require(all(isinstance(item, BindingClaim) for item in start.role_overrides)
+             and isinstance(roles, list) and all(isinstance(item, dict) and 'assignee' not in item
+                 and isinstance(item.get('role'), str) and isinstance(item.get('principal'), str)
+                 and item['principal'] != 'founder' for item in roles), 'assignment_roles_conflict')
+    return {item['role']: item['principal'] for item in roles}
+
+
 def _roles(compiled: GenericCompiledDefinition, command: GenericStartCommand, defaults: tuple,
            authority: dict, team: str) -> list[dict]:
     # Keep the positional tuple slot used by control/access callers; it conveys
     # no defaults. Only the explicit principal list can select a fresh target.
     require_explicit_roles(compiled, command)
-    explicit = {item.role: item.principal for item in command.role_overrides}
+    explicit = {item.role: item.principal for item in command.role_overrides if isinstance(item, BindingClaim)}
+    if len(explicit) != len(command.role_overrides):
+        raise AssignmentRefusal('role_ineligible')
     roles = [dict(role=role, principal=explicit[role], origin='run') for role, _ in compiled.definition.roles]
     _check_role_principals(compiled, roles, authority, team)
     return roles
@@ -200,7 +286,8 @@ def recheck_launch_assignment(assignment: dict, target: AgentDef) -> AssignmentR
     A success is selection syntax only, never provider availability or authority.
     """
     role, node = assignment['role'], assignment['node']
-    if target.name != assignment['principal']:
+    if ('assignee' in assignment or target.name == 'founder' or target.name != assignment.get('principal')
+            or not isinstance(assignment.get('executor'), dict) or not isinstance(assignment.get('selection'), dict)):
         return AssignmentRefusal('principal_changed', role=role, node=node)
     try:
         resolve_task_selection(target, assignment['selection']['model_override'],
@@ -226,7 +313,10 @@ def validate_assignment_snapshot(value: dict, compiled: GenericCompiledDefinitio
     validate_generic_assignment_authority(value['authority'], org_slug=org_slug)
     validate_assignment_keys(compiled, command)
     roles = value['roles']
-    explicit = {item.role: item.principal for item in command.role_overrides}
+    # This storage revision authenticates agent-only histories. A mixed
+    # command cannot borrow an ordinary assignment, even with fresh digests.
+    explicit = {item.role: item.principal for item in command.role_overrides if isinstance(item, BindingClaim)}
+    _require(len(explicit) == len(command.role_overrides), 'assignment_roles_conflict')
     _require(type(roles) is list and len(roles) == len(compiled.definition.roles)
         and all(type(item) is dict and item.keys() == {'role', 'principal', 'origin'}
             and item['role'] == role and type(item['principal']) is str
@@ -239,19 +329,19 @@ def validate_assignment_snapshot(value: dict, compiled: GenericCompiledDefinitio
     targets = {item['role']: item['principal'] for item in roles}
     edits = {item.node: item.model_dump(include={'model', 'reasoning_effort'}, exclude_unset=True)
              for item in command.step_overrides}
-    _require(len(value['nodes']) == len(compiled.definition.nodes), 'assignment_nodes_conflict')
+    _require(type(value['nodes']) is list and len(value['nodes']) == len(compiled.definition.nodes), 'assignment_nodes_conflict')
     for node, stored in zip(compiled.definition.nodes, value['nodes'], strict=True):
         requested = edits.get(node.id, {})
         principal = targets[node.role]
         agent = agents[principal]
         selection = dict(model_override=requested.get('model'), reasoning_effort_override=requested.get('reasoning_effort'),
                          override_source='manager' if any(v is not None for v in requested.values()) else None)
-        _require(stored.keys() == {'node', 'role', 'principal', 'executor', 'requested', 'origins', 'selection', 'effective'}
+        _require(type(stored) is dict and stored.keys() == {'node', 'role', 'principal', 'executor', 'requested', 'origins', 'selection', 'effective'}
                  and (stored['node'], stored['role'], stored['principal']) == (node.id, node.role, principal)
                  and stored['requested'] == requested and stored['selection'] == selection
                  and stored['origins'] == {key: ('clear' if requested[key] is None else 'run')
                      if key in requested else 'agent_default' for key in ('model', 'reasoning_effort')}
                  and stored['effective'] == {key: requested.get(key) if requested.get(key) is not None
                      else agent.get(key) for key in ('model', 'reasoning_effort')}
-                 and stored['executor'].keys() == {'name', 'kind', 'workspace_adapter_id', 'command_adapter_id'}
+                 and type(stored['executor']) is dict and stored['executor'].keys() == {'name', 'kind', 'workspace_adapter_id', 'command_adapter_id'}
                  and stored['executor']['name'] == agent['executor'], 'assignment_node_conflict')

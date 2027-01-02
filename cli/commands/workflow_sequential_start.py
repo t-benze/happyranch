@@ -108,6 +108,10 @@ def cmd_workflow_sequential_start_compose(args: argparse.Namespace) -> None:
         print(f'error: {code}; preserve original input, operation key and composed pins', file=sys.stderr)
         raise SystemExit(2) from None
     if isinstance(command, ComposeInputV2):
-        print('@2 admission supported; composition is read-only; copy the decision unchanged into your own '
-              'genuine FINAL completion, preserving pins and operation keys', file=sys.stderr)
+        from runtime.workflows.sequential_contracts import FounderOverride
+        if any(isinstance(role, FounderOverride) for member in command.workflows for role in member.role_overrides):
+            print('founder_assignment_not_ready: read-only preview. Do not submit.', file=sys.stderr)
+        else:
+            print('@2 admission supported; composition is read-only; copy the decision unchanged into your own '
+                  'genuine FINAL completion, preserving pins and operation keys', file=sys.stderr)
     print(decision.decode('utf8'))

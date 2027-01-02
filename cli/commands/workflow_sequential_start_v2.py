@@ -7,11 +7,14 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import Field, field_serializer, model_validator
 
-from runtime.workflows.sequential_assignments import parse_assignment_start, require_explicit_roles
+from runtime.workflows.sequential_assignments import (
+    FounderRule, founder_conflict, parse_assignment_start, require_explicit_roles,
+)
 from runtime.workflows.sequential_contracts import (
-    BindingClaim, Closed, GenericLimits, GenericStepOverride, InputValue, SettingsPin, Text, Token,
+    AgentOverride, Closed, GenericLimits, GenericStepOverride, InputValue, RoleOverride, SettingsPin, Text, Token,
 )
 from runtime.workflows.sequential_definition import generic_limits, validate_generic_start
+from runtime.workflows.sequential_engine import SequentialRefusal
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _generic_limits_value
 from runtime.workflows.sequential_release import generic_start_catalog
 from runtime.workflows.sequential_start import _batch_decision
@@ -24,7 +27,7 @@ class ComposeMemberV2(Closed):
     operation_key: Token
     request: Text
     inputs: Annotated[list[InputValue], Field(max_length=32)]
-    role_overrides: Annotated[list[BindingClaim], Field(max_length=16)]
+    role_overrides: Annotated[list[RoleOverride], Field(max_length=16)]
     step_overrides: Annotated[list[GenericStepOverride], Field(max_length=32)]
     lower_limits: GenericLimits
 
@@ -87,7 +90,8 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
         start = parse_assignment_start(_bytes(dict(format=context.start_format,
             **member.model_dump(mode='json', exclude={'definition'}, exclude_unset=True),
             definition=value.pin.model_dump(mode='json'))))
-        principals = {item.role: item.principal for item in start.role_overrides}
+        claimed = {item.role for item in start.role_overrides}
+        principals = {item.role: item.principal for item in start.role_overrides if isinstance(item, AgentOverride)}
         if isinstance(value, CustomDefinitionView):
             if (not _owner(org, value.pin.identity) or not value.registered or start.inputs
                     or [item.model_dump() for item in value.required_inputs] != [
@@ -97,27 +101,38 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
             ceilings = {item.node_id: item.revisions for item in value.roles}
             if (not 1 <= len(ceilings) == len(value.roles) <= 16
                     or any(item.node_id != 'n_' + item.role[2:] or not item.role.startswith('r_')
-                           or not set(item.requirement.independent_of) <= principals.keys() for item in value.roles)
-                    or set(principals) != {item.role for item in value.roles}
+                           or not set(item.requirement.independent_of) <= claimed for item in value.roles)
+                    or claimed != {item.role for item in value.roles}
                     or any(step.node not in ceilings for step in start.step_overrides)):
                 raise ValueError('sequential_assignment_role_required')
+            rules = {item.role: FounderRule(item.node_id, item.founder_assignment_reason,
+                                           item.founder_incompatible_with) for item in value.roles}
+            conflict = founder_conflict(start, rules)
+            if conflict:
+                raise ValueError(conflict)
             requested = dict(start.lower_limits.node_revisions)
             if not requested.keys() <= ceilings.keys():
                 raise ValueError('sequential_lower_limits_exceed_settings')
             # Omission inherits the definition ceiling, never a lower Setup cap.
             for bound in (value.definition_limits, value.limits):
                 revisions = dict(bound.node_revisions)
-                if (any(requested.get(node, ceiling) > min(ceiling, revisions.get(node, ceiling))
-                        for node, ceiling in ceilings.items())
-                        or any(getattr(start.lower_limits, key) > getattr(bound, key)
-                               for key in ('max_visits', 'max_events', 'max_recoveries'))):
+                if any(getattr(start.lower_limits, key) > getattr(bound, key)
+                       for key in ('max_visits', 'max_events', 'max_recoveries')):
+                    raise ValueError('sequential_lower_limits_exceed_settings')
+                if any(requested.get(node, ceiling) > min(ceiling, revisions.get(node, ceiling))
+                       for node, ceiling in ceilings.items()):
+                    if claimed != principals.keys():
+                        raise ValueError('founder_assignment_not_ready')
                     raise ValueError('sequential_lower_limits_exceed_settings')
         else:
             compiled, = generic_start_catalog(member.definition)
             if compiled.pin != value.pin:
                 raise ValueError('sequential_definition_conflict')
             requirements = compiled.definition.roles
-            require_explicit_roles(compiled, start)
+            try:
+                require_explicit_roles(compiled, start)
+            except SequentialRefusal as exc:
+                raise ValueError(exc.code) from None
             validate_generic_start(start, compiled, original_limits=value.limits)
             if (any(getattr(start.lower_limits, key) > getattr(value.limits, key) for key in ('max_visits', 'max_events', 'max_recoveries'))
                     or generic_limits(compiled, start.lower_limits) != generic_limits(compiled, value.limits, start.lower_limits)):
@@ -126,8 +141,9 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
         for role, principal in principals.items():
             if principal not in candidates[role]:
                 raise ValueError('sequential_assignment_role_ineligible:' + role)
-        if any(principals[role] is None or any(principals[role] == principals[other]
-                for other in requirement.independent_of) for role, requirement in requirements):
+        if any(principals[role] == principals.get(other)
+               for role, requirement in requirements if role in principals
+               for other in requirement.independent_of):
             raise ValueError('sequential_assignment_independence')
         workflows.append(dict(start.model_dump(mode='json', exclude_unset=True),
                               lower_limits=_generic_limits_value(start.lower_limits)))
