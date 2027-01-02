@@ -543,6 +543,10 @@ def register(sub) -> None:
             "is preserved and the save may stand. After failure or disconnect inspect "
             "org/agents/<agent-id>.md, the path, generated instruction pair and applicable settings "
             "read-only. A returned settings write can still lack final verification. "
+            "Check links, origin and private residue. A verified veto or private refusal "
+            "can finish as a failure. A saved URL stays saved. Unresolved writer history "
+            "can keep the entire org offline at startup, including launches and replies, "
+            "even after repair. See docs/agent-guides/contracts/runtime-lifecycle.md. "
             "Do not retry automatically."
         ),
         epilog=(

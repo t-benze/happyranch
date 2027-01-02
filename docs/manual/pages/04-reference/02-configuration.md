@@ -54,6 +54,12 @@ repos:
 
 Explicit init, active creation/enrollment and `manage-repo add` provision repositories. With a configured key and verified absence, update saves a corrected URL and publishes a fresh clone exclusively. Remove drops only the key without Git. Session launch attempts a best-effort fast-forward of existing clones. It leaves missing clones for explicit provisioning.
 
+A refused update can leave a saved URL and private files. Check the current
+definition, literal paths, links, origin and residue read-only before any
+further action. Never infer rollback or retry automatically. A later repair
+does not release [unresolved writer history](../../../agent-guides/contracts/runtime-lifecycle.md),
+which can keep the whole org offline at startup, including launches and replies.
+
 A ready workspace or successful refresh does not verify source. For requested source, agents check the authorized key, literal and effective origin, and full ref or exact pin as described in `make-worktree`. They use verified full commit IDs, recheck current tips and report missing prerequisites. File reads need no checkout. Edits require a guarded worktree.
 
 ## Session timeout overrides

@@ -107,6 +107,12 @@ ref or switch or reset the primary. Stop and report missing prerequisites.
   completed. Other errors can leave an incomplete refresh or an inserted
   checkout whose identity could not be verified. Delivered HTTP errors exit 1.
 
+A final veto with no writes or a private refusal before any publication
+attempt with verified refresh can finish as a recorded failure. A saved URL
+still stands. [Unresolved history](../../../../docs/agent-guides/contracts/runtime-lifecycle.md)
+can keep the whole org offline at startup, including launches and replies,
+even after a later repair succeeds.
+
 After failure or lost delivery, inspect `org/agents/<agent-id>.md` and the
 literal `repos/<name>` path read-only. Check links and origin before acting.
 Never assume rollback or retry automatically. With verified absence, seek

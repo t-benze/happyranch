@@ -1,24 +1,26 @@
 """Absent-only manage-repo recovery. Never give Git a public destination."""
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import ctypes
+import json
 import os
 from pathlib import Path
-import selectors
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from typing import Callable
 
+from runtime.org_secrets.content import command_scope
 from runtime.orchestrator.agent_def import AgentDef
+from runtime.orchestrator.repo_git import GitWork, run_git
+from runtime.orchestrator.repo_inventory import Inventory, inventory
 from runtime.orchestrator.context_builder import ContextBuilder
 from runtime.orchestrator.executor_registry import get_registry
 from runtime.orchestrator.workspace_adapters import (
     ClaudeWorkspaceAdapter, OpencodeWorkspaceAdapter, PersistentWorkspaceSetup,
-    _workspace_skills_transaction, canonical_instruction_pair_ok,
+    _workspace_skills_transaction, canonical_instruction_pair_ok, build_settings_json, bash_allow_prefixes_for_agent,
 )
 
 
@@ -71,48 +73,6 @@ def _publish(source_dir: int, source: str, dest_dir: int, dest: str) -> None:
         raise OSError(ctypes.get_errno(), "exclusive insertion failed")
 
 
-def _check_index_flags(clone: Path, *, require_empty: bool = False) -> None:
-    """A quiet diff can skip paths marked skip-worktree or assume-unchanged."""
-    command = ["git", "--no-optional-locks", "-C", str(clone), "-c", "core.fsmonitor=false",
-               "ls-files", "--cached", "-v", "-z"]
-    deadline = time.monotonic() + 5
-    budget = 16 * 1024 * 1024
-    try:
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}) as child:
-            try:
-                assert child.stdout is not None
-                with selectors.DefaultSelector() as ready:
-                    ready.register(child.stdout, selectors.EVENT_READ)
-                    pending = b""
-                    while True:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not ready.select(remaining):
-                            raise RecoveryConflict("private index inspection timed out")
-                        chunk = os.read(child.stdout.fileno(), 65536)
-                        if not chunk:
-                            break
-                        if require_empty:
-                            raise RecoveryConflict("unexpected tracked content in private index")
-                        budget -= len(chunk)
-                        if budget < 0:
-                            raise RecoveryConflict("private index inspection limit exceeded")
-                        records = (pending + chunk).split(b"\0")
-                        pending = records.pop()
-                        # Only ordinary cached entries (uppercase H) are verifiable.
-                        if len(pending) > 65536 or any(
-                            not record.startswith(b"H ") or len(record) <= 2 for record in records
-                        ):
-                            raise RecoveryConflict("private index prevents full checkout verification")
-                if pending or child.wait(timeout=max(0, deadline - time.monotonic())):
-                    raise RecoveryConflict("cannot verify private index")
-            finally:
-                if child.poll() is None:
-                    child.kill()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RecoveryConflict("cannot verify private index") from exc
-
-
 class RepoRecovery:
     """Track the first conflict separately from subsequent safe refresh work.
 
@@ -132,6 +92,13 @@ class RepoRecovery:
         self.parent_id = _identity(self.parent)
         self.clone_id: tuple[int, int] | None = None
         self.git_id: tuple[int, int] | None = None
+        self.work = GitWork(None)
+        self.binding_changed = False
+        self.attempts = 0
+        self.private_error: RecoveryConflict | None = None
+        self.interference = ""
+        self.residue: Inventory | None = None
+        self.outputs: dict[Path, tuple] = {}
         self.problem = ""
         self.delivery = "no checkout published"
         self._refresh = "refresh skipped"
@@ -170,15 +137,32 @@ class RepoRecovery:
                 or config.read_bytes() != self.config):
             raise RecoveryConflict(f"{location} origin could not be verified")
 
+    def _private_refusal(self, reason: str) -> RecoveryConflict:
+        self.private_error = RecoveryConflict(reason)
+        return self.private_error
+
     def observe(self) -> None:
-        if self.problem:
-            return
         try:
             self.check_path()
-        except RecoveryConflict as exc:
-            self.problem = str(exc)
-        except OSError:
-            self.problem = "cannot verify repository path"
+            if self.private_error is not None:
+                if (_identity(self.stage) != self.stage_id or _identity(self.clone) != self.private_id
+                        or self.residue is None or self.residue != inventory(self.stage_fd)):
+                    raise RecoveryConflict("private residue changed or unverified")
+                self._check_metadata(self.clone, "private")
+        except (RecoveryConflict, OSError, ValueError, RecursionError) as exc:
+            reason = str(exc) if isinstance(exc, RecoveryConflict) else "cannot verify repository path"
+            self.interference = self.interference or reason
+            self.problem = self.problem or reason
+
+    def eligible(self) -> bool:
+        return (self.private_error is not None and not self.interference
+                and self.residue is not None and self.work.complete()
+                and not self.binding_changed and self.attempts == 0)
+
+    def _claim_target(self, directory: int) -> int:
+        """Count entry into either exclusive claim, including a denied rename."""
+        self.attempts += 1
+        return directory
 
     def provision(self, stack: ExitStack, url: str, current: Callable[[], AgentDef]) -> bool:
         """False is reserved for Git's ordinary clone failure or timeout."""
@@ -221,11 +205,13 @@ class RepoRecovery:
                 if self.git_id is not None:
                     self._check_metadata(clone, "private")
 
+        self.stage, self.stage_fd, self.stage_id = stage, stage_fd, stage_id
+        self.clone, self.private_id = clone, clone_id
         check_source()
         self.delivery = "private clone incomplete, no publication attempted"
         try:
-            subprocess.run(["git", "clone", "--no-local", "--", url, str(clone)], capture_output=True,
-                           check=True, timeout=120)
+            run_git(["git", "clone", "--no-local", "--", url, str(clone)], work=self.work,
+                    check=True, timeout=120, stage_fd=stage_fd)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             return False
 
@@ -239,24 +225,41 @@ class RepoRecovery:
                 raise RecoveryConflict("private Git metadata missing")
             self.config = config.read_bytes()
 
+        self.residue = self.work.residue
+
+        def _check_index_flags(clone: Path, *, require_empty: bool = False) -> None:
+            command = ["git", "--no-optional-locks", "-C", str(clone), "-c", "core.fsmonitor=false",
+                       "ls-files", "--cached", "-v", "-z"]
+            try:
+                result = run_git(command, work=self.work, index=True, empty=require_empty,
+                                 env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                raise self._private_refusal("private index inspection timed out") from exc
+            except OSError as exc:
+                raise RecoveryConflict("cannot verify private index") from exc
+            if result.problem:
+                raise self._private_refusal(result.problem)
+            if result.truncated or result.returncode:
+                raise self._private_refusal("cannot verify private index")
+
         def private_git(*args: str, reject_diagnostics: bool = False) -> bytes:
             check_source()
             try:
-                result = subprocess.run(
+                result = run_git(
                     ["git", "--no-optional-locks", "-C", str(clone), *args],
-                    env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True, timeout=5,
+                    env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, work=self.work, timeout=5,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
-                raise RecoveryConflict("cannot verify private clone") from exc
+                raise self._private_refusal("cannot verify private clone") from exc
             if result.returncode or (reject_diagnostics and result.stderr):
-                raise RecoveryConflict("cannot verify private clone")
+                raise self._private_refusal("cannot verify private clone")
             return result.stdout
 
         expected = os.fsencode(url) + b"\n"
         origin = ("remote", "get-url", "--all", "origin")
         if (private_git("config", "--local", "--get-all", "remote.origin.url") != expected
                 or private_git(*origin) != expected):
-            raise RecoveryConflict("private clone origin mismatch")
+            raise self._private_refusal("private clone origin mismatch")
 
         def verify_private_checkout() -> None:
             # HEAD alone can carry a commit, even with no named refs.
@@ -264,7 +267,7 @@ class RepoRecovery:
                 ref = private_git("symbolic-ref", "--quiet", "--no-recurse", "HEAD", reject_diagnostics=True)
                 branch = ref.removeprefix(b"refs/heads/").removesuffix(b"\n")
                 if not branch or ref != b"refs/heads/" + branch + b"\n":
-                    raise RecoveryConflict("cannot verify private symbolic branch")
+                    raise self._private_refusal("cannot verify private symbolic branch")
                 check_source()
                 _check_index_flags(clone, require_empty=True)
                 # With an empty index and no untracked scan only headers are
@@ -273,11 +276,11 @@ class RepoRecovery:
                                      "-z", "--untracked-files=no", reject_diagnostics=True)
                 initial = b"# branch.oid (initial)\0# branch.head " + branch + b"\0"
                 if status not in (initial, initial + b"# branch.upstream origin/" + branch + b"\0"):
-                    raise RecoveryConflict("cannot verify private unborn branch")
+                    raise self._private_refusal("cannot verify private unborn branch")
                 return
             tips = private_git("rev-parse", "--revs-only", "HEAD^{commit}", "@{upstream}^{commit}").splitlines()
             if len(tips) != 2 or tips[0] != tips[1]:
-                raise RecoveryConflict("private branch and upstream could not be verified")
+                raise self._private_refusal("private branch and upstream could not be verified")
             private_git("-c", "core.fsmonitor=false", "diff", "--quiet", "--no-ext-diff",
                         "--no-textconv", "--ignore-submodules=all", "HEAD", "--")
             check_source()
@@ -289,9 +292,9 @@ class RepoRecovery:
         self.delivery = "private clone finished, publication uncertain"
         try:
             if mounted:
-                _publish(stage_fd, self.path.name, target_fd, self.path.name)
+                _publish(stage_fd, self.path.name, self._claim_target(target_fd), self.path.name)
             else:
-                _publish(source_fd, stage.name, target_fd, "repos" if whole else self.path.name)
+                _publish(source_fd, stage.name, self._claim_target(target_fd), "repos" if whole else self.path.name)
         except FileExistsError as exc:
             self.delivery = "private clone finished, exclusive claim lost"
             raise RecoveryConflict("another entry won the destination") from exc
@@ -311,9 +314,9 @@ class RepoRecovery:
             if not os.path.samestat(os.stat(cwd), os.fstat(git_fd)):
                 raise RecoveryConflict("published Git directory could not be verified")
             try:
-                result = subprocess.run(
+                result = run_git(
                     ["git", "--git-dir=.", *origin], cwd=cwd, pass_fds=(git_fd,),
-                    capture_output=True, timeout=5,
+                    work=self.work, timeout=5,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise RecoveryConflict("published origin verification timed out") from exc
@@ -370,6 +373,40 @@ class RepoRecovery:
         else:
             _identity(self.workspace / "learnings.md", directory=False)
 
+    def _verify_file(self, path: Path, expected: bytes) -> None:
+        identity = _identity(path, directory=False)
+        if identity is None:
+            raise RecoveryConflict("generated file missing")
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            info = os.fstat(source.fileno())
+            if ((info.st_dev, info.st_ino) != identity or not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1 or source.read(len(expected) + 1) != expected):
+                raise RecoveryConflict("generated file contents changed")
+            stamp = (identity, info.st_mode, info.st_ctime_ns, info.st_mtime_ns, expected)
+            if self.outputs.setdefault(path, stamp) != stamp:
+                raise RecoveryConflict("generated file changed after write")
+
+    def verify_refresh(self) -> None:
+        self._check_outputs(require_pair=True)
+        for path, stamp in self.outputs.items():
+            if _identity(path.parent) != self.output_dirs[path.parent]:
+                raise RecoveryConflict("generated directory changed")
+            self._verify_file(path, stamp[-1])
+        link = (self.workspace / "CLAUDE.md").lstat()
+        if (link.st_dev, link.st_ino, link.st_ctime_ns) != self.link_stamp:
+            raise RecoveryConflict("instruction link replaced")
+
+    def verify_private(self) -> str:
+        if not self.eligible() or self.refresh != "workspace refresh completed" or not self.outputs:
+            raise RecoveryConflict("private verification incomplete")
+        self.check_path()
+        self.verify_refresh()
+        with ExitStack() as stack:
+            fd, identity = _pin(stack, self.stage)
+            if identity != self.stage_id or inventory(fd) != self.residue:
+                raise RecoveryConflict("private residue changed")
+        return self.residue.digest
+
     def refresh_inputs(self, ctx: ContextBuilder, current: Callable[[], AgentDef]) -> AgentDef:
         """Use existing generators without following repos/ or probing an arrival."""
         with _filesystem("workspace"):
@@ -411,13 +448,40 @@ class RepoRecovery:
             self._settings_progress = ("provider settings skipped" if settings is not None
                                        else "provider settings not applicable")
             check()
+            proving = self.eligible()
+            history = self.workspace / "task_history.md"
+            if proving:
+                prior = history if history.exists() else self.workspace / "recent_tasks.md"
+                expected_history = (prior.read_bytes() if prior.exists() else
+                                    f"# Task History: {agent.name}\n\n".encode())
             self._refresh = "history and memory refresh incomplete"
-            PersistentWorkspaceSetup(ctx._settings).ensure_files(self.workspace, agent.name)
-            check()
+            # MemoryStore renders a timestamp. Share its command clock for
+            # the verification read, including callers outside HTTP middleware.
+            with command_scope() if proving else nullcontext():
+                PersistentWorkspaceSetup(ctx._settings).ensure_files(self.workspace, agent.name)
+                check()
+                if proving:
+                    self._verify_file(history, expected_history)
+                    memory = self.workspace / "memory"
+                    if memory.exists():
+                        from runtime.infrastructure.learnings_store import MemoryStore
+
+                        store = MemoryStore(memory)
+                        summaries = [s for s in store.list_entries(for_write=True) if s.lifecycle != "evicted"]
+                        self._verify_file(memory / "_index.md", store._index_content(summaries).encode())
+                    elif not (self.workspace / "learnings.md").is_file():
+                        raise RecoveryConflict("memory missing after refresh")
             self._refresh = "history and memory refreshed, instructions incomplete"
             writer = ctx.write_claude_md if isinstance(adapter, ClaudeWorkspaceAdapter) else ctx.write_agents_md
             writer(self.workspace, agent.name, agent.system_prompt)
             check(require_pair=True)
+            if proving:
+                render = (ctx._claude.render_claude_md if isinstance(adapter, ClaudeWorkspaceAdapter)
+                          else ctx._codex.render_agents_md)
+                self._verify_file(self.workspace / "AGENTS.md",
+                                  render(self.workspace, agent.name, agent.system_prompt).encode())
+                link = (self.workspace / "CLAUDE.md").lstat()
+                self.link_stamp = (link.st_dev, link.st_ino, link.st_ctime_ns)
             self._refresh = "instructions refreshed"
             if isinstance(adapter, ClaudeWorkspaceAdapter):
                 adapter.write_settings_json(self.workspace, agent_name=agent.name)
@@ -428,6 +492,17 @@ class RepoRecovery:
             check(require_pair=True)
             if settings is not None and settings_id is None:
                 raise RecoveryConflict("provider settings missing after refresh")
+            if proving:
+                if settings is not None:
+                    if provider == "claude":
+                        expected = build_settings_json(ctx._paths, [], agent_name=agent.name)
+                    else:
+                        prefixes = bash_allow_prefixes_for_agent(ctx._paths, agent.name)
+                        rules = {"*": "deny", **{f"{prefix} *": "allow" for prefix in prefixes}}
+                        expected = {"$schema": "https://opencode.ai/config.json", "permission": {"bash": rules}}
+                    self._verify_file(settings, (json.dumps(expected, indent=2) + "\n").encode())
+                self.output_dirs = {path.parent: _identity(path.parent) for path in self.outputs}
+                self.verify_refresh()
             self._settings_progress = ""
             self._refresh = "workspace refresh completed"
             return agent

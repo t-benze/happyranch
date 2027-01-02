@@ -67,6 +67,8 @@ from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, 
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.orchestrator.context_builder import ContextBuilder
 from runtime.orchestrator.repo_recovery import RecoveryConflict, RepoRecovery
+from runtime.orchestrator.producer_move import RepoFailure
+from runtime.orchestrator.repo_git import GitWork
 from runtime.orchestrator.agent_setup import provision_active_agent
 from runtime.orchestrator.workspace_adapters import (
     bash_allow_prefixes_for_agent,
@@ -713,6 +715,59 @@ async def manage_repo(
                 agent_definition(org.root, agent_def)
                 rendered = render_agent_text(replace(agent_def, repos=new_repos))
 
+            disposition = authority_change.native_disposition
+            writer_id = disposition.writer_id
+            staged = None
+            if recovery is not None:
+                from runtime.orchestrator.executor_registry import get_registry
+
+                recovery.work = GitWork(writer_id)
+                profile = get_registry().get_profile(agent_def.executor)
+                requested = (body.action, key, body.url)
+
+            def candidate(error: HTTPException, site: str, reason: str) -> HTTPException:
+                # Only these two call sites know whether a product effect was
+                # attempted. Confirmation runs after drain, naming and publication.
+                journal = authority_change.fence_journal_id
+                invocation = authority_change.publisher_invocation
+                if (not writer_id or not journal or not invocation or not authority_change.fenced
+                        or disposition.uncertain or disposition.repo_failure is not None):
+                    disposition.uncertain = True
+                    return error
+
+                def verify() -> dict:
+                    private = site == "private"
+                    expected = replace(agent_def, repos=new_repos) if private else agent_def
+                    expected_id = staged if private else source
+                    expected_revision = hashlib.sha256(rendered.encode()).hexdigest() if private else revision
+                    if (initial != loaded or authority_change.initial_bytes is None
+                            or hashlib.sha256(authority_change.initial_bytes).hexdigest() != revision
+                            or profile is None or get_registry().get_profile(agent_def.executor) != profile
+                            or requested != (body.action, body.repo_name, body.url)
+                            or authority_change.native_disposition is not disposition
+                            or disposition.writer_id != writer_id or not authority_change.fenced
+                            or recovery.work.writer != writer_id or agent_def.name != agent_name
+                            or active_path.is_symlink() or active_path.stat().st_nlink != 1
+                            or not os.path.samestat(expected_id, active_path.stat())
+                            or prompt_loader.load_agent_with_revision(paths, agent_name) != (expected, expected_revision)):
+                        raise RecoveryConflict("repository failure binding changed")
+                    if private:
+                        residue = recovery.verify_private()
+                    elif staged is not None or recovery.work.started:
+                        raise RecoveryConflict("unexpected repository effects")
+                    else:
+                        residue = None
+                    return dict(action=body.action.value, key=key, site=site, reason=reason,
+                                original_revision=revision, revision=expected_revision,
+                                definition="saved" if private else "unchanged",
+                                url_digest=hashlib.sha256(expected.repos[key].encode()).hexdigest(),
+                                attempts=recovery.attempts, residue=residue,
+                                refresh="complete" if private else "skipped")
+
+                disposition.repo_failure = RepoFailure(error, writer_id, slug, agent_name, agent_def.team,
+                                                        journal, invocation, verify)
+                return error
+
             def check_revision() -> None:
                 if (prompt_loader.agent_revision(paths, agent_name) != revision
                         or not os.path.samestat(source, active_path.stat())):
@@ -726,15 +781,18 @@ async def manage_repo(
                     try:
                         recovery.check_path()
                     except RecoveryConflict as exc:
-                        raise refuse(str(exc)) from exc
+                        raise candidate(refuse(str(exc)), "veto", str(exc)) from exc
                     except OSError as exc:
-                        raise refuse("cannot establish checkout absence") from exc
+                        reason = "cannot establish checkout absence"
+                        raise candidate(refuse(reason), "veto", reason) from exc
                 fd, tmp = tempfile.mkstemp(
                     prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
                 )
                 try:
                     with os.fdopen(fd, "w") as fh:
                         fh.write(rendered)
+                        if recovery is not None:
+                            staged = os.fstat(fh.fileno())
                     if recovery is not None:
                         check_revision()
                     os.replace(tmp, active_path)
@@ -775,13 +833,25 @@ async def manage_repo(
             saved = ("frontmatter entry WAS saved with the requested URL"
                      if body.action == RepoAction.update else "entry was dropped from frontmatter")
 
-            def failure(reason: str, status: int = 409) -> HTTPException:
-                authority_change.native_disposition.uncertain = True
+            def failure(reason: str, status: int = 409, *, verified: bool = False) -> HTTPException:
+                if not verified:
+                    disposition.uncertain = True
+                if status == 409 and recovery.problem and not reason.startswith(recovery.problem):
+                    reason = f"{recovery.problem}. {reason}"
                 return HTTPException(status, f"repo {key!r}: {saved}. {reason}. "
                                      f"{recovery.delivery}. {recovery.refresh}. {inspection}.")
 
             def bound() -> AgentDef:
                 fresh = current()
+                if body.action == RepoAction.update and (
+                    fresh != replace(agent_def, repos=new_repos)
+                    or prompt_loader.agent_revision(paths, agent_name) != hashlib.sha256(rendered.encode()).hexdigest()
+                    or not os.path.samestat(staged, active_path.stat())
+                    or get_registry().get_profile(agent_def.executor) != profile
+                ):
+                    # A compatible fresh edit can still support normal success,
+                    # but cannot prove this request's exact saved revision.
+                    recovery.binding_changed = True
                 if (fresh.repos.get(key) != new_repos.get(key)
                         or fresh.team != agent_def.team or fresh.role != agent_def.role
                         or fresh.enrolled_at != agent_def.enrolled_at):
@@ -796,22 +866,29 @@ async def manage_repo(
                             cloned = await asyncio.to_thread(recovery.provision, pins, body.url, bound)
                         except RecoveryConflict as exc:
                             recovery.problem = str(exc)
-                        if not cloned or recovery.problem:
-                            authority_change.native_disposition.uncertain = True
-                    recovery.observe()
+                            if exc is not recovery.private_error:
+                                disposition.uncertain = True
+                        if not cloned or not recovery.work.complete() or (recovery.problem and not recovery.eligible()):
+                            disposition.uncertain = True
+                    await asyncio.to_thread(recovery.observe)
                     refreshed = await asyncio.to_thread(recovery.refresh_inputs, ctx, bound)
                     if bound() != refreshed:
                         raise RecoveryConflict("definition changed after refresh, generated files may be stale")
-                    recovery.observe()
+                    await asyncio.to_thread(recovery.observe)
                 except RecoveryConflict as exc:
-                    reason = f"{recovery.problem}. {exc}" if recovery.problem else str(exc)
-                    raise failure(reason) from exc
+                    raise failure(str(exc)) from exc
                 except HTTPException as exc:
                     if exc.status_code == 404:
                         raise failure(str(exc.detail), 404) from exc
                     raise
                 if recovery.problem:
-                    raise failure(recovery.problem)
+                    if recovery.eligible() and not disposition.uncertain:
+                        error = failure(recovery.problem, verified=True)
+                        raise candidate(error, "private", recovery.problem) from recovery.private_error
+                    reason = recovery.problem
+                    if recovery.interference and recovery.interference != reason:
+                        reason += f". {recovery.interference}"
+                    raise failure(reason)
                 if not cloned:
                     raise failure("clone/pull failed", 502)
                 return {"ok": True}

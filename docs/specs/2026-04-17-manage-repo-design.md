@@ -60,8 +60,8 @@ visit the tracked tree. Index output scales with tracked name lengths. Read it i
 64 KiB chunks with a 16 MiB total limit and at most 64 KiB of unfinished
 record between reads. An oversized, malformed, timed-out or failed index
 inspection leaves the saved URL and private clone in place. Report 409 after
-safe refresh and keep the writer uncertain. Never repair the index or fetch
-again. These are probe budgets. The writer can outlast the CLI timeout,
+safe refresh. The saved URL is a real effect. A [verified refusal](#failed-writers)
+can finish without blocking startup. Never repair the index or fetch again. These are probe budgets. The writer can outlast the CLI timeout,
 including during process drain, refresh and reconciliation.
 
 Update makes one atomic exclusive claim. With an identified real parent
@@ -139,8 +139,43 @@ After a returned `False`, setup continues, then records the enrollment audit
 under the original manager and task before returning 500
 `agent_setup_incomplete`. An escaping setup exception skips that audit.
 Both failures retain the agent. Repair with `init-agent` after inspection.
-Clean writers settle. Partial or exceptional effects leave the original
-writer unknown, even after a separate successful repair.
+
+## Failed writers
+
+[Unresolved writer history](../agent-guides/contracts/runtime-lifecycle.md)
+can keep the whole org offline at startup, including launches and replies,
+even after a later successful repair. Each request has its own writer ID.
+Repair cannot release an earlier hold. HTTP status alone cannot establish
+the writer outcome.
+
+Only the original request can finish these two fenced failures.
+
+* The last physical lookup vetoed update or remove before even a temporary
+  definition was created. No product files changed.
+* Update saved the requested URL, private checkout verification refused before
+  either publication attempt, and fresh workspace generation completed safely.
+  Preserve the private tree for inspection.
+
+Both still return 409 and CLI exit 1. Require the exact escaping failure,
+unchanged binding, finished work, verified effects, successful naming and
+the same invocation's completed authority compensation. The locked transaction
+records a bounded `manage_repo_failed` action on the original writer alongside
+its ordinary v1 `settled` row. The action distinguishes unchanged from saved,
+records the reason and binds the definition and URL by digest. Startup readers
+still use the native lifecycle alone. No earlier row is rewritten.
+
+For update, a dedicated helper runs each Git command. Linux subreaping,
+drained pipes, direct and adopted statuses, final child exhaustion and helper
+exit establish closure. A private refusal also needs stable no-follow inventory
+of staging, Git metadata and content through refresh and drain. A scan allows
+32,768 entries and 256 MiB of names, link targets and file bytes. Missing
+platform proof or incomplete inventory leaves the failure unresolved.
+
+An attempted claim, even if denied, excludes the private-refusal outcome.
+Cancellation, failed reconciliation, uncertain writes and other unproved
+effects keep the hold. Failed terminal persistence leaves the active row.
+A lost acknowledgement can leave the complete pair committed and the live
+reservation retained. Neither is permission to retry.
 
 After failure or missing delivery, inspect the current definition and the
 literal workspace path read-only, including links, actual checkout origin and

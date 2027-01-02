@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, closing, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, contextmanager, closing, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 import hashlib
 import io
@@ -31,12 +31,17 @@ from cli.main import build_parser
 from runtime.config import Settings
 from runtime.daemon import paths as daemon_paths
 from runtime.daemon.routes import agents
+from runtime.daemon.state import DaemonState
+from runtime.runtime import RuntimeDir
+from runtime.workflows.profile_coordinator import ProfileCoordinator
+from runtime.infrastructure.producer_admission import NativeWriterStore
+from scripts.org_fence_test_support import guardian_test_scope
 from runtime.identities import registry
-from runtime.orchestrator import executor_registry, repo_recovery as recovery
+from runtime.orchestrator import executor_registry, repo_git, repo_inventory, repo_recovery as recovery
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.agent_def import AgentDef, parse_agent_file, render_agent_text
 from runtime.orchestrator.context_builder import ContextBuilder
-from runtime.orchestrator.producer_move import owner_for
+from runtime.orchestrator.producer_move import NativeWriterDisposition, owner_for
 from runtime.org_secrets import content as secret_content
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
@@ -75,6 +80,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             git(self.new, "add", "file")
             git(self.new, "commit", "-m", "new")
             self.tip = git(self.new, "rev-parse", "HEAD")
+            self.cold = None
             async with fixture(self.root / "private") as (org, client):
                 self.org, self.client = org, client
                 self.assertIsNotNone(org._profile_coordinator)
@@ -103,6 +109,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         (self.parent / "peer/work").write_text("unsaved")
                 self.dispositions, self.calls = [], []
                 naming, run = agents.naming_writer, subprocess.run
+                private = recovery.run_git
+                self.spawns = []
+
+                def private_command(argv, **kwargs):
+                    work = kwargs["work"]
+                    self.assertEqual(work.writer, self.dispositions[-1].writer_id)
+                    self.calls.append(tuple(argv))
+                    self.spawns.append((work, work.started + 1, kwargs["timeout"]))
+                    return private(argv, **kwargs)
 
                 def observe(org, interval):
                     self.dispositions.append(interval.native_disposition)
@@ -114,10 +129,60 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.calls.append(tuple(argv))
                     return run(argv, *args, **kwargs)
 
-                with patch.object(agents, "naming_writer", observe), patch.object(subprocess, "run", record):
+                with patch.object(agents, "naming_writer", observe), patch.object(subprocess, "run", record), \
+                        patch.object(recovery, "run_git", private_command):
                     yield
                 if parent and peer and self.parent.is_dir() and not self.parent.is_symlink():
                     self.assertTrue((self.parent / "peer/work").read_text().startswith("unsaved"))
+
+            if self.cold is not None:
+                await self.cold_load(self.cold)
+
+    async def cold_load(self, runnable: bool) -> None:
+        private = self.root / "private"
+        captures, passes = [], []
+        read, reconcile = NativeWriterStore.history_uncommitted, ProfileCoordinator.reconcile_startup
+
+        def history(store):
+            rows = read(store)
+            captures.append({key: value.state for key, value in rows.items()})
+            return rows
+
+        def startup(owner):
+            passes.append(len(captures))
+            return reconcile(owner)
+
+        with guardian_test_scope(), patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(private / "home")}), \
+                patch.object(executor_registry, "_registry", executor_registry.ExecutorRegistry()), \
+                patch.object(NativeWriterStore, "history_uncommitted", history), \
+                patch.object(ProfileCoordinator, "reconcile_startup", startup):
+            state = DaemonState.from_runtime(RuntimeDir.load(private / "runtime"), Settings())
+            try:
+                self.assertEqual(len(passes), 2)
+                for w in self.dispositions:
+                    durable = self.history(w.writer_id)[-1]
+                    self.assertEqual(captures[0][w.writer_id], durable)
+                    for start, end in zip(passes, [passes[1], len(captures)]):
+                        self.assertGreater(end, start)
+                        self.assertEqual(captures[start][w.writer_id], durable)
+                print("cold", [captures[0][w.writer_id] for w in self.dispositions],
+                      "passes", passes, "held", state.broken_orgs, flush=True)
+                if runnable:
+                    org = state.get_org("alpha")
+                    org.workflow_authority.verify_admission_ready()
+                    self.assertFalse(org._startup_publication_held or org._runner_admission_closed)
+                else:
+                    org = state._startup_held_orgs["alpha"]
+                    self.assertTrue(org._startup_publication_held and org._runner_admission_closed)
+                    self.assertIn("authority_pointer_not_ready", str(org._startup_authority_error))
+                    self.assertIn("profile_consumer_changed", state.broken_orgs["alpha"])
+                    with self.assertRaises(KeyError):
+                        state.get_org("alpha")
+            finally:
+                try:
+                    await state.close_all()
+                finally:
+                    state.metrics_store.close()
 
     def history(self, key):
         with closing(sqlite3.connect(self.org.root / "happyranch.db")) as db:
@@ -126,7 +191,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 (f"config:team-move-writer:{key}",),
             ).fetchall()
         states = []
+        self.failure_rows = []
         for action, actor, raw in rows:
+            if action == "manage_repo_failed":
+                self.assertEqual(actor, "native_writer")
+                data = json.loads(raw)
+                self.assertEqual(data["writer_id"], key)
+                self.assertEqual(states, ["active"])
+                self.failure_rows.append(data)
+                continue
             self.assertEqual((action, actor), ("team_move_native_writer", "native_writer"))
             data = json.loads(raw)
             states.append(data.pop("state"))
@@ -245,6 +318,719 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         else:
             self.assertEqual(self.settings.read_text(), "stale")
 
+    def failed(self, action: str, site: str) -> None:
+        self.assertFalse(self.terminal("settled").uncertain)
+        record, = self.failure_rows
+        self.assertEqual(record["outcome"], "FAILED")
+        self.assertEqual(record["action"], action)
+        self.assertEqual(record["key"], "sample")
+        self.assertEqual(record["site"], site)
+        self.assertEqual(record["attempts"], 0)
+        self.assertEqual(record["refresh"], "complete" if site == "private" else "skipped")
+        self.assertEqual(record["definition"], "saved" if site == "private" else "unchanged")
+        self.assertEqual(record["revision"], hashlib.sha256(self.canonical.read_bytes()).hexdigest())
+        self.assertNotIn(str(self.new), json.dumps(record))
+        self.assertTrue(record["reason"])
+        self.assertEqual(bool(record["residue"]), site == "private")
+        actual = parse_agent_file(self.canonical)
+        self.assertEqual(record["url_digest"], hashlib.sha256(actual.repos["sample"].encode()).hexdigest())
+        with closing(sqlite3.connect(self.org.root / "happyranch.db")) as db:
+            published, = db.execute("""SELECT j.publisher,j.publisher_invocation,j.state,p.state,
+                       j.generation,p.current_generation,j.snapshot_digest,p.snapshot_digest
+                FROM workflow_publication_journals j JOIN workflow_authority_pointers p
+                ON p.namespace=j.namespace AND j.id=p.journal_id WHERE j.id=?""", (record["journal"],))
+            self.assertEqual(published, ("manage_repo:compensation", record["invocation"], "cache_installed",
+                                          "ready", record["generation"], record["generation"],
+                                          record["digest"], record["digest"]))
+
+    def listing(self, count: int, extra: int = 0) -> int:
+        folder = self.new.joinpath(*(["d" * 249] * 13), "d" * 199)
+        folder.mkdir(parents=True)
+        for n in range(count):
+            (folder / f"{n:019d}").write_bytes(b"x")
+        if extra:
+            tail = self.new / ("s" * 249) / ("t" * 199)
+            tail.mkdir(parents=True)
+            (tail / ("z" * (extra - 453))).write_bytes(b"y")
+        git(self.new, "add", ".")
+        git(self.new, "commit", "-m", "long records")
+        self.tip = git(self.new, "rev-parse", "HEAD")
+        raw = subprocess.run(["git", "-C", str(self.new), "ls-files", "--cached", "-v", "-z"],
+                             capture_output=True, check=True, timeout=5).stdout
+        self.assertEqual(raw.count(b"\0"), count + 1 + bool(extra))
+        self.assertEqual(len(raw), 7 + 3472 * count + extra)
+        return len(raw)
+
+    async def test_listing_refusal(self) -> None:
+        for n, extra in ((5000, 0), (80, 0), (4832, 504), (4832, 505), (4832, 506)):
+            with self.subTest(n=n, extra=extra):
+                async with self.recovery(parent=n != 80):
+                    size = self.listing(n, extra)
+                    refused = size > 16777216
+                    with patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
+                        result = await self.cli("update", not extra, 409 if refused else 200)
+                    self.saved("update")
+                    self.refreshed()
+                    self.assertEqual(publish.call_count, int(not refused))
+                    work = self.spawns[0][0]
+                    self.assertTrue(work.complete())
+                    self.assertEqual(self.spawns, [(work, i + 1, t) for i, t in
+                                                   enumerate([120] + [5] * (6 if refused else 7))])
+                    self.assertIsNotNone(work.residue)
+                    print("inventory", work.residue.entries, work.residue.size,
+                          "headroom", repo_inventory.MAX_ENTRIES - work.residue.entries,
+                          repo_inventory.MAX_BYTES - work.residue.size, "reaped", work.finished, flush=True)
+                    print("listing", n + 1 + bool(extra), size, result.status_code, publish.call_count,
+                          self.history(self.dispositions[0].writer_id), flush=True)
+                    self.cold = True
+                    if refused:
+                        self.assertIn("private index inspection limit exceeded", result.text)
+                        self.assertFalse(self.path.exists())
+                        residue, = self.workspace.glob(".manage-repo-*")
+                        self.assertEqual(git(residue, "rev-parse", "HEAD"), self.tip)
+                        self.failed("update", "private")
+                    else:
+                        self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
+                        self.assertFalse(self.terminal("settled").uncertain)
+                        self.assertFalse(self.failure_rows)
+
+    @contextmanager
+    def refusal(self, site: str):
+        if site == "private":
+            git(self.new, "symbolic-ref", "HEAD", "refs/heads/gone")
+            yield
+            return
+        authority = self.org.workflow_authority
+        fence = authority._fence_under_lease
+
+        def arrive(**kwargs):
+            result = fence(**kwargs)
+            self.outsider(self.path.mkdir)
+            return result
+
+        with patch.object(authority, "_fence_under_lease", arrive):
+            yield
+
+    async def test_failure_persistence(self) -> None:
+        for site, cut in product(("veto", "private"), ("failure", "native", "before", "lost", "truncated",
+                                                       "wrong", "oversized", "missing")):
+            with self.subTest(site=site, cut=cut):
+                async with self.recovery():
+                    db = self.org.db
+                    insert = db.insert_audit_log_uncommitted
+                    write = self.owner.write_writer
+                    events = []
+
+                    def publishing(state, **kwargs):
+                        write(state, **kwargs)
+                        if state.state == "settled" and cut == "lost":
+                            self.assertEqual(self.history(state.writer_id), ["active", "settled"])
+                            self.assertEqual(len(self.failure_rows), 1)
+                            events.append("lost")
+                            raise OSError("lost acknowledgement")
+
+                    def inserting(scope, actor, action, payload, **kwargs):
+                        if action not in ("manage_repo_failed", "team_move_native_writer") or not self.dispositions:
+                            return insert(scope, actor, action, payload, **kwargs)
+                        key = self.dispositions[0].writer_id
+                        if scope != "config:team-move-writer:" + key:
+                            return insert(scope, actor, action, payload, **kwargs)
+                        self.assertTrue(db._lock._is_owned() and db._conn.in_transaction)
+                        self.live(key)
+                        if action == "manage_repo_failed":
+                            events.append("failure")
+                            if cut == "failure":
+                                raise OSError("failure denied")
+                            if cut == "missing":
+                                return 0
+                            if cut == "wrong":
+                                payload = dict(payload, writer_id="different")
+                            if cut == "oversized":
+                                payload = dict(payload, reason="x" * 4097)
+                            if cut == "truncated":
+                                payload = dict(payload)
+                                del payload["refresh"]
+                        else:
+                            events.append("native")
+                            if cut == "native":
+                                raise OSError("native denied")
+                        saved = insert(scope, actor, action, payload, **kwargs)
+                        self.live(key)
+                        if action == "team_move_native_writer" and cut == "before":
+                            raise OSError("before commit")
+                        return saved
+
+                    with self.refusal(site), patch.object(db, "insert_audit_log_uncommitted", inserting), \
+                            patch.object(self.owner, "write_writer", publishing), \
+                            self.assertLogs("runtime.orchestrator.producer_move", "ERROR"):
+                        with self.assertRaises(agents.HTTPException) as caught:
+                            await agents.manage_repo("alpha", "worker", agents.ManageRepoBody(**self.payload("update")),
+                                                     self.org)
+                    self.assertEqual(caught.exception.status_code, 409)
+                    self.assertIn("native writer evidence failed", " ".join(caught.exception.__notes__))
+                    self.assertEqual(events, ["failure"] + (["native"] if cut != "failure" else [])
+                                     + (["lost"] if cut == "lost" else []))
+                    key = self.dispositions[0].writer_id
+                    expected = ["active", "settled"] if cut == "lost" else ["active"]
+                    self.assertEqual(self.history(key), expected)
+                    self.assertEqual(len(self.failure_rows), int(cut == "lost"))
+                    self.assertEqual((await self.post("add")).status_code, 409)
+                    self.terminal("settled")
+                    with db._lock:
+                        self.assertEqual(self.owner.writers[key]["owner_id"], key)
+                    self.assertEqual(self.history(key), expected)
+                    self.cold = cut == "lost"
+
+    async def test_failure_interference(self) -> None:
+        for cut in ("arrival", "residue", "metadata", "stage", "corrupt", "redirect", "lost", "restore"):
+            with self.subTest(cut=cut):
+                async with self.recovery():
+                    refresh = recovery.RepoRecovery.refresh_inputs
+                    observed = []
+                    writer = recovery.ClaudeWorkspaceAdapter.write_settings_json
+                    outside = self.root / "outside"
+                    outside.write_text("preserved")
+
+                    def settings(*args, **kwargs):
+                        writer(*args, **kwargs)
+                        if cut == "corrupt":
+                            self.settings.write_text("{}")
+                        if cut == "redirect":
+                            self.settings.rename(self.root / "settings")
+                            self.settings.symlink_to(outside)
+
+                    def disturb(instance, *args):
+                        self.assertIsNotNone(instance.private_error)
+                        self.assertEqual(instance.problem, str(instance.private_error))
+                        stage = instance.stage
+                        if cut == "arrival":
+                            self.outsider(self.path.mkdir)
+                        elif cut in ("residue", "restore"):
+                            (stage / "extra").write_text("new")
+                        elif cut == "metadata":
+                            (stage / ".git/HEAD").chmod(0o600)
+                        elif cut == "stage":
+                            stage.rename(self.root / "displaced")
+                            shutil.copytree(self.root / "displaced", stage)
+                        elif cut == "lost":
+                            instance.work.proved = False
+                        try:
+                            return refresh(instance, *args)
+                        finally:
+                            observed.append(instance.interference)
+                            if cut == "restore":
+                                (stage / "extra").unlink()
+
+                    with self.refusal("private"), patch.object(recovery.RepoRecovery, "refresh_inputs", disturb), \
+                            patch.object(recovery.ClaudeWorkspaceAdapter, "write_settings_json", settings), \
+                            patch.object(recovery, "_publish", wraps=recovery._publish) as claim:
+                        response = await self.cli("update", False, 409)
+                    claim.assert_not_called()
+                    self.assertIn("private branch and upstream", response.text)
+                    self.assertEqual(outside.read_text(), "preserved")
+                    self.saved("update")
+                    if cut not in ("corrupt", "redirect"):
+                        self.refreshed()
+                    if cut in ("arrival", "metadata", "stage", "restore", "residue"):
+                        self.assertTrue(observed[0])
+                    self.assertTrue(self.terminal("unknown").uncertain)
+                    self.assertFalse(self.failure_rows)
+                    if cut == "lost":
+                        self.cold = False
+
+    def test_index_stream(self) -> None:
+        for tail in (65535, 65536, 65537):
+            index = repo_git.Index(False)
+            self.assertEqual(index.feed(b"H " + b"a" * (tail - 3)), "")
+            refusal = index.feed(b"x")
+            if tail == 65537:
+                self.assertIn("verification", refusal)
+            else:
+                self.assertFalse(refusal)
+                self.assertFalse(index.feed(b"\0H b\0"))
+                self.assertFalse(index.pending)
+        index = repo_git.Index(False)
+        block = b"H abcde\0" * 8192
+        for _ in range(256):
+            for part in (block[:1], block[1:257], block[257:-1], block[-1:]):
+                self.assertEqual(index.feed(part), "")
+        self.assertEqual(index.remaining, 0)
+        self.assertIn("limit", index.feed(b"H"))
+        for record in (b"S a\0", b"h a\0", b"H \0", b"? x\0"):
+            self.assertIn("verification", repo_git.Index(False).feed(record))
+
+    def test_private_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            stage = root / "owned"
+            stage.mkdir()
+            outside = root / "outside"
+            outside.write_bytes(b"unrelated")
+            (stage / "link").symlink_to(outside)
+            data = stage / "data"
+            data.write_bytes(b"tracked")
+            fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                snapshot = repo_inventory.inventory(fd)
+                self.assertEqual(snapshot.entries, 2)
+                self.assertEqual(snapshot.size, len(os.fsencode(outside)) + 8 + 7)
+                outside.write_bytes(b"not followed")
+                self.assertEqual(repo_inventory.inventory(fd), snapshot)
+                for limit, peak in (("MAX_BYTES", snapshot.size), ("MAX_ENTRIES", snapshot.entries)):
+                    for room in (1, 0, -1):
+                        with patch.object(repo_inventory, limit, peak + room):
+                            if room >= 0:
+                                self.assertEqual(repo_inventory.inventory(fd), snapshot)
+                            else:
+                                with self.assertRaisesRegex(ValueError, "limit"):
+                                    repo_inventory.inventory(fd)
+                data.write_bytes(b"changed")
+                self.assertNotEqual(repo_inventory.inventory(fd), snapshot)
+                data.chmod(0o600)
+                self.assertNotEqual(repo_inventory.inventory(fd), snapshot)
+                os.link(outside, stage / "shared")
+                with self.assertRaisesRegex(ValueError, "unowned"):
+                    repo_inventory.inventory(fd)
+            finally:
+                os.close(fd)
+
+    async def test_refusal_binding(self) -> None:
+        for site, fault in product(("veto", "private"), ("entry", "final", "error", "invocation", "compensation",
+                                                         "stamp", "revision", "identity", "late")):
+            with self.subTest(site=site, fault=fault):
+                async with self.recovery():
+                    authority = self.org.workflow_authority
+                    naming = agents.naming_writer
+                    refresh = registry.refresh_names
+                    publication = authority.publish_after_supported_change
+                    calls, observed = [], []
+
+                    def names(*args, **kwargs):
+                        if (fault == "entry" and not calls) or (fault == "final" and calls):
+                            with patch.object(registry, "reconcile_namespace", side_effect=OSError("unavailable")):
+                                result = refresh(*args, **kwargs)
+                        else:
+                            result = refresh(*args, **kwargs)
+                        calls.append(result)
+                        return result
+
+                    @asynccontextmanager
+                    async def unwind(org, interval):
+                        async with naming(org, interval):
+                            try:
+                                yield interval
+                            except agents.HTTPException as exc:
+                                if fault == "error":
+                                    raise agents.HTTPException(exc.status_code, exc.detail) from exc
+                                if fault == "invocation":
+                                    interval.publisher_invocation = "wrong"
+                                raise
+
+                    def publish(**kwargs):
+                        self.assertEqual(kwargs["publisher"], "manage_repo:compensation")
+                        if fault == "compensation":
+                            return False
+                        result = publication(**kwargs)
+                        if fault == "revision":
+                            self.canonical.write_bytes(self.canonical.read_bytes() + b"\n")
+                        elif fault == "identity":
+                            shadow = self.root / "copy"
+                            shadow.write_bytes(self.canonical.read_bytes())
+                            shadow.replace(self.canonical)
+                        elif fault == "late":
+                            self.dispositions[0].uncertain = True
+                        return result
+
+                    with self.org.db._lock:
+                        conn = self.org.db._conn
+                        if fault == "stamp":
+                            conn.execute("""CREATE TEMP TRIGGER deny_stamp BEFORE UPDATE ON workflow_publication_journals
+                                WHEN NEW.state='cache_installed' AND NEW.publisher='manage_repo:compensation'
+                                BEGIN SELECT RAISE(ABORT, 'cache stamp denied'); END""")
+                    try:
+                        with self.refusal(site), patch.object(registry, "refresh_names", names), \
+                                patch.object(agents, "naming_writer", unwind), \
+                                patch.object(authority, "publish_after_supported_change", publish):
+                            response = await self.cli("update", site == "private", 409)
+                    finally:
+                        if fault == "stamp":
+                            with self.org.db._lock:
+                                conn.execute("DROP TRIGGER deny_stamp")
+                    self.assertIn("read-only", response.text)
+                    self.assertEqual(calls, [fault != "entry", fault != "final"])
+                    self.assertTrue(self.terminal("unknown").uncertain)
+                    self.assertFalse(self.failure_rows)
+                    with closing(sqlite3.connect(self.org.root / "happyranch.db")) as db:
+                        observed = db.execute("""SELECT j.state,p.state FROM workflow_publication_journals j
+                            JOIN workflow_authority_pointers p ON p.namespace=j.namespace
+                            WHERE j.namespace=? ORDER BY j.rowid DESC LIMIT 1""", (authority.namespace,)).fetchone()
+                    if fault in ("compensation", "invocation"):
+                        self.assertEqual(observed, ("prepared", "fenced"))
+                    elif fault == "stamp":
+                        self.assertEqual(observed, ("pointer_committed", "ready"))
+                    else:
+                        self.assertEqual(observed, ("cache_installed", "ready"))
+
+    async def test_mixed_failures(self) -> None:
+        for unresolved in ("active", "unknown", "both"):
+            with self.subTest(unresolved=unresolved):
+                async with self.recovery():
+                    with self.refusal("private"):
+                        await self.cli("update", False, 409)
+                        self.failed("update", "private")
+                    save = self.owner.writer_store.save_uncommitted
+
+                    def deny_terminal(row):
+                        if row.state != "active":
+                            raise OSError("terminal denied")
+                        return save(row)
+
+                    old = {}
+                    if unresolved != "unknown":
+                        with patch.object(self.owner.writer_store, "save_uncommitted", deny_terminal), \
+                                self.assertLogs("runtime.orchestrator.producer_move", "ERROR"):
+                            await self.cli("update", True, 409)
+                        old[self.dispositions[-1].writer_id] = ["active"]
+                    if unresolved != "active":
+                        with patch.object(repo_inventory, "MAX_ENTRIES", 1):
+                            await self.cli("update", False, 409)
+                        old[self.terminal("unknown").writer_id] = ["active", "unknown"]
+                    self.assertFalse(self.path.exists())
+                    git(self.new, "symbolic-ref", "HEAD", "refs/heads/main")
+                    await self.cli("update", True, 200)
+                    self.terminal("settled")
+                    for key, states in old.items():
+                        self.assertEqual(self.history(key), states)
+                        self.assertFalse(self.failure_rows)
+                    self.cold = False
+
+    async def test_refusal_waiter(self) -> None:
+        for phase, cancel in product(("veto", "private", "refresh"), (False, True)):
+            with self.subTest(phase=phase, cancel=cancel):
+                async with self.recovery():
+                    site = "veto" if phase == "veto" else "private"
+                    gate = self.org.workflow_authority._async_writer_lock
+                    acquire, shield = gate.acquire, asyncio.shield
+                    validate = recovery.RepoRecovery.__init__
+                    settings = recovery.ClaudeWorkspaceAdapter.write_settings_json
+                    run = recovery.run_git
+                    queued, resumed = asyncio.Event(), asyncio.Event()
+                    entered, release = threading.Event(), threading.Event()
+                    order = []
+                    second = None
+
+                    def block():
+                        entered.set()
+                        if not release.wait(10):
+                            raise AssertionError("waiter did not release work")
+                        order.append("worker returned")
+
+                    def validation(instance, *args):
+                        validate(instance, *args)
+                        if phase == "veto" and not entered.is_set():
+                            block()
+
+                    def probe(argv, **kwargs):
+                        result = run(argv, **kwargs)
+                        if phase == "private" and "rev-parse" in argv:
+                            block()
+                        return result
+
+                    def refresh(*args, **kwargs):
+                        settings(*args, **kwargs)
+                        if phase == "refresh" and not entered.is_set():
+                            block()
+
+                    async def lock():
+                        if asyncio.current_task() is second:
+                            self.assertTrue(gate.locked())
+                            queued.set()
+                        result = await acquire()
+                        if asyncio.current_task() is second:
+                            order.append("waiter")
+                        return result
+
+                    def drain(operation):
+                        task = asyncio.current_task()
+                        if task is first and task.cancelling():
+                            order.append(task.cancelling())
+                            resumed.set()
+                        return shield(operation)
+
+                    async def request(action):
+                        try:
+                            return await agents.manage_repo("alpha", "worker",
+                                agents.ManageRepoBody(**self.payload(action)), self.org)
+                        except agents.HTTPException as error:
+                            return error
+
+                    with self.refusal(site), patch.object(gate, "acquire", lock), \
+                            patch.object(asyncio, "shield", drain), patch.object(recovery, "run_git", probe), \
+                            patch.object(recovery.RepoRecovery, "__init__", validation), \
+                            patch.object(recovery.ClaudeWorkspaceAdapter, "write_settings_json", refresh):
+                        first = asyncio.create_task(request("update"))
+                        try:
+                            self.assertTrue(await asyncio.to_thread(entered.wait, 6))
+                            second = asyncio.create_task(request("remove"))
+                            await asyncio.wait_for(queued.wait(), 4)
+                            a = self.dispositions[0].writer_id
+                            with self.org.db._lock:
+                                b, = set(self.owner.writers) - {a}
+                            if cancel:
+                                for n in (1, 2):
+                                    resumed.clear()
+                                    first.cancel()
+                                    await asyncio.wait_for(resumed.wait(), 4)
+                                    self.assertEqual(order[-1], n)
+                            self.live(a)
+                            self.live(b)
+                            self.assertFalse(first.done() or second.done())
+                        finally:
+                            release.set()
+                            await asyncio.wait_for(asyncio.gather(
+                                *[t for t in (first, second) if t], return_exceptions=True
+                            ), 15)
+                    self.assertEqual(order, ([1, 2] if cancel else []) + ["worker returned", "waiter"])
+                    if cancel:
+                        with self.assertRaises(asyncio.CancelledError) as caught:
+                            first.result()
+                        if site == "private":
+                            self.assertIsInstance(caught.exception.__cause__, agents.HTTPException)
+                        self.terminal("unknown", 0)
+                    else:
+                        self.assertEqual(first.result().status_code, 409)
+                        self.terminal("settled", 0)
+                        failure, = self.failure_rows
+                        self.assertEqual(failure["site"], site)
+                    self.assertEqual(self.dispositions[1].writer_id, b)
+                    self.terminal("settled", 1)
+                    if site == "veto":
+                        # The arrival blocks the waiter at validation, or at
+                        # its own fence if cancellation stopped validation.
+                        self.assertEqual(second.result().status_code, 409)
+                        self.assertEqual(parse_agent_file(self.canonical), self.before)
+                    else:
+                        self.assertEqual(second.result(), {"ok": True})
+                        self.saved("remove")
+                    self.cold = not cancel
+
+    async def test_git_deadlines(self) -> None:
+        for target in ("config", "remote", "for-each-ref", "rev-parse", "diff", "ls-files",
+                       "symbolic-ref", "status", "published"):
+            with self.subTest(target=target):
+                async with self.recovery():
+                    if target in ("symbolic-ref", "status"):
+                        self.new = self.root / "unborn"
+                        git(self.root, "init", "--bare", "-b", "main", str(self.new))
+                    run = recovery.run_git
+                    selected = []
+
+                    def expire(argv, **kwargs):
+                        if ("--git-dir=." in argv if target == "published" else target in argv):
+                            self.assertEqual(kwargs["timeout"], 5)
+                            selected.append(tuple(argv))
+                            kwargs["timeout"] = 0
+                        return run(argv, **kwargs)
+
+                    with patch.object(recovery, "run_git", expire), \
+                            patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
+                        response = await self.cli("update", False, 409)
+                    self.assertEqual(len(selected), 1)
+                    self.saved("update")
+                    self.refreshed()
+                    self.assertTrue(self.spawns[-1][0].complete())
+                    if target == "published":
+                        publish.assert_called_once()
+                        self.assertTrue(self.path.is_dir())
+                        self.assertIn("inserted but unverified", response.text)
+                        self.assertIn("timed out", response.text)
+                        self.assertTrue(self.terminal("unknown").uncertain)
+                    else:
+                        publish.assert_not_called()
+                        self.assertFalse(self.path.exists())
+                        self.failed("update", "private")
+
+    async def test_index_faults(self) -> None:
+        for cut in ("partial", "truncated", "invalid", "exit", "short", "beyond"):
+            with self.subTest(cut=cut):
+                async with self.recovery():
+                    # Only the streaming command sees this synthetic transport.
+                    shim = self.root / "git"
+                    shim.write_text(f"""#!{sys.executable}
+import os, sys, time
+assert 'ls-files' in sys.argv
+os.write(1, b'H fi')
+time.sleep(.03)
+if {cut!r} == 'partial':
+    time.sleep(2)
+if {cut!r} != 'truncated':
+    os.write(1, b'le\\x00')
+if {cut!r} == 'invalid':
+    os.write(1, b'S other\\x00')
+sys.exit(1 if {cut!r} == 'exit' else 0)
+""")
+                    shim.chmod(0o700)
+                    run = recovery.run_git
+                    observed = []
+
+                    def probe(argv, **kwargs):
+                        if "ls-files" in argv:
+                            observed.append(kwargs["timeout"])
+                            kwargs["env"]["PATH"] = str(self.root)
+                            if cut in ("partial", "beyond"):
+                                kwargs["timeout"] = .4 if cut == "partial" else -.01
+                        return run(argv, **kwargs)
+
+                    with patch.object(recovery, "run_git", probe):
+                        response = await self.cli("update", True, 200 if cut == "short" else 409)
+                    self.assertEqual(observed, [5])
+                    if cut == "short":
+                        self.assertEqual((self.path / "file").read_text(), "new payload")
+                        self.terminal("settled")
+                    else:
+                        self.assertIn("index", response.text)
+                        self.assertFalse(self.path.exists())
+                        self.failed("update", "private")
+                        if cut == "partial":
+                            self.assertIn("timed out", response.text)
+
+    async def test_refused_delivery(self) -> None:
+        for site, action in (("private", "update"), ("veto", "update"), ("veto", "remove")):
+            for file, loss in ((True, False), (False, False), (True, True)):
+                with self.subTest(site=site, action=action, file=file, loss=loss):
+                    async with self.recovery():
+                        with self.refusal(site):
+                            result = await self.cli(action, file, 409, loss=loss)
+                        self.failed(action, site)
+                        self.assertIn("read-only", result.text)
+                        if site == "private":
+                            self.saved(action)
+                            self.refreshed()
+                        else:
+                            self.assertEqual(self.calls, [])
+                            self.assertEqual(self.settings.read_text(), "stale")
+                            self.assertEqual(parse_agent_file(self.canonical), self.before)
+
+    async def test_lost_wait(self) -> None:
+        async with self.recovery():
+            loop = asyncio.get_running_loop()
+            pending = []
+            entered, release = threading.Event(), threading.Event()
+            write = recovery.ClaudeWorkspaceAdapter.write_settings_json
+
+            def slow(*args, **kwargs):
+                entered.set()
+                if not release.wait(8):
+                    raise AssertionError("client did not disconnect")
+                return write(*args, **kwargs)
+
+            def lose(request):
+                self.assertEqual(json.loads(request.content), self.payload("update"))
+                self.assertTrue(request.headers["authorization"] == HEADERS["Authorization"])
+                pending.append(asyncio.run_coroutine_threadsafe(self.client.request(
+                    request.method, request.url.raw_path.decode(), headers=request.headers, content=request.content
+                ), loop))
+                if not entered.wait(6):
+                    raise AssertionError("server never reached refresh")
+                raise httpx.ReadError("lost wait")
+
+            def invoke():
+                with cli_agents.OpcClient("http://synthetic.test", daemon_paths.read_token()) as cli, \
+                        patch.object(cli._client, "_transport", httpx.MockTransport(lose)), \
+                        patch.object(cli_agents.OpcClient, "from_env", return_value=cli):
+                    args = build_parser().parse_args(["manage-repo", "--org", "alpha", "update",
+                        "--agent", "worker", "--repo-name", "sample", "--url", str(self.new)])
+                    args.func(args)
+
+            with self.refusal("private"), patch.object(recovery.ClaudeWorkspaceAdapter, "write_settings_json", slow):
+                try:
+                    with self.assertRaisesRegex(httpx.ReadError, "lost wait"):
+                        await asyncio.to_thread(invoke)
+                    self.live(self.dispositions[0].writer_id)
+                    self.assertFalse(pending[0].done())
+                finally:
+                    release.set()
+                    responses = await asyncio.wait_for(asyncio.gather(
+                        *(asyncio.wrap_future(f) for f in pending)), 12)
+            response, = responses
+            self.assertEqual(response.status_code, 409)
+            self.failed("update", "private")
+            self.cold = True
+
+    async def test_evidence_limits(self) -> None:
+        async with self.recovery():
+            original = self.canonical.read_bytes()
+            self.new = self.root / "synthetic-private-value"
+            with self.refusal("veto"):
+                response = await self.cli("update", True, 409)
+            self.failed("update", "veto")
+            disposition, = self.dispositions
+            with self.org.db._lock:
+                state = self.owner.writer_store.history_uncommitted()[disposition.writer_id]
+            receipt = disposition.repo_effects
+            self.assertNotIn(str(self.new), receipt.payload + response.text)
+            self.assertEqual(self.canonical.read_bytes(), original)
+            self.assertEqual(receipt.validated(state)["original_revision"], hashlib.sha256(original).hexdigest())
+            for room in (1, 0, -1):
+                # Trailing JSON whitespace isolates the wire bound. Noncanonical
+                # representations would still fail exact transactional readback.
+                padded = replace(receipt, payload=receipt.payload.ljust(4096 - room))
+                if room < 0:
+                    with self.assertRaisesRegex(ValueError, "bound"):
+                        padded.validated(state)
+                else:
+                    self.assertEqual(padded.validated(state), self.failure_rows[0])
+                for field, width in (("key", 32), ("reason", 128)):
+                    data = dict(self.failure_rows[0], **{field: "x" * (width - room)})
+                    candidate = replace(receipt, payload=json.dumps(data))
+                    if room < 0:
+                        with self.assertRaisesRegex(ValueError, "invalid"):
+                            candidate.validated(state)
+                    else:
+                        self.assertEqual(candidate.validated(state), data)
+
+    def test_inventory_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                path = root / "a"
+                with path.open("wb") as sparse:
+                    for delta in (-1, 0, 1):
+                        sparse.truncate(repo_inventory.MAX_BYTES - 1 + delta)
+                        if delta > 0:
+                            with self.assertRaisesRegex(ValueError, "byte limit"):
+                                repo_inventory.inventory(fd)
+                        else:
+                            self.assertEqual(repo_inventory.inventory(fd).size, repo_inventory.MAX_BYTES + delta)
+                    sparse.truncate(0)
+                for index in range(repo_inventory.MAX_ENTRIES - 2):
+                    (root / str(index)).touch()
+                self.assertEqual(repo_inventory.inventory(fd).entries, repo_inventory.MAX_ENTRIES - 1)
+                (root / "last").touch()
+                self.assertEqual(repo_inventory.inventory(fd).entries, repo_inventory.MAX_ENTRIES)
+                (root / "excess").touch()
+                with self.assertRaisesRegex(ValueError, "entry limit"):
+                    repo_inventory.inventory(fd)
+            finally:
+                os.close(fd)
+
+    async def test_index_clock(self) -> None:
+        async with self.recovery():
+            original = recovery.PersistentWorkspaceSetup.ensure_files
+
+            def cross_second(*args, **kwargs):
+                original(*args, **kwargs)
+                time.sleep(1.05)
+
+            with self.refusal("private"), patch.object(recovery.PersistentWorkspaceSetup, "ensure_files", cross_second):
+                with self.assertRaises(agents.HTTPException) as caught:
+                    await agents.manage_repo("alpha", "worker", agents.ManageRepoBody(**self.payload("update")),
+                                             self.org)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertIn("workspace refresh completed", caught.exception.detail)
+            self.failed("update", "private")
+
     async def test_absent_delivery(self):
         for action, parent, file in product(("remove", "update"), (True, False), (True, False)):
             with self.subTest(action=action, parent=parent, file=file):
@@ -282,7 +1068,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         include.write_text(f'[url "{alternate}"]\n insteadOf = {self.new}\n'
                                            if cut == "rewrite" else "[broken\n")
                         os.environ["GIT_CONFIG_GLOBAL"] = str(config)
-                    run = subprocess.run
+                    run = recovery.run_git
                     origins, inserted = [], []
 
                     def substitute() -> None:
@@ -309,7 +1095,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.outsider(substitute)
                         return result
 
-                    with patch.object(subprocess, "run", probe):
+                    with patch.object(recovery, "run_git", probe):
                         response = await self.cli("update", file, 200 if cut == "work" else 409)
                     self.saved("update")
                     self.refreshed()
@@ -378,7 +1164,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             config.write_text("[core]\n ignoreStat = true\n")
                         os.environ["GIT_CONFIG_GLOBAL"] = str(config)
                     self.calls.clear()
-                    run, stages = subprocess.run, []
+                    run, stages = recovery.run_git, []
 
                     def check_detached(path: Path) -> None:
                         self.assertEqual(git(path, "for-each-ref"), "")
@@ -434,7 +1220,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         return result
 
                     incomplete = kind not in ("empty", "trunk")
-                    with patch.object(subprocess, "run", clone), \
+                    with patch.object(recovery, "run_git", clone), \
                             patch.object(recovery, "_publish", wraps=recovery._publish) as publish:
                         response = await self.cli("update", file, 409 if incomplete else 200)
                     self.saved("update")
@@ -479,7 +1265,11 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         for text in ("WAS saved", "checkout incomplete", "no publication attempted",
                                      "refresh completed", "org/agents/worker.md", str(self.path), "read-only"):
                             self.assertIn(text, response.json()["detail"])
-                        self.assertTrue(self.terminal("unknown").uncertain)
+                        if kind in ("missing", "ignoreStat", "unborn-index", "broken-index"):
+                            # These controls actually mutate the stage after clone.
+                            self.assertTrue(self.terminal("unknown").uncertain)
+                        else:
+                            self.failed("update", "private")
                     else:
                         publish.assert_called_once()
                         self.assertFalse(self.terminal("settled").uncertain)
@@ -518,18 +1308,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             return pool.submit(change).result(timeout=10)
 
     async def test_final_lookup(self):
-        for action, fault in product(("remove", "update"), ("parent", "leaf", "empty", "clean")):
+        for action, fault in product(("remove", "update"), ("parent", "leaf", "empty", "clean", "populated")):
             with self.subTest(action=action, fault=fault):
-                async with self.recovery():
+                async with self.recovery(parent=fault != "populated"):
                     original = (self.canonical.stat().st_ino, self.canonical.read_bytes())
                     authority = self.org.workflow_authority
                     fence, lstat = authority._fence_under_lease, Path.lstat
                     events = []
-                    denied = self.parent if fault == "parent" else self.path
+                    denied = self.parent if fault in ("parent", "populated") else self.path
 
                     def fenced(**kwargs):
                         result = fence(**kwargs)
                         events.append("fenced")
+                        if fault == "populated":
+                            self.outsider(lambda: self.path.mkdir(parents=True))
+                            (self.path / "arrival").write_text("outside")
                         if fault == "empty":
                             self.outsider(self.path.mkdir)
                         elif fault == "clean":
@@ -561,7 +1354,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((self.canonical.stat().st_ino, self.canonical.read_bytes()), original)
                     self.assertEqual(self.pair.read_text(), "stale")
                     self.assertEqual(self.settings.read_text(), "stale")
-                    self.terminal("unknown")
+                    self.failed(action, "veto")
+                    if fault == "populated":
+                        self.assertEqual((self.path / "arrival").read_text(), "outside")
+                    self.cold = True
                     if fault == "clean":
                         self.assertEqual(git(self.path, "rev-parse", "HEAD"), self.tip)
 
@@ -949,7 +1745,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(self.canonical.read_bytes(), before + b"after drain\n")
 
     async def test_terminal_acknowledgement(self):
-        for fault, primary in product(("before", "after"), (False, True)):
+        for fault, primary in product(("insert", "before", "after"), ("", "failure", "cancel")):
             with self.subTest(fault=fault, primary=primary):
                 async with self.recovery():
                     write = self.owner.write_writer
@@ -958,6 +1754,11 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     events = []
 
                     def saving(state):
+                        if state.state != "active" and fault == "insert":
+                            self.assertTrue(self.org.db._conn.in_transaction)
+                            self.live(state.writer_id)
+                            events.append("denied")
+                            raise OSError("terminal insert denied")
                         save(state)
                         if state.state != "active" and fault == "before":
                             self.assertTrue(self.org.db._conn.in_transaction)
@@ -976,7 +1777,31 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             raise OSError("terminal acknowledgement lost")
 
                     with patch.object(self.owner, "write_writer", writing), patch.object(store, "save_uncommitted", saving):
-                        if primary:
+                        if primary == "cancel":
+                            entered, release = threading.Event(), threading.Event()
+                            refresh = recovery.RepoRecovery.refresh_inputs
+
+                            def pause(*args):
+                                entered.set()
+                                if not release.wait(8):
+                                    raise AssertionError("terminal cancellation barrier")
+                                return refresh(*args)
+
+                            with patch.object(recovery.RepoRecovery, "refresh_inputs", pause):
+                                task = asyncio.create_task(agents.manage_repo("alpha", "worker",
+                                    agents.ManageRepoBody(**self.payload("remove")), self.org))
+                                try:
+                                    self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                                    task.cancel()
+                                    await asyncio.sleep(0)
+                                    self.assertFalse(task.done())
+                                finally:
+                                    release.set()
+                                    with self.assertRaises(asyncio.CancelledError) as caught:
+                                        await task
+                            self.assertIn("native writer evidence failed", " ".join(caught.exception.__notes__))
+                            self.refreshed()
+                        elif primary:
                             with patch.object(recovery.RepoRecovery, "refresh_inputs",
                                               side_effect=RuntimeError("primary refresh failure")):
                                 with self.assertRaisesRegex(RuntimeError, "primary refresh failure") as caught:
@@ -988,13 +1813,16 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             self.refreshed()
                     self.saved("remove")
                     key = self.dispositions[0].writer_id
-                    self.assertEqual(events, ["reserved", "committed" if fault == "after" else "uncommitted"])
+                    self.assertEqual(events, ["reserved", {
+                        "insert": "denied", "before": "uncommitted", "after": "committed",
+                    }[fault]])
                     expected = ["active"]
                     if fault == "after":
                         expected.append("unknown" if primary else "settled")
                     self.assertEqual(self.history(key), expected)
                     with self.org.db._lock:
                         self.assertEqual(self.owner.writers[key]["owner_id"], key)
+                    self.cold = fault == "after" and not primary
 
     async def test_sticky_uncertainty(self):
         for fault in ("entry", "final", "publication", "compensation"):
@@ -1490,7 +2318,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mounted_parent_staging(self):
         async with self.recovery():
-            identity, run = recovery._identity, subprocess.run
+            identity, run = recovery._identity, recovery.run_git
             seen = []
 
             def separate_device(path, **kwargs):
@@ -1508,7 +2336,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                                  recovery.PersistentWorkspaceSetup.detect_repo_names(self.workspace)))
                 return result
 
-            with patch.object(recovery, "_identity", separate_device), patch.object(subprocess, "run", observe):
+            with patch.object(recovery, "_identity", separate_device), patch.object(recovery, "run_git", observe):
                 response = await self.post("update")
             self.assertEqual(response.status_code, 200, response.text)
             (private, inode, visible), = seen
@@ -1522,7 +2350,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         for parent, cut in product((True, False), ("before", "after", "origin", "early", "late", "exit")):
             with self.subTest(parent=parent, cut=cut):
                 async with self.recovery(parent):
-                    run, publish, identity = subprocess.run, recovery._publish, recovery._identity
+                    run, publish, identity = recovery.run_git, recovery._publish, recovery._identity
                     displaced = self.root / "displaced"
                     effects = []
                     stage = None
@@ -1579,7 +2407,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((self.path if parent else self.parent).stat().st_ino, inode)
                         effects.append("moved")
 
-                    with patch.object(subprocess, "run", operation), patch.object(recovery, "_publish", claim), \
+                    with patch.object(recovery, "run_git", operation), patch.object(recovery, "_publish", claim), \
                             patch.object(recovery, "_identity", lookup):
                         if cut == "exit":
                             with self.assertRaisesRegex(OSError, "lost Git receipt"):
@@ -1648,7 +2476,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         for fault in ("offline", "gone", "refresh", "partial", "escape", "http"):
             with self.subTest(fault=fault):
                 async with self.recovery():
-                    run = subprocess.run
+                    run = recovery.run_git
                     settings = recovery.ClaudeWorkspaceAdapter.write_settings_json
                     attempts = []
                     if fault in ("offline", "gone", "refresh"):
@@ -1675,7 +2503,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                             raise OSError("provider failed")
                         return settings(*args, **kwargs)
 
-                    with patch.object(subprocess, "run", clone), \
+                    with patch.object(recovery, "run_git", clone), \
                             patch.object(recovery.ClaudeWorkspaceAdapter, "write_settings_json", provider):
                         if fault == "http":
                             with patch.object(self.client._transport, "raise_app_exceptions", False):
@@ -1741,49 +2569,104 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((self.path / "file").read_text(), "advanced old")
             self.terminal("settled")
 
-    async def test_interrupted_clone(self):
+    def checkout_hook(self, script: str) -> None:
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        hook.write_text(f"#!{sys.executable}\n" + script)
+        hook.chmod(0o700)
+        config = self.root / "hook-config"
+        config.write_text(f"[core]\n hooksPath = {hooks}\n")
+        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+
+    async def test_interrupted_clone(self) -> None:
         for parent in (False, True):
             with self.subTest(parent=parent):
                 async with self.recovery(parent):
-                    communicate = subprocess.Popen.communicate
-                    events = []
-                    children = []
+                    # Interrupt the real clone after its first private effects.
+                    self.checkout_hook("from pathlib import Path\nimport time\n"
+                                       "assert Path('.git').is_dir()\n"
+                                       "Path('started').write_text('private write')\ntime.sleep(1)\n")
+                    run = recovery.run_git
+                    statuses = []
 
-                    def interrupt(child, *args, **kwargs):
-                        if "clone" not in child.args:
-                            return communicate(child, *args, **kwargs)
-                        children.append(child)
-                        private = Path(child.args[-1])
-                        # Only the isolated local clone emits events, consumed
-                        # here without logging. Its first transport spawn follows
-                        # actual private .git creation and precedes checkout.
-                        received = b""
-                        deadline = time.monotonic() + 5
-                        while b'"event":"child_start"' not in received:
-                            if not select.select([child.stderr], [], [], max(0, deadline - time.monotonic()))[0]:
-                                self.fail("Git never reached local transport")
-                            block = os.read(child.stderr.fileno(), 4096)
-                            self.assertTrue(block)
-                            received += block
-                        self.assertTrue((private / ".git").is_dir())
-                        self.assertIsNone(child.poll())
-                        events.append("private write")
-                        # Let subprocess.run perform its own timeout kill and wait.
-                        raise subprocess.TimeoutExpired(child.args, kwargs["timeout"])
+                    def interrupt(argv, **kwargs):
+                        self.assertEqual((argv[1], kwargs["timeout"]), ("clone", 120))
+                        kwargs["timeout"] = .5
+                        try:
+                            return run(argv, **kwargs)
+                        except subprocess.TimeoutExpired as exc:
+                            statuses.append(exc.timeout)
+                            raise
 
-                    with patch.dict(os.environ, {"GIT_TRACE2_EVENT": "1"}), \
-                            patch.object(subprocess.Popen, "communicate", interrupt):
+                    with patch.object(recovery, "run_git", interrupt):
                         response = await self.cli("update", True, 502)
                     self.assertIn("clone/pull failed", response.text)
-                    self.assertEqual(events, ["private write"])
-                    child, = children
-                    self.assertLess(child.returncode, 0)
+                    self.assertEqual(statuses, [.5])
+                    work, = [item[0] for item in self.spawns]
+                    self.assertEqual(work.finished, 1)
+                    self.assertLess(work.statuses[0], 0)
                     self.assertFalse(self.path.exists())
                     self.assertEqual(self.parent.exists(), parent)
-                    self.assertTrue((Path(child.args[-1]) / ".git").is_dir())
+                    private = Path(self.calls[0][-1])
+                    self.assertTrue((private / ".git").is_dir())
+                    self.assertEqual((private / "started").read_text(), "private write")
                     self.saved("update")
                     self.refreshed()
                     self.assertTrue(self.terminal("unknown").uncertain)
+
+    async def test_detached_checkout_writer(self) -> None:
+        async with self.recovery():
+            # The hook's orphan loses all Git streams and its session. It
+            # reports its adoptive parent, then waits to write the last byte.
+            ready, release = self.root / "ready", self.root / "release"
+            os.mkfifo(ready)
+            os.mkfifo(release)
+            self.checkout_hook(f"""import os, sys, time, select
+from pathlib import Path
+git = os.getppid()
+if os.fork():
+    sys.exit(0)
+os.setsid()
+for fd in (0, 1, 2):
+    os.close(fd)
+time.sleep(.2)
+with open({str(ready)!r}, "w") as out:
+    print(git, os.getppid(), file=out)
+with open({str(release)!r}, "rb", buffering=0) as source:
+    assert select.select([source], [], [], 6)[0] and source.read(1) == b"x"
+Path("late").write_bytes(b"done")
+""")
+            helpers = []
+            spawn = subprocess.Popen.__init__
+
+            def record(process, argv, *args, **kwargs):
+                spawn(process, argv, *args, **kwargs)
+                if argv[-1] == "clone":
+                    helpers.append(process)
+
+            with open(ready, "r+b", buffering=0) as reader, open(release, "r+b", buffering=0) as writer, \
+                    patch.object(subprocess.Popen, "__init__", record):
+                task = asyncio.create_task(self.post("update"))
+                try:
+                    self.assertTrue((await asyncio.to_thread(select.select, [reader], [], [], 6))[0])
+                    direct, adopter = map(int, reader.readline().split())
+                    helper, = helpers
+                    self.assertEqual(adopter, helper.pid)
+                    self.assertFalse(Path(f"/proc/{direct}").exists())
+                    self.assertFalse(task.done() or self.path.exists())
+                    self.assertTrue(self.org.workflow_authority._async_writer_lock.locked())
+                    self.live(self.dispositions[0].writer_id)
+                finally:
+                    writer.write(b"x")
+                    response = await asyncio.wait_for(task, 12)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual((self.path / "late").read_bytes(), b"done")
+            self.assertEqual(helper.returncode, 0)
+            work = self.spawns[0][0]
+            self.assertTrue(work.complete())
+            self.assertEqual(work.adopted, 1)
+            self.terminal("settled")
 
     async def test_last_link_closed(self):
         for kind, action in product(("redundant", "branch", "tag", "stash", "stale", "files"), ("remove", "update")):
@@ -1984,7 +2867,7 @@ class ManageRepoTests(unittest.IsolatedAsyncioTestCase):
                                    settings=Settings(project_root=self.root), teams_lock=asyncio.Lock())
         self.builder = ContextBuilder(self.org.settings, self.paths, slug=self.org.slug)
         self.interval = SimpleNamespace(validation=nullcontext, canonical_change=nullcontext,
-                                        native_disposition=SimpleNamespace(uncertain=False))
+                                        native_disposition=NativeWriterDisposition())
         self.active = False
         self.bootstrap_calls = 0
 

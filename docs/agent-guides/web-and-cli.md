@@ -4946,6 +4946,12 @@ verified absence, a separately authorized update can correct a bad URL or
 remove can abandon the entry. Isolated staging residue alone does not block
 recovery. Preserve all arrivals and remnants, including empty folders.
 
+A verified final veto without writes or a private refusal with the URL saved,
+refresh verified and no publication attempted can finish as a recorded failure.
+The client still reports 409 and exits 1. [Unresolved writer history](contracts/runtime-lifecycle.md)
+can keep the whole org offline at startup, including launches and replies,
+even after a later repair succeeds.
+
 Run focused in-process HTTP/CLI checks with real disposable Git clones:
 
 ```bash

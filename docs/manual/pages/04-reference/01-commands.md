@@ -558,7 +558,12 @@ After failure or disconnect inspect `org/agents/<agent-id>.md` and the actual
 `repos/<name>` path read-only. Avoid automatic retries and assumptions of
 rollback. Duplicate add refuses only while configured. With verified absence
 a separately authorized update or remove can recover the saved entry.
-Preserve remnants. For a correct URL after access is restored, use the
+Check links, origin and private residue. Preserve remnants. A verified veto
+before writes or a private refusal before publication with verified refresh
+can finish as a recorded failure. A saved URL stays saved. HTTP 409 still
+means CLI exit 1. [Unresolved history](../../../agent-guides/contracts/runtime-lifecycle.md)
+can keep the whole org offline at startup, including launches and replies,
+even after successful repair. For a correct URL after access is restored, use the
 [setup checks](#checking-repository-setup) with `init-agent`.
 
 ## Enrolling new agents

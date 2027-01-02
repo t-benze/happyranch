@@ -508,13 +508,13 @@ def create_initial_agent_name(org: Any, canonical_id: str, label: str) -> None:
 @asynccontextmanager
 async def naming_writer(org, interval):
     """Inside the existing gate, outside its short canonical/profile leases."""
-    refresh_names(org, writer=interval.native_disposition)
+    interval.native_disposition.naming_entry = refresh_names(org, writer=interval.native_disposition)
     try:
         yield interval
     finally:
         # Route cancellation has already drained _finish_consumer_write before
         # this synchronous terminal projection. No await and no new lock.
-        refresh_names(org, writer=interval.native_disposition)
+        interval.native_disposition.naming_final = refresh_names(org, writer=interval.native_disposition)
 
 
 async def rename_owner(org, *, kind, canonical_id, label, expected_revision):

@@ -506,6 +506,54 @@ class ProfileCoordinator:
             ) as interval:
                 yield interval
 
+    def _confirm_repo_failure(self, interval: _ConsumerWriterInterval, error: BaseException) -> None:
+        from runtime.orchestrator.producer_move import ConfirmedRepoFailure
+
+        disposition = interval.native_disposition
+        proof = disposition.repo_failure
+        org = interval.org
+        authority = org.workflow_authority
+        if (proof is None or error is not proof.error or disposition.uncertain
+                or not disposition.naming_entry or not disposition.naming_final
+                or org.naming_readiness != "ready" or interval.adoption is not None
+                or interval.publisher != "manage_repo" or interval.consumer != proof.agent
+                or interval.fence_journal_id != proof.journal
+                or interval.publisher_invocation != proof.invocation
+                or self._dependency_mirror_snapshot(org) != interval.initial_mirror
+                or any(self.profile_digest(name) != digest or self._max_generation(name) > generation
+                       for name, (digest, generation) in interval.initial_profiles.items())):
+            return
+        effects = proof.verify()
+        ready = authority.verify_admission_ready()
+
+        def current() -> bool:
+            # Recheck inside the native terminal transaction without borrowing
+            # a connection or acquiring the publisher lock in reverse order.
+            row = org.db.execute(
+                "SELECT 1 FROM workflow_authority_pointers p JOIN workflow_publication_journals j "
+                "ON p.namespace=j.namespace AND p.journal_id=j.id "
+                "WHERE p.namespace=? AND j.id=? AND j.publisher_invocation=? "
+                "AND j.publisher='manage_repo:compensation' AND j.state='cache_installed' "
+                "AND p.state='ready' AND p.profile_fence=j.profile_fence "
+                "AND p.current_generation=j.generation AND j.generation=j.expected_generation+1 "
+                "AND j.generation=? AND p.snapshot_digest=j.snapshot_digest "
+                "AND j.snapshot_digest=? AND j.snapshot_bytes=? "
+                "AND NOT EXISTS (SELECT 1 FROM workflow_publication_journals pending "
+                "WHERE pending.namespace=p.namespace AND pending.state NOT IN ('cache_installed','aborted'))",
+                (ready.namespace, proof.journal, proof.invocation, ready.generation,
+                 ready.snapshot_digest, ready.snapshot_bytes),
+            ).fetchone()
+            return (row is not None and not disposition.uncertain and disposition.repo_failure is proof
+                    and authority._cache.get(ready.namespace) == (ready.generation, ready.snapshot_digest))
+
+        if current():
+            payload = json.dumps(dict(
+                **effects, outcome="FAILED", writer_id=proof.writer_id, org_slug=proof.org_slug,
+                agent=proof.agent, team=proof.team, journal=proof.journal, invocation=proof.invocation,
+                generation=ready.generation, digest=ready.snapshot_digest,
+            ))
+            disposition.repo_effects = ConfirmedRepoFailure(proof, payload, current)
+
     @contextmanager
     def _consumer_publication(self, org, publisher, consumer, executor, preserve, disposition):
         interval = _ConsumerWriterInterval(
@@ -515,7 +563,7 @@ class ProfileCoordinator:
         )
         try:
             yield interval
-        except BaseException:
+        except BaseException as error:
             if interval.fenced:
                 if interval.adoption is not None:
                     if not self._finish_consumer_adoption(interval):
@@ -526,6 +574,12 @@ class ProfileCoordinator:
                     publisher_invocation=interval.publisher_invocation,
                 ):
                     disposition.uncertain = True
+                elif publisher == "manage_repo" and disposition.repo_failure is not None:
+                    try:
+                        self._confirm_repo_failure(interval, error)
+                    except Exception:
+                        # Missing proof must never replace the request's error.
+                        disposition.uncertain = True
             raise
         else:
             if interval.fenced:
