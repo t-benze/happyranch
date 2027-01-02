@@ -6573,7 +6573,7 @@ from runtime.orchestrator.task_thread_posting import _payload_dict
 def _session_failed_note(result, report) -> str:
     """Build an enriched `agent session failed` note.
 
-    The pre-TASK-045 version wrote a bare constant string, so when the
+    Codex task diagnostics are closed. For other providers, the pre-TASK-045 version wrote a bare constant string, so when the
     Claude subprocess finished without calling `happyranch report-completion`
     there was no trace of WHY — rc, stderr, and stdout were all dropped
     on the floor. Now we surface rc and the tail of stderr (or stdout,
@@ -6582,6 +6582,9 @@ def _session_failed_note(result, report) -> str:
     """
     bits: list[str] = []
     rc = getattr(result, "returncode", None)
+    if getattr(result, "task_executor", None) == "codex":
+        from runtime.orchestrator.task_failure import codex_failure
+        return codex_failure(getattr(result, "codex_task_code", None), rc)
     bits.append(f"rc={rc}" if rc is not None else "rc=?")
     human_error = str(getattr(result, "human_error", "") or "")
     err = human_error or (

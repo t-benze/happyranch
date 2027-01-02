@@ -22,6 +22,7 @@ from runtime.models import TokenUsage
 from runtime.org_secrets.diagnostics import SessionEnvironment, activate_environment, mask_text, session_diagnostics, usage_projection
 from runtime.platform.session_backend import PrelaunchRefused
 from runtime.orchestrator._paths import OrgPaths
+from runtime.orchestrator.task_failure import CODEX_REASONS
 from runtime.orchestrator.task_scratch import apply_task_scratch_environment
 from runtime.platform.isolation import (
     PlatformIsolationError,
@@ -50,7 +51,7 @@ class _CodexOrigin:
 class ExecutorResult:
     """Outcome of a subprocess execution. Completion data lives in the DB.
 
-    ``returncode``/``stdout_tail``/``stderr_tail`` feed the enriched
+    For non-Codex tasks, ``returncode``/``stdout_tail``/``stderr_tail`` feed the enriched
     ``agent session failed`` note in ``run_step._session_failed_note`` so
     a subprocess that exits without calling back is self-diagnosing from
     the audit trail alone (the TASK-044/045/077 class of failure).
@@ -112,6 +113,8 @@ class ExecutorResult:
     _codex_origin: _CodexOrigin | None = field(default=None, init=False, repr=False, compare=False)
     # Thread display only. Empty means inspected, with no safe detail to show.
     codex_thread_error: str | None = field(default=None, repr=False, compare=False)
+    # Separate from provider prose and classifier inputs.
+    codex_task_code: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in ('stdout_tail', 'stderr_tail', 'error', 'terminal_error', 'human_error',
@@ -619,6 +622,47 @@ def _parse_codex_session_id(stdout: str) -> str | None:
             continue
         tid = obj.get("thread_id")
         return tid if isinstance(tid, str) and tid else None
+    return None
+
+
+def _codex_task_code(stdout: str) -> str | None:
+    """Inspect the last turn outcome, never search prose or revive an older code."""
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate field")
+        return obj
+
+    def invalid(_: str) -> None:
+        raise ValueError("invalid constant")
+
+    def decode(line: str) -> object:
+        return json.loads(line, object_pairs_hook=unique, parse_constant=invalid)
+
+    try:
+        for line in reversed(stdout.split("\n")):
+            if not line.strip(" \t\r"):
+                continue
+            if "\r" in line.removesuffix("\r"):
+                return None
+            event = decode(line)
+            if not isinstance(event, dict) or event.get("type") not in ("turn.failed", "turn.completed"):
+                continue
+            if event["type"] != "turn.failed":
+                return None
+            error = event.get("error")
+            if not isinstance(error, dict):
+                return None
+            if "code" not in error:
+                message = error.get("message")
+                if not isinstance(message, str):
+                    return None
+                nested = decode(message)
+                error = nested.get("error") if isinstance(nested, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            return code if isinstance(code, str) and code in CODEX_REASONS else None
+    except (ValueError, RecursionError):
+        return None
     return None
 
 
@@ -1525,6 +1569,7 @@ def _run_command(
             _codex_thread_error(stdout or "", full_stderr)
             if provider == "codex" and proc.returncode != 0 else None
         )
+        codex_task_code = _codex_task_code(stdout or "") if provider == "codex" and proc.returncode != 0 else None
         stdout_tail = mask_text(full_stdout)[-_TAIL_BYTES:]
         stderr_tail = mask_text(full_stderr)[-_TAIL_BYTES:]
         # Normalize the rate-limit signal centrally so every provider sets the
@@ -1572,6 +1617,7 @@ def _run_command(
                 human_error_inspected=True,
                 terminal_error_notice=terminal_error_notice,
                 codex_thread_error=codex_thread_error,
+                codex_task_code=codex_task_code,
                 failure_category="provider_nonzero",
                 provider_launched=True,
             )

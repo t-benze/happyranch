@@ -111,7 +111,7 @@ system_payload = {
   "original_task_id": <original dispatched task id>,
   "root_task_id": <chain root, same as original in v1>,
   "status": "completed" | "failed",
-  "final_output_summary": <task.final_output_summary or "">,
+  "final_output_summary": <terminal_task.note or "">,
   "final_artifact_dir": <task.final_artifact_dir or null>,
   "cancelled": <bool, cancelled_at is not None>,
   "revisit_chain_length": <len(chain)>,  # 1 if no revisits, >1 if revisited
@@ -132,6 +132,13 @@ The renderers in `src/infrastructure/thread_store.py` and `src/daemon/thread_for
 ```
 **Task TASK-NNN failed** (chain root TASK-MMM){; founder-cancelled}{; revisiting as <SUCCESSOR> when revisit_task_id is present}{; no further revisits when chain ended without spawning}
 ```
+
+For a failed task the transcript, CLI forward and initial Web chip show the
+[closed Codex diagnostic](../agent-guides/contracts/observability.md) after
+the task label and before annotations. Validate the entire summary before
+display. Unknown and legacy raw summaries keep the generic failure label.
+Cancellation also uses `task_failed` and never adds a provider diagnosis.
+Keep existing links, cancellation and revisit annotations and stored rows.
 
 ### 6.3 Turn-cap auto-extend
 
@@ -240,7 +247,7 @@ keep the token pending. Reply or decline consumes it as usual.
 
 `web/src/features/threads/` rendering already handles SYSTEM messages by `kind_tag`. The two new tags (`task_completed`, `task_failed`) need:
 
-- a renderer case (mirror `task_dispatched`'s shape: badge + task id link + 240-char summary tail)
+- a renderer case (mirror `task_dispatched`'s shape: badge + task id link + completion summary or safe failure detail per §6)
 - the link target: `/orgs/<slug>/tasks/<task_id>` (existing route)
 
 No API surface change in `web/src/lib/api/`; the threads stream already carries SYSTEM messages and their payload.
