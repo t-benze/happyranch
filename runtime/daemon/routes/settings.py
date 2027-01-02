@@ -15,7 +15,7 @@ from runtime.orchestrator.producer_move import native_writer
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
@@ -39,12 +39,35 @@ router = APIRouter(dependencies=[require_token()])
 router.include_router(memory_connection.router)
 
 
-class DaemonCapacityWrite(BaseModel):
+class CapacityPair(BaseModel):
     model_config = ConfigDict(extra="forbid")
     queue_workers: StrictInt = Field(gt=0)
     host_global_session_cap: StrictInt = Field(gt=0)
+
+
+class DaemonCapacityWrite(CapacityPair):
     rationale: str = Field(min_length=1, max_length=1000)
     confirm_environment_shadow: bool = False
+    apply_live: StrictBool | None = None
+    expected_active: CapacityPair | None = None
+    expected_saved: CapacityPair | None = None
+    pending_action: Literal["activate", "replace"] | None = None
+    confirm_pending: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _intent(self) -> DaemonCapacityWrite:
+        live_fields = self.model_fields_set - {
+            "queue_workers", "host_global_session_cap", "rationale", "confirm_environment_shadow",
+        }
+        if not live_fields:
+            return self
+        if (self.apply_live is not True or self.expected_active is None or self.expected_saved is None
+                or "confirm_environment_shadow" in self.model_fields_set):
+            raise ValueError("live Apply requires both reviewed pairs and explicit intent")
+        if live_fields & {"pending_action", "confirm_pending"}:
+            if self.pending_action is None or self.confirm_pending is not True:
+                raise ValueError("pending changes require an acknowledged choice")
+        return self
 
     @field_validator("rationale")
     @classmethod
@@ -57,31 +80,26 @@ class DaemonCapacityWrite(BaseModel):
 def _capacity_context(request: Request) -> dict[str, Any]:
     supervisor = request.app.state.daemon.host_supervisor
     running = request.app.state.daemon.settings
-    components = {
-        "task_workers": running.queue_workers,
-        "thread_workers": 4,
-        "dream_workers": 1,
-        "wake_workers": 1,
-        "schedule_workers": 1,
+    live = supervisor._admission.capacity() if supervisor is not None else {}
+    active = live.get("active") or {
+        "queue_workers": running.queue_workers,
+        "host_global_session_cap": running.host_global_session_cap,
     }
-    if supervisor is None:
-        return {
-            "producer_envelope": sum(components.values()),
-            "producer_components": components,
-            "effective_admission_cap": None,
-            "effective_admission_reason": "HappyRanch cannot currently verify the overall supervised-session limit.",
-        }
-    live = supervisor.health_snapshot()
-    cap = live["admission"]["cap"]
-    configured = running.host_global_session_cap
-    reason = (
-        "The active execution backend cannot enforce every host-safety check, so HappyRanch is using a lower session limit."
-        if cap < configured else
-        "HappyRanch is using the session limit configured at startup; the active execution backend does not require a lower limit."
-    )
+    cap = live.get("effective_admission_cap")
+    if cap is None:
+        reason = "HappyRanch cannot currently verify the overall supervised-session limit."
+    elif cap < active["host_global_session_cap"]:
+        reason = "The active execution backend cannot enforce every host-safety check, so HappyRanch is using a lower session limit."
+    else:
+        reason = "HappyRanch is using the active session limit."
     return {
-        "producer_envelope": supervisor._policy.producer_envelope,
-        "producer_components": components,
+        **live,
+        "active": active,
+        "producer_envelope": active["queue_workers"] + 7,
+        "producer_components": {
+            "task_workers": active["queue_workers"], "thread_workers": 4,
+            "dream_workers": 1, "wake_workers": 1, "schedule_workers": 1,
+        },
         "effective_admission_cap": cap,
         "effective_admission_reason": reason,
     }
@@ -94,7 +112,7 @@ def get_daemon_capacity(slug: str, org: OrgDep, request: Request) -> dict:
         return snapshot(
             global_settings.daemon_home / "config.yaml",
             request.app.state.daemon.settings,
-            capacity_context=_capacity_context(request),
+            capacity_context=lambda: _capacity_context(request),
         )
     except CapacityConfigError as exc:
         raise HTTPException(status_code=500, detail={"code": exc.code, "message": str(exc)}) from exc
@@ -141,6 +159,9 @@ def put_daemon_capacity(
         )
 
     try:
+        supervisor = request.app.state.daemon.host_supervisor
+        if len(request.headers.getlist("If-Match")) > 1:
+            raise HTTPException(status_code=400, detail={"code": "if_match_invalid", "message": "one If-Match required"})
         return save(
             global_settings.daemon_home / "config.yaml",
             request.app.state.daemon.settings,
@@ -150,8 +171,14 @@ def put_daemon_capacity(
             rationale=body.rationale.strip(),
             confirm_environment_shadow=body.confirm_environment_shadow,
             audit=audit,
-            capacity_context=_capacity_context(request),
+            capacity_context=lambda: _capacity_context(request),
             correlation_id=correlation_id,
+            apply_live=body.apply_live is True,
+            expected_active=body.expected_active.model_dump() if body.expected_active else None,
+            expected_saved=body.expected_saved.model_dump() if body.expected_saved else None,
+            pending_action=body.pending_action,
+            confirm_pending=body.confirm_pending is True,
+            publish=supervisor._admission.apply_capacity if supervisor is not None else None,
         )
     except CapacityConfigError as exc:
         status_code = 409 if exc.code == "stale_revision" else 503 if exc.code in {

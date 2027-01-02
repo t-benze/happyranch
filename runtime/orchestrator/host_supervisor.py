@@ -73,7 +73,7 @@ from types import MethodType
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 from typing import Any, Protocol
@@ -621,13 +621,21 @@ class AdmissionController:
         self,
         *,
         cap: int,
+        safety_cap: int | None = None,
         gates: Sequence[PressureGate] = (),
         monotonic: Callable[[], float] = time.monotonic,
         max_retained_samples: int = _MAX_RETAINED_SAMPLES,
     ) -> None:
         if cap < 1:
             raise ValueError("cap must be >= 1")
-        self._cap = cap
+        self._session_limit = cap
+        self._safety_cap = safety_cap
+        self._cap = min(cap, safety_cap) if safety_cap is not None else cap
+        self._task_limit: int | None = None
+        self._wake_tasks: Callable[[], None] | None = None
+        self._busy_tasks = 0
+        self._confirmed_task: object | None = None
+        self._task_leases: set[int] = set()
         self._gates = list(gates)
         self._monotonic = monotonic
         self._max_retained_samples = max_retained_samples
@@ -653,6 +661,117 @@ class AdmissionController:
         self._cancelled_queued_total = 0
 
     # ── stats ─────────────────────────────────────────────────────
+
+    def bind_workers(self, limit: int, wake: Callable[[], None]) -> None:
+        with self._cv:
+            if self._task_limit is not None or limit < 1 or self._shutdown:
+                raise RuntimeError("task admission unavailable")
+            self._task_limit, self._wake_tasks = limit, wake
+
+    @contextmanager
+    def _task_selection(self) -> Iterator[tuple[frozenset[AdmissionScope], bool] | None]:
+        # Queue publication lock -> controller -> accountants, as at grant.
+        # No external gate evaluation or dispatcher I/O on this path.
+        with self._cv, ExitStack() as locks:
+            gates = dict.fromkeys(g for g in self._gates if type(g) is ResidueAccountant)
+            for gate in gates:
+                locks.enter_context(gate._lock)
+            if (self._shutdown or self._wake_tasks is None or self._task_limit is None
+                    or self._busy_tasks >= self._task_limit
+                    or any(AdmissionScope() in gate._scope_index for gate in gates)):
+                yield None
+                return
+            scopes = frozenset(scope for gate in gates for scope in gate._scope_index)
+            ahead = self._busy_tasks - len(self._task_leases)
+            window = 6
+            if ahead < window:
+                yield scopes, False
+                return
+            free = self._cap - self._active
+            if not scopes or free <= 0:
+                yield None
+                return
+            now = self._monotonic()
+            held = sum(
+                1 for entry in self._queue
+                if entry.request.invocation_kind == "task" and not entry.request.cancellation.cancelled
+                and (entry.deadline is None or entry.deadline > now)
+                and any(not gate._evaluate_locked(entry.request).admit for gate in gates)
+            )
+            if ahead < window + min(held, free, window):
+                yield scopes, False
+            elif ahead == held and self._confirmed_task is None:
+                # All preparations are already waiting under scoped vetoes.
+                # Hand the warmed runner to a confirmed candidate only. This
+                # owner cannot fund another handoff, even if caught by a hold.
+                yield scopes, True
+            else:
+                yield None
+
+    def task_candidates(self) -> tuple[frozenset[AdmissionScope], bool] | None:
+        """Current coverage and whether speculation has been exhausted."""
+        with self._task_selection() as selection:
+            return selection
+
+    def can_take_task(self, has_candidate: Callable[[], bool] | None = None) -> bool:
+        """Whether unconfirmed work can enter the preparation window."""
+        with self._task_selection() as selection:
+            return selection is not None and not selection[1] and (has_candidate is None or has_candidate())
+
+    def take_task(self, dequeue: Callable[[frozenset[AdmissionScope], bool], Any]) -> Any:
+        """Recheck coverage and actual room under the publication locks."""
+        with self._task_selection() as selection:
+            if selection is None:
+                return None
+            item = dequeue(*selection)
+            if item is not None:
+                self._busy_tasks += 1
+                if selection[1]:
+                    self._confirmed_task = item
+            return item
+
+    def retire_task(self, item: object) -> None:
+        with self._cv:
+            if not self._busy_tasks:
+                raise RuntimeError("task admission underflow")
+            self._busy_tasks -= 1
+            if self._confirmed_task is item:
+                self._confirmed_task = None
+
+    def close_workers(self) -> None:
+        with self._cv:
+            self._wake_tasks = None
+
+    def capacity(self) -> dict[str, Any]:
+        with self._cv:
+            return {
+                "live_apply_supported": self._wake_tasks is not None and not self._shutdown,
+                "active": {
+                    "queue_workers": self._task_limit,
+                    "host_global_session_cap": self._session_limit,
+                } if self._task_limit is not None else None,
+                "usage": {
+                    "busy_tasks": self._busy_tasks,
+                    "task_sessions": len(self._task_leases),
+                    "total_sessions": self._active,
+                } if self._task_limit is not None else None,
+                "safety_cap": self._safety_cap,
+                "effective_admission_cap": self._cap,
+            }
+
+    def apply_capacity(self, queue_workers: int, host_global_session_cap: int) -> None:
+        # Both FIFO decisions read these fields under this same condition.
+        # No file, audit, queue callback or worker join under the condition.
+        with self._cv:
+            wake = self._wake_tasks
+            if self._shutdown or wake is None or min(queue_workers, host_global_session_cap) < 1:
+                raise RuntimeError("live capacity unavailable")
+            self._task_limit = queue_workers
+            self._session_limit = host_global_session_cap
+            self._cap = (min(self._session_limit, self._safety_cap)
+                         if self._safety_cap is not None else self._session_limit)
+            self._cv.notify_all()
+        wake()
 
     def cap(self) -> int:
         return self._cap
@@ -779,14 +898,16 @@ class AdmissionController:
         # A cancellation fired while queued must wake this wait so the
         # request is removed without launch (no handle, no lease).
         request.cancellation.set_waker(self._notify_all)
-        with self._cv:
-            if self._shutdown:
-                return None
-            self._next_ticket += 1
-            entry.ticket, entry.deadline = self._next_ticket, deadline
-            self._queue.append(entry)
-            self._cv.notify_all()
-            while True:
+        while True:
+            with self._cv:
+                arriving = entry.ticket == 0
+                if arriving:
+                    if self._shutdown:
+                        return None
+                    self._next_ticket += 1
+                    entry.ticket, entry.deadline = self._next_ticket, deadline
+                    self._queue.append(entry)
+                    self._cv.notify_all()
                 if self._shutdown or request.cancellation.cancelled:
                     self._queue.remove(entry)
                     if not self._shutdown:
@@ -821,13 +942,34 @@ class AdmissionController:
                             move_identity=(request.org, request.agent_id, request.logical_id),
                         )
                         self._ownerships[lease_id] = ctx
+                        if request.invocation_kind == "task":
+                            self._task_leases.add(lease_id)
                         lease = AdmissionLease(self, ctx)
                         lease._lease_id = lease_id
                         self._refresh_locked(custom, accountant_locked=True)
                         self._cv.notify_all()
-                        return lease
-                remaining = None if deadline is None else max(0, deadline - self._monotonic())
-                self._cv.wait(remaining)
+                        wake = self._wake_tasks if request.invocation_kind == "task" else None
+                        break
+                if arriving and entry.blocking_scopes and request.invocation_kind == "task":
+                    # A hold raised after dequeue can first be attributed here.
+                    # Wake once outside the locks, then recheck before sleeping.
+                    wake = self._wake_tasks
+                else:
+                    remaining = None if deadline is None else max(0, deadline - self._monotonic())
+                    self._cv.wait(remaining)
+                    continue
+            self._wake_pump(wake)
+        self._wake_pump(wake)
+        return lease
+
+    @staticmethod
+    def _wake_pump(wake: Callable[[], None] | None) -> None:
+        if wake is not None:
+            # Never let a closing worker loop strand an already granted lease.
+            try:
+                wake()
+            except RuntimeError:
+                logger.exception("task pump wake failed")
 
     def _refresh_locked(self, custom: list[GateVerdict] | None = None, *,
                         accountant_locked: bool = False) -> _QueuedRequest | None:
@@ -860,7 +1002,14 @@ class AdmissionController:
             scopes = tuple(scope for verdict in verdicts for scope in verdict.blocking_scopes)
             verdict = next((v for v in verdicts if not v.admit), None)
             queued.stall_reason, queued.blocking_scopes = verdict.reason if verdict else None, scopes
-            if verdict is None and selected is None:
+            # A dequeue is not a grant. Recheck even a first-lease waiter
+            # already in this FIFO when a smaller task limit was published.
+            task_full = (queued.request.invocation_kind == "task"
+                         and self._task_limit is not None
+                         and len(self._task_leases) >= self._task_limit)
+            if verdict is None and task_full:
+                queued.stall_reason = "task_capacity_full"
+            elif verdict is None and selected is None:
                 selected = queued
             for cause, detail in zip(causes, details):
                 if cause.scope.covers(queued.request):
@@ -883,14 +1032,19 @@ class AdmissionController:
             # re-acquire never collides with a stale record.
             if lease._lease_id is not None:
                 self._ownerships.pop(lease._lease_id, None)
+                self._task_leases.discard(lease._lease_id)
             self._refresh_locked()
             self._cv.notify_all()
+            wake = self._wake_tasks
+        self._wake_pump(wake)
 
     def wake(self) -> None:
-        """Refresh cached scope/queue facts after a cause mutation."""
+        """Refresh both queues even when clearance is the only event."""
         with self._cv:
             self._refresh_locked()
             self._cv.notify_all()
+            wake = self._wake_tasks
+        self._wake_pump(wake)
 
     def _notify_all(self) -> None:
         with self._cv:
@@ -1791,9 +1945,8 @@ class HostSessionSupervisor:
         self._capability_lock = threading.Lock()
         self._residue = residue or ResidueAccountant(policy=policy, monotonic=monotonic)
         self._admission = admission or AdmissionController(
-            cap=policy.effective_cap(
-                enforcement_guaranteed=enforcement_guaranteed(self.probe())
-            ),
+            cap=policy.global_session_cap,
+            safety_cap=None if enforcement_guaranteed(self.probe()) else policy.macos_binding_cap.value,
             gates=(self._residue,),
             monotonic=monotonic,
             max_retained_samples=max_retained_samples,
@@ -1883,11 +2036,11 @@ class HostSessionSupervisor:
         count remain unchanged. A failure abandons the prepared handle and
         follows normal finalization/release without calling ``backend.launch``.
 
-        ``prelaunch_wrapper`` optionally acquires provider capacity/spacing
-        after the post-registration ownership gate, before final validation
-        and launch commitment. It holds capacity through attempt cleanup and
-        releases before the supervisor's 429 backoff/re-admission. Admission
-        exceptions abandon the pending handle and escape unchanged.
+        ``prelaunch_wrapper`` optionally spaces provider launches after the
+        post-registration ownership gate, before final validation and launch
+        commitment. Only the host lease spans cleanup and releases before
+        429 backoff and re-admission. Spacing exceptions abandon the pending
+        handle and escape unchanged.
 
         ``allow_retries`` is a per-invocation override for the configured
         retry schedule.  It defaults to ``True`` so ordinary callers retain
@@ -2616,7 +2769,9 @@ class HostSessionSupervisor:
                 reason = ("shutdown" if admission._shutdown else
                           "capacity_full" if head is not None and admission._active >= admission._cap else
                           head.stall_reason if head is not None else None)
-                global_reason = reason if reason in ("shutdown", "capacity_full") or (head and not head.blocking_scopes) else None
+                global_reason = reason if reason in ("shutdown", "capacity_full") or (
+                    head and not head.blocking_scopes and reason != "task_capacity_full"
+                ) else None
                 record_id = head.request.logical_id if head is not None else None
                 now = admission._monotonic()
                 oldest_wait = max(0.0, now - head.enqueued_at) if head is not None else 0.0

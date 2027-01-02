@@ -2,7 +2,7 @@
  * Capacity-only read/write ordering, receipt ownership and snapshot shape.
  *
  * Scope fence (TASK-8537 manager disposition G1/G2): everything here belongs to
- * the **capacity slot** of `SettingsApi`. `QueryLike`, `client.ts` and every
+ * the **capacity slot** of `SettingsApi`. `QueryLike` and every
  * other domain are untouched. No `AbortSignal` plumbing is added — the shared
  * transport is excluded, and cancellation is not proof against a read issued
  * during a write (settled semantics S5-R8).
@@ -27,7 +27,15 @@
  *    server snapshot age, ordering or atomicity and must never be rendered
  *    (S5-R6).
  */
-import type { DaemonCapacitySnapshot } from '@/lib/api/types';
+import type { CapacityPair, DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
+
+// Context changes must hide the old editor, including on a failed refresh.
+export class CapacityContextChanged extends Error {
+  // Withholding the editor says nothing about a write already in flight.
+  // Carry only its disposition, never the old response or submitted text.
+  constructor(readonly disposition: 'unsent' | 'refused' | 'sensitive' | 'unknown' = 'unsent') { super(); }
+}
+export class CapacityNotSent extends Error {}
 
 /** Provider-owned observation of one capacity request. */
 export interface CapacityObservation {
@@ -54,6 +62,9 @@ export interface CapacityObservation {
    */
   receiptAt: number | null;
   sourceRevision: string | null;
+  /** Non-authorizing proof, absent when the context could not be checked. */
+  context?: string;
+  contextVersion?: number;
 }
 
 /** The capacity slot's query shape: `QueryLike` plus refresh/receipt/ordering. */
@@ -63,8 +74,15 @@ export interface CapacityQueryLike<T> {
   isError: boolean;
   error: Error | null;
   /** Operator-driven "Refresh running state". */
-  refetch: () => Promise<unknown>;
+  refetch: () => Promise<{
+    status: string;
+    data?: T;
+    observation?: CapacityObservation | null;
+  }>;
   isFetching: boolean;
+  /** A new shared-client refusal retires earlier editing proof. */
+  contextVersion?: number;
+  readingContext?: string;
   /** Provider-owned; null until the first request settles. */
   observation: CapacityObservation | null;
 }
@@ -88,7 +106,7 @@ export interface CapacityWriteSettlement {
  * `MutationLike` itself is deliberately NOT widened.
  */
 export interface CapacityMutationLike<TArgs extends object, TResult> {
-  mutateAsync: (args: TArgs) => Promise<TResult>;
+  mutateAsync: (args: TArgs, reviewed: CapacityObservation) => Promise<TResult>;
   isPending: boolean;
   settlementOf: (request: TArgs) => CapacityWriteSettlement | null;
 }
@@ -101,7 +119,7 @@ export const capacityQueryKey = (slug: string): readonly [string, string] => [
 interface CapacityLedger {
   /** Highest read `issuedSeq` that has published (S5-R2). */
   highestPublishedReadSeq: number;
-  /** The accepted write's `settledSeq` (S5-R1 as amended; S5-R8). */
+  /** Last settlement barrier, including refused or uncertain writes. */
   baseAcceptedSeq: number;
   observation: CapacityObservation | null;
 }
@@ -136,6 +154,12 @@ export function isDroppedCapacityRead(slug: string, issuedSeq: number): boolean 
   );
 }
 
+// A rejected PUT supplies no snapshot or receipt. Invalidate overlapping
+// reads without invalidating the accepted base for definite validation errors.
+export function fenceFailedCapacityWrite(slug: string): void {
+  capacityLedger(slug).baseAcceptedSeq = nextCapacitySeq();
+}
+
 /** Record a read that is allowed to publish. Advances the receipt (S5-R5). */
 export function publishCapacityRead(
   slug: string,
@@ -143,6 +167,8 @@ export function publishCapacityRead(
   settledSeq: number,
   snapshot: unknown,
   now: number,
+  context: string,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   const classified = classifyCapacitySnapshot(snapshot);
@@ -159,6 +185,7 @@ export function publishCapacityRead(
     // A genuine successful network response always advances the receipt, even
     // when the payload is byte-identical to the previous one (S5-R5).
     receiptAt: now,
+    context, contextVersion,
     sourceRevision: classified.status === 'usable' ? classified.snapshot.revision : null,
   };
 }
@@ -172,6 +199,8 @@ export function publishCapacityReadFailure(
   slug: string,
   issuedSeq: number,
   settledSeq: number,
+  context: string | undefined,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   ledger.highestPublishedReadSeq = issuedSeq;
@@ -180,6 +209,7 @@ export function publishCapacityReadFailure(
     settledSeq,
     origin: 'read',
     outcome: 'failed',
+    context, contextVersion,
     receiptAt: ledger.observation?.receiptAt ?? null,
     sourceRevision: null,
   };
@@ -196,6 +226,8 @@ export function acceptCapacityWrite(
   settledSeq: number,
   snapshot: DaemonCapacitySnapshot,
   now: number,
+  context: string,
+  contextVersion: number,
 ): void {
   const ledger = capacityLedger(slug);
   ledger.baseAcceptedSeq = settledSeq;
@@ -205,6 +237,7 @@ export function acceptCapacityWrite(
     origin: 'write',
     outcome: 'usable',
     receiptAt: now,
+    context, contextVersion,
     sourceRevision: snapshot.revision,
   };
 }
@@ -216,7 +249,12 @@ export function acceptCapacityWrite(
  * becomes an accepted observation, never advances the receipt and never reaches
  * the cache — the caller classifies it as an unknown outcome (R7 / case 15.5).
  */
-export function recordUnusableCapacityWrite(slug: string, settledSeq: number): void {
+export function recordUnusableCapacityWrite(
+  slug: string,
+  settledSeq: number,
+  context: string,
+  contextVersion: number,
+): void {
   const ledger = capacityLedger(slug);
   ledger.baseAcceptedSeq = settledSeq;
   ledger.observation = {
@@ -224,6 +262,7 @@ export function recordUnusableCapacityWrite(slug: string, settledSeq: number): v
     settledSeq,
     origin: 'write',
     outcome: 'unusable',
+    context, contextVersion,
     receiptAt: ledger.observation?.receiptAt ?? null,
     sourceRevision: null,
   };
@@ -266,9 +305,8 @@ export function capacityObservation(slug: string): CapacityObservation | null {
 // classifier, and both the provider and the view consult it, so "usable" means
 // the same thing at every entry point (accepted case 15.5).
 //
-// This lives beside the ordering ledger rather than in the feature module so
-// the provider can import it without a features -> providers dependency; the
-// feature model re-exports it under its established name.
+// The provider uses the classifier through publishCapacityRead and confirmsApply.
+// DaemonCapacitySection imports classifyCapacitySnapshot directly from this module.
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -343,7 +381,7 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
     ('queue_workers' in persisted) && ('host_global_session_cap' in persisted)
     && running.queue_workers !== undefined && running.host_global_session_cap !== undefined
     && next.queue_workers !== undefined && next.host_global_session_cap !== undefined
-    && raw.producer_envelope !== undefined
+    && typeof raw.producer_envelope === 'number'
     && 'effective_admission_cap' in raw
     && PRODUCER_COMPONENT_KEYS.every((key) => components[key] !== undefined);
   if (!presentOk) return { status: 'unusable', reason: 'shape' };
@@ -352,7 +390,6 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
   const numericSlots: unknown[] = [
     running.queue_workers, running.host_global_session_cap,
     next.queue_workers, next.host_global_session_cap,
-    raw.producer_envelope,
     ...PRODUCER_COMPONENT_KEYS.map((key) => components[key]),
   ];
   const nullableSlots: unknown[] = [
@@ -367,7 +404,18 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
 
   // Representation: a value that did not survive JSON.parse as a safe integer
   // cannot be displayed exactly, so it is withheld rather than shown rounded.
-  if (!numericSlots.every(isSafeCapacityNumber)) {
+  // The diagnostic envelope adds seven non-task producers. At the top
+  // seven safe worker counts it cannot be represented exactly. Never use it
+  // for occupancy, display or confirmation. All operating counts stay exact.
+  const envelope = raw.producer_envelope;
+  const diagnosticOverflow = raw.live_apply_supported === true && isObject(raw.active)
+    && isSafeCapacityNumber(raw.active.queue_workers)
+    && raw.active.queue_workers > Number.MAX_SAFE_INTEGER - 7
+    && components.task_workers === raw.active.queue_workers
+    && typeof envelope === 'number' && Number.isInteger(envelope)
+    && envelope > Number.MAX_SAFE_INTEGER;
+  if (!numericSlots.every(isSafeCapacityNumber)
+    || (!isSafeCapacityNumber(envelope) && !diagnosticOverflow)) {
     return { status: 'unusable', reason: 'representation' };
   }
   if (!nullableSlots.every(isNullableSafe)) {
@@ -387,7 +435,7 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
   if (PRODUCER_COMPONENT_KEYS.some((key) => snapshot.producer_components[key] < 0)) {
     return { status: 'unusable', reason: 'shape' };
   }
-  if (snapshot.producer_envelope < 0) return { status: 'unusable', reason: 'shape' };
+  if (!diagnosticOverflow && snapshot.producer_envelope < 0) return { status: 'unusable', reason: 'shape' };
   if (
     snapshot.persisted_yaml.queue_workers !== null
     && snapshot.persisted_yaml.queue_workers <= 0
@@ -403,10 +451,16 @@ export function classifyCapacitySnapshot(raw: unknown): CapacityClassification {
 
   // Relational invariant: task workers are part of the producer envelope. A
   // violation is a server inconsistency, not a number to render negatively.
-  if (snapshot.producer_components.task_workers > snapshot.producer_envelope) {
+  if (!diagnosticOverflow && snapshot.producer_components.task_workers > snapshot.producer_envelope) {
     return { status: 'inconsistent', snapshot };
   }
 
+  if (snapshot.live_apply_supported !== undefined && typeof snapshot.live_apply_supported !== 'boolean') {
+    return { status: 'unusable', reason: 'shape' };
+  }
+  if (snapshot.live_apply_supported === true && !hasLiveFields(snapshot)) {
+    return { status: 'unusable', reason: 'shape' };
+  }
   return { status: 'usable', snapshot };
 }
 
@@ -420,4 +474,55 @@ export function isUsableCapacitySnapshot(
   value: unknown,
 ): value is DaemonCapacitySnapshot {
   return classifyCapacitySnapshot(value).status === 'usable';
+}
+
+export type LiveCapacity = DaemonCapacitySnapshot & {
+  active: CapacityPair;
+  effective_admission_cap: number;
+  safety_cap: number | null;
+  usage: Exclude<DaemonCapacitySnapshot['usage'], undefined>;
+};
+
+function positive(n: unknown): n is number {
+  return isSafeCapacityNumber(n) && n > 0;
+}
+
+function hasLiveFields(s: DaemonCapacitySnapshot): s is LiveCapacity {
+  const { active, usage, safety_cap: safety, effective_admission_cap: effective } = s;
+  return /^sha256:[a-f0-9]{64}$/.test(s.revision)
+    && !!active && positive(active.queue_workers) && positive(active.host_global_session_cap)
+    && (safety === null || positive(safety))
+    && positive(effective) && effective <= Math.min(active.host_global_session_cap, safety ?? Infinity)
+    && (usage === null || (!!usage
+      && isSafeCapacityNumber(usage.busy_tasks) && usage.busy_tasks >= 0
+      && isSafeCapacityNumber(usage.task_sessions) && usage.task_sessions >= 0
+      && isSafeCapacityNumber(usage.total_sessions) && usage.total_sessions >= usage.task_sessions));
+}
+
+export function samePair(a: CapacityPair, b: CapacityPair): boolean {
+  return a.queue_workers === b.queue_workers && a.host_global_session_cap === b.host_global_session_cap;
+}
+
+export function editableCapacity(s: DaemonCapacitySnapshot): s is LiveCapacity {
+  return s.live_apply_supported === true && hasLiveFields(s)
+    && s.authorization === 'Local operator; daemon bearer required. Bearer authorization cannot be attributed to a verified person.'
+    && s.environment_shadowed.length === 0 && s.environment_warning === null
+    && (s.persisted_yaml.queue_workers === null || s.persisted_yaml.queue_workers === s.next_start.queue_workers)
+    && (s.persisted_yaml.host_global_session_cap === null || s.persisted_yaml.host_global_session_cap === s.next_start.host_global_session_cap);
+}
+
+export function matchesReview(s: DaemonCapacitySnapshot, body: DaemonCapacityWrite): boolean {
+  if (!editableCapacity(s) || body.apply_live !== true || body.revision !== s.revision
+    || !samePair(s.active, body.expected_active) || !samePair(s.next_start, body.expected_saved)
+    || !positive(body.queue_workers) || !positive(body.host_global_session_cap)
+    || !body.rationale.trim() || Array.from(body.rationale).length > 1000) return false;
+  if (samePair(s.active, s.next_start)) return body.pending_action === undefined && body.confirm_pending === undefined;
+  return body.confirm_pending === true && body.pending_action === (samePair(body, s.next_start) ? 'activate' : 'replace');
+}
+
+export function confirmsApply(value: unknown, body: DaemonCapacityWrite): value is LiveCapacity {
+  return isUsableCapacitySnapshot(value) && editableCapacity(value)
+    && samePair(value.active, body) && samePair(value.next_start, body)
+    && value.persisted_yaml.queue_workers === body.queue_workers
+    && value.persisted_yaml.host_global_session_cap === body.host_global_session_cap;
 }

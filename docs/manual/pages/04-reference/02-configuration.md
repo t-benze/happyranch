@@ -11,15 +11,25 @@ Operational settings come from two places, highest precedence first:
    session_timeout_seconds: 1800
    ```
 
-If a value isn't set in either, the code default applies. The file is optional — if it doesn't exist, defaults are used. Changes take effect on daemon restart. (This is distinct from each org's `<runtime>/orgs/<slug>/org/config.yaml`, which holds per-org settings.) Runtime paths are derived from the runtime container.
+The file is optional. Direct file or environment changes take effect at daemon startup. Missing settings use the code defaults. (This is distinct from each org's `<runtime>/orgs/<slug>/org/config.yaml`, which holds per-org settings.) Runtime paths are derived from the runtime container.
 
-The Settings → Capacity page lets a local operator holding the shared
-daemon access token atomically stage only `queue_workers` and
-`host_global_session_cap`. It is not a generic YAML editor and never applies or
-restarts the daemon. The access token cannot be attributed to a verified
-person. Environment values take precedence; when either key is shadowed the UI
-requires explicit acknowledgement that the environment setting will still
-override the saved value after a restart.
+In **Settings → Capacity**, the shared daemon bearer token authorizes local
+operators but cannot verify who made a change. Live updates require daemon
+support and are blocked if either capacity limit has an environment override.
+Legacy staging requests only save values for the next start.
+
+Review **Tasks at once** (`queue_workers`) and **Total sessions**
+(`host_global_session_cap`). If saved changes are pending, choose whether to
+activate both saved limits or replace both with your draft. Enter a reason,
+confirm any pending choice, then select **Apply changes**. This saves both
+limits in `config.yaml` and applies them together immediately to all
+organizations without a restart. Neither limit increases automatically.
+Running work can finish. New work waits for room under the applicable limits,
+including any lower host safety limit.
+
+If the result is uncertain, compare the latest saved and active values before
+deciding whether to apply again. A match alone cannot confirm the earlier
+request. The page never resends it automatically.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -29,8 +39,8 @@ override the saved value after a restart.
 | `HAPPYRANCH_PI_CLI_PATH` | `pi` | Default command name for pi (metadata only — executor launch requires `executors.json` pin) |
 | `HAPPYRANCH_PERMISSION_MODE` | `auto` | Claude Code permission mode |
 | `HAPPYRANCH_MAX_ORCHESTRATION_STEPS` | `50` | Legacy accepted setting; inert (not an execution limit) |
-| `HAPPYRANCH_QUEUE_WORKERS` | `6` | Task `run_step` slots (daemon-wide, across all orgs). Must be positive. Takes effect on daemon restart. |
-| `HAPPYRANCH_HOST_GLOBAL_SESSION_CAP` | `13` | Healthy enforcement-capable host-session admission cap. Capability fallbacks can reduce the effective cap (macOS/no-enforcement remains 4). Must be positive. Takes effect on daemon restart. |
+| `HAPPYRANCH_QUEUE_WORKERS` | `6` | **Tasks at once** — positive integer limiting concurrent task `run_step` slots across all organizations. Startup override for `queue_workers`. |
+| `HAPPYRANCH_HOST_GLOBAL_SESSION_CAP` | `13` | **Total sessions** — positive integer limiting tasks and other supervised sessions combined. Startup override for `host_global_session_cap`. On macOS without enforcement, the safety ceiling is 4. |
 | `HAPPYRANCH_SESSION_TIMEOUT_SECONDS` | `1800` | Agent session timeout (30 min) — global default; see overrides below |
 | `HAPPYRANCH_DAEMON_PORT` | `8765` | Port the daemon binds to (`0` = ephemeral, old behaviour) |
 | `HAPPYRANCH_ORG_SLUG` | _(unset)_ | Default org slug for per-org CLI commands |

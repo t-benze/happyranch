@@ -1,0 +1,47 @@
+/* The list and the transcript manage their own reading positions. */
+.discussion-list, .discussion-feed { overflow-anchor: none; }
+.discussion-list > button { grid-template-columns: minmax(0, 1fr) auto; }
+
+/* Match touch browsers that keep :hover on the last tapped control. */
+.discussion-jump:hover,
+.discussion-list > button:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+.discussion-view :is([data-area="meta"], footer) button:hover {
+  background: var(--color-surface-canvas);
+  color: var(--color-text-primary);
+}
+
+.discussion-view > header { max-height: 40%; }
+.discussion-view [data-area="title"] { max-height: 15dvh; }
+.discussion-view .discussion-facts { max-height: 34%; }
+
+@media (max-width: 639px) {
+  .discussion-view .attachment-viewer-header {
+    grid-template-areas: "title title" "meta actions";
+    gap: calc(1.5 * var(--spacing));
+  }
+}
+
+.discussion-stop, .discussion-keep { border-color: var(--color-border-strong); }
+.discussion-stop:hover, .discussion-keep:hover, .discussion-confirm header button:hover {
+  background: var(--color-surface-canvas);
+  color: var(--color-text-primary);
+}
+.discussion-confirm footer button:last-child:hover {
+  background: color-mix(in oklab, var(--color-danger), black 12%);
+}
+
+/* Keep the title and actions visible when the dialog body needs to scroll. */
+.discussion-confirm, .discussion-setup {
+  color-scheme: light;
+  width: calc(100% - 8 * var(--spacing));
+  max-height: calc(100dvh - 8 * var(--spacing));
+  box-shadow: var(--shadow-pasture-lg);
+}
+:root[data-theme="dark"] :is(.discussion-confirm, .discussion-setup) { color-scheme: dark; }
+.discussion-setup fieldset > label:hover { background-color: var(--color-surface-sunken); }
+.discussion-setup fieldset > label + label { margin-top: calc(1.5 * var(--spacing)); }
+.discussion-setup summary::-webkit-details-marker { display: none; }
+.discussion-setup summary:focus-visible { outline-offset: calc(0.75 * var(--spacing)); }

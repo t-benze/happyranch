@@ -1070,7 +1070,17 @@ export interface SystemSettings {
   protocol_dir: SystemSettingEntry;
 }
 
+export interface CapacityPair {
+  queue_workers: number;
+  host_global_session_cap: number;
+}
+
 export interface DaemonCapacitySnapshot {
+  // Absent on a staging-only daemon. Absence never grants live intent.
+  live_apply_supported?: boolean;
+  active?: CapacityPair;
+  usage?: { busy_tasks: number; task_sessions: number; total_sessions: number } | null;
+  safety_cap?: number | null;
   running_at_daemon_start: { queue_workers: number; host_global_session_cap: number };
   running_provenance: string;
   persisted_yaml: { queue_workers: number | null; host_global_session_cap: number | null };
@@ -1090,13 +1100,16 @@ export interface DaemonCapacitySnapshot {
   message?: string;
 }
 
-export interface DaemonCapacityWrite {
+export type DaemonCapacityWrite = CapacityPair & {
   revision: string;
-  queue_workers: number;
-  host_global_session_cap: number;
   rationale: string;
-  confirm_environment_shadow: boolean;
-}
+  apply_live: true;
+  expected_active: CapacityPair;
+  expected_saved: CapacityPair;
+} & (
+  | { pending_action?: never; confirm_pending?: never }
+  | { pending_action: 'activate' | 'replace'; confirm_pending: true }
+);
 
 export interface DreamingSchedule {
   time: string;

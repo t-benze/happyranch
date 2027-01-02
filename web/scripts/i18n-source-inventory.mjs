@@ -111,7 +111,6 @@ export const COPY_EXCEPTIONS = [
   raw('features/onboarding/OnboardingPage.tsx', 'WelcomeStep', 'children', 'codex', 'Executable name'),
   raw('features/onboarding/OnboardingPage.tsx', 'WelcomeStep', 'children', 'node', 'Executable name'),
   raw('features/onboarding/OnboardingPage.tsx', 'CreateStep', 'children', '· ^[a-z0-9-]&#123;1,40&#125;$', 'Machine slug grammar'),
-  raw('features/settings/sections/DaemonCapacitySection.tsx', 'DaemonCapacitySection', 'children', 'queue_workers · host_global_session_cap', 'Configuration key names'),
   raw('features/settings/sections/ExecutorBinariesSection.tsx', 'ExecutorBinariesSection', 'children', 'which claude', 'Literal executable lookup command'),
   raw('features/settings/sections/OrganizationSection.tsx', 'OrganizationSection', 'placeholder', 'HH:MM', 'Time format grammar'),
   raw('features/settings/sections/OrganizationSection.tsx', 'OrganizationSection', 'placeholder', 'UTC', 'Timezone identifier'),

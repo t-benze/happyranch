@@ -82,7 +82,10 @@ def ensure_workers_started(state: DaemonState) -> None:
     if state.queue.is_running():
         return
     dispatcher = Dispatcher(state)
-    state.queue.start_workers(dispatcher, n=settings.queue_workers)
+    state.queue.start_workers(
+        dispatcher, n=state.settings.queue_workers,
+        admission=state.host_supervisor._admission if state.host_supervisor is not None else None,
+    )
 
 
 async def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:

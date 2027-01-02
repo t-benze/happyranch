@@ -175,9 +175,15 @@ export class EditorBinding {
   detach() { for (const slot of this.slots) if (bindings.get(slot) === this) bindings.delete(slot); }
 }
 const bindings = new Map<string, EditorBinding>();
-const forget = (claim: Claim) => {
-  for (const binding of bindings.values()) if (binding.claim?.key === claim.key) delete binding.claim;
-};
+function sameSave(pending: Entry['pending'], claim: SaveClaim): boolean {
+  return pending?.action === 'save' && JSON.stringify(canonical(pending)) === JSON.stringify(canonical(claim));
+}
+
+function forget(storageKey: string, claim: SaveClaim) {
+  for (const [slot, binding] of bindings) {
+    if (slot.startsWith(storageKey + ' ') && sameSave(binding.claim, claim)) delete binding.claim;
+  }
+}
 
 /** One short, origin-local critical section per change. Never wait for HTTP here. */
 export class WorkflowDrafts {
@@ -187,7 +193,7 @@ export class WorkflowDrafts {
     this.storageKey = 'workflow-drafts:1:founder:' + org;
   }
 
-  private async access<T>(write: boolean, action: (journal: Journal) => Promise<T> | T): Promise<T> {
+  private async access<T>(write: boolean | ((result: T) => boolean), action: (journal: Journal) => Promise<T> | T): Promise<T> {
     check(navigator.locks, 'workflow_storage_unavailable');
     return navigator.locks.request(this.storageKey, async () => {
       const raw = localStorage.getItem(this.storageKey);
@@ -204,7 +210,7 @@ export class WorkflowDrafts {
         }
       }
       const result = await action(journal);
-      if (write) {
+      if (typeof write === 'function' ? write(result) : write) {
         validate(journal, this.org);
         const encoded = JSON.stringify({ journal, digest: await hash(journal) });
         localStorage.setItem(this.storageKey, encoded);
@@ -354,12 +360,13 @@ export class WorkflowDrafts {
     return this.resolve(target, claim, await lookup(claim.key));
   }
 
-  private release(key: string, claim: SaveClaim | SetupClaim | RetireClaim) {
-    forget(claim); // a definite refusal: nothing of this claim was applied
-    return this.access(true, j => {
+  private async release(key: string, claim: SaveClaim | SetupClaim | RetireClaim) {
+    const released = await this.access<boolean>(matched => matched, j => {
       const entry = j.entries[key];
-      if (entry?.pending?.action !== claim.action || entry.pending.owner !== claim.owner
-        || entry.pending.key !== claim.key || entry.pending.digest !== claim.digest) return false;
+      if (entry?.pending?.action !== claim.action) return false;
+      if (claim.action === 'save') {
+        if (!sameSave(entry.pending, claim)) return false;
+      } else if (entry.pending.owner !== claim.owner || entry.pending.key !== claim.key || entry.pending.digest !== claim.digest) return false;
       // Absence alone could mean storage loss. Publish positive evidence
       // atomically with the matching release, never on a late reply.
       if (entry.pending.action === 'setup') {
@@ -373,6 +380,8 @@ export class WorkflowDrafts {
       if (!entry.draft) delete j.entries[key];
       return true;
     });
+    if (released && claim.action === 'save') forget(this.storageKey, claim);
+    return released;
   }
 
   private async resolve(key: string, claim: SaveClaim, r: AuthorReceipt) {
@@ -390,13 +399,13 @@ export class WorkflowDrafts {
       && r.settings_id === 'seq-settings-' + await hash([this.org, 'founder', settingsKey])
       && Number.isSafeInteger(r.version) && Number.isSafeInteger(r.generation) && r.generation >= r.version && (claim.target || r.generation === 1),
     'workflow_receipt_mismatch');
-    const settled = await this.access(true, async j => {
+    const { dirty } = await this.access<{ changed: boolean; dirty: boolean }>(result => result.changed, async j => {
       const entry = j.entries[key];
-      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) {
-        // Another tab already recorded this claim's settlement. The verified receipt itself
-        // proves the save; the journal's current draft says whether anything newer is kept.
+      if (!entry?.draft?.document || !sameSave(entry.pending, claim)) {
+        // The receipt proves the original Save. A late reply may read the current draft
+        // but must never rewrite a successor's journal, even with identical bytes.
         const current = j.entries[r.identity]?.draft;
-        return { receipt: r, dirty: !!current?.document || current?.base !== r.version };
+        return { changed: false, dirty: !!current?.document || current?.base !== r.version };
       }
       const draft = entry.draft;
       if (!claim.target) {
@@ -408,10 +417,10 @@ export class WorkflowDrafts {
       draft.base = r.version;
       if (draft.revision === claim.revision && await hash(draft.document) === claim.source) delete draft.document;
       delete entry.pending;
-      return { receipt: r, dirty: !!draft.document };
+      return { changed: true, dirty: !!draft.document };
     });
-    forget(claim);
-    return settled;
+    forget(this.storageKey, claim);
+    return { receipt: r, dirty };
   }
 
   /** The unresolved Delete/Remove of `identity` held in this browser's journal, if any. */

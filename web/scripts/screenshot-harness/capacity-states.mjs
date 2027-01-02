@@ -82,8 +82,7 @@ const SELFTEST_MANIFEST = args.includes('--gate-selftest')
   ? resolve(args[args.indexOf('--gate-selftest') + 1])
   : null;
 
-const PLAYWRIGHT = process.env.HR_PLAYWRIGHT_ROOT
-  ?? '/tmp/task-6530-playwright/node_modules/playwright/index.js';
+const PLAYWRIGHT = process.env.HR_PLAYWRIGHT_ROOT;
 // Playwright ships CommonJS, so an ESM `import()` hands it back under
 // `default`. Accept either shape rather than assuming one. The gate self-test
 // never opens a browser, so it does not load it.
@@ -101,6 +100,9 @@ const REV_C = `sha256:${'c'.repeat(64)}`;
 /** Synthetic example data. Not a real daemon observation. */
 function snapshot(overrides = {}) {
   return {
+    active: { queue_workers: 3, host_global_session_cap: 10 },
+    live_apply_supported: true, safety_cap: null,
+    usage: { busy_tasks: 2, task_sessions: 2, total_sessions: 4 },
     running_at_daemon_start: { queue_workers: 3, host_global_session_cap: 10 },
     running_provenance: 'Resolved when the HappyRanch service started',
     persisted_yaml: { queue_workers: 3, host_global_session_cap: 10 },
@@ -122,7 +124,7 @@ function snapshot(overrides = {}) {
       host_global_session_cap: 'Suggested starting range: 11–13. This applies to HappyRanch supervised sessions, not every process on the machine. The range is not enforced.',
       enforced: false,
     },
-    authorization: 'daemon bearer required',
+    authorization: 'Local operator; daemon bearer required. Bearer authorization cannot be attributed to a verified person.',
     ...overrides,
   };
 }
@@ -191,13 +193,13 @@ async function runC1Sequence(page, { recovery }) {
     return {
       receipts: text.match(/Values received at \d\d:\d\d:\d\d \(your device time\)/g) ?? [],
       bannerText: banner ? banner.innerText : null,
-      lastKnownLabel: text.includes('previously received values; the latest refresh did not confirm them'),
-      runningNowLabel: text.includes('observed from the running service; saving does not change them'),
+      lastKnownLabel: text.includes('Last known limits'),
+      runningNowLabel: text.includes('Up to 3 tasks could run') && !text.includes('Last known limits'),
     };
   });
   const refreshAt = async (ms) => {
     await page.clock.setFixedTime(ms);
-    await page.click('button:has-text("Refresh capacity values")');
+    await page.click('button:has-text("Refresh")');
   };
   const steps = { step0: await read() };
   await refreshAt(C1_TIMES.t1);
@@ -270,13 +272,18 @@ const STATES = [
     settle: 'loading',
     get: () => ({ hold: true }),
   },
-  // `primaryAction`: this state's Save control is ENABLED, so it carries the
-  // real resting/hover/active tone measurement for accepted 16.10.
-  { name: 'ordinary', get: () => OK(snapshot()), primaryAction: 'button[type="submit"]' },
+  { name: 'ordinary', get: () => OK(snapshot()) },
+  // Apply is enabled only with a deliberate edit and a reason. Exercise all
+  // pointer phases on both a numeric draft and an acknowledged pending pair.
+  {
+    name: 'pending-review', get: () => OK(PENDING_SNAPSHOT()), primaryAction: '#capacity-apply',
+    prep: async page => { await pendingDraft(page); await page.click('#capacity-replace');
+      await page.check('#capacity-ack'); },
+  },
   {
     name: 'dirty-consequence',
     get: () => OK(snapshot()),
-    primaryAction: 'button[type="submit"]',
+    primaryAction: '#capacity-apply',
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
@@ -293,31 +300,26 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=Saving for next start…', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await page.waitForSelector('text=Applying changes and checking both limits…', { timeout: 15000 });
     },
   },
   {
     // Driven by an ACTUAL PUT, not by an initial GET fixture.
-    name: 'saved-restart-pending',
-    get: () => OK(snapshot()),
-    put: () => OK(snapshot({
-      persisted_yaml: { queue_workers: 5, host_global_session_cap: 12 },
-      next_start: { queue_workers: 5, host_global_session_cap: 12 },
-      restart_pending: true,
-      revision: REV_B,
-    })),
+    name: 'applied-and-saved',
+    get: index => OK(index === 0 ? snapshot() : SAVED_SNAPSHOT(5, 12, REV_B)),
+    put: () => OK(SAVED_SNAPSHOT(5, 12, REV_B)),
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=Saved for the next start. Limits in effect now have not changed.', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await page.waitForSelector('text=Applied and saved', { timeout: 15000 });
     },
   },
   {
     name: 'conflict-reconciliation',
-    get: () => OK(snapshot()),
+    get: index => OK(index === 0 ? snapshot() : SAVED_SNAPSHOT(2, 9, REV_B)),
     put: () => FAIL(409, {
       detail: {
         code: 'stale_revision',
@@ -331,8 +333,8 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=Keep my edits and use latest saved version', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await openReview(page);
     },
   },
   {
@@ -343,8 +345,8 @@ const STATES = [
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'Raising task slots for the new team.');
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=HappyRanch could not confirm whether the save finished.', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await page.waitForSelector('text=Result unknown.', { timeout: 15000 });
     },
   },
   {
@@ -356,7 +358,7 @@ const STATES = [
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-reason', 'Checking the running state before saving.');
-      await page.click('button:has-text("Refresh capacity values")');
+      await page.click('button:has-text("Refresh")');
       await page.waitForSelector('text=Could not refresh, so the current values are unverified.', { timeout: 15000 });
     },
   },
@@ -369,7 +371,7 @@ const STATES = [
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-reason', 'Checking the running state before saving.');
-      await page.click('button:has-text("Refresh capacity values")');
+      await page.click('button:has-text("Refresh")');
       await page.waitForSelector('text=HappyRanch could not read the saved capacity settings.', { timeout: 15000 });
     },
   },
@@ -381,7 +383,7 @@ const STATES = [
   {
     name: 'fallback-cap',
     get: () => OK(snapshot({
-      effective_admission_cap: 4,
+      safety_cap: 4, effective_admission_cap: 4,
       effective_admission_reason: 'The active execution backend cannot enforce every host-safety check, so HappyRanch is using a lower session limit.',
       warnings: ['Enforcement is unavailable on this platform; the conservative fallback cap binds.'],
     })),
@@ -394,8 +396,8 @@ const STATES = [
       next_start: { queue_workers: 3, host_global_session_cap: 12 },
     })),
     prep: async (page) => {
-      await page.fill('#capacity-workers', '5');
-      await page.fill('#capacity-cap', '14');
+      await page.waitForSelector('text=An environment setting overrides the file.');
+      if (await page.locator('#capacity-workers, #capacity-apply').count()) throw new Error('override allowed live edits');
     },
   },
   {
@@ -422,15 +424,19 @@ const STATES = [
     prep: async (page) => {
       await page.fill('#capacity-workers', '9007199254740993');
       await page.fill('#capacity-reason', 'attempting an unrepresentable value');
-      await page.click('button[type="submit"]');
       await page.waitForSelector('#capacity-workers-error');
+      await page.locator('#capacity-apply').evaluate(probeDisabledApply);
+      await page.waitForTimeout(180);
+      if (countRequests('PUT')) throw new Error('unsafe integer written');
     },
   },
   {
-    name: 'details-expanded',
+    name: 'both-controls-visible',
     get: () => OK(snapshot()),
     prep: async (page) => {
-      await page.click('summary:has-text("Capacity details")');
+      for (const selector of ['#capacity-workers', '#capacity-cap']) {
+        if (!await page.isVisible(selector)) throw new Error('limit hidden');
+      }
     },
   },
   // C1 (accepted 2.9 receipt rule composed with 14.3 retention): a usable read
@@ -460,8 +466,8 @@ const STATES = [
  * Accepted 16.6 / 16.7 / 16.11 — the STATEFUL keyboard matrix.
  *
  * 16.11 requires the 16.6 control set in a real browser at both widths in both
- * themes, and 16.6 names Rebase, Accept latest, Check saved values, the
- * acknowledgment and the details disclosure explicitly. The previous pass
+ * themes, and 16.6 names Rebase, Accept latest, Check both limits, the
+ * acknowledgment and both steppers explicitly. The previous pass
  * walked seven controls on the ordinary form only, so five of those were never
  * reached: each one exists only in a state the ordinary form is not in.
  *
@@ -481,26 +487,33 @@ const DIRTY_DRAFT = async (page) => {
   await page.fill('#capacity-reason', 'Raising task slots for the new team.');
 };
 
-/** The accepted override fixture: the environment shadows `queue_workers`. */
-const OVERRIDE_SNAPSHOT = () => snapshot({
-  environment_shadowed: ['queue_workers'],
-  environment_warning: 'An environment setting takes priority over the saved configuration. Restarting HappyRanch will not make the saved value take effect.',
-  next_start: { queue_workers: 3, host_global_session_cap: 12 },
+const PENDING_SNAPSHOT = () => snapshot({
+  persisted_yaml: { queue_workers: 4, host_global_session_cap: 12 },
+  next_start: { queue_workers: 4, host_global_session_cap: 12 },
 });
+async function pendingDraft(page) {
+  await DIRTY_DRAFT(page);
+  await page.click('#capacity-replace');
+}
+async function openReview(page) {
+  await page.click('#capacity-check');
+  await page.click('#capacity-review');
+  await page.waitForSelector('#capacity-keep');
+}
 
 /** A coherent server-shaped snapshot after a save of `w`/`h` at `revision`. */
 const SAVED_SNAPSHOT = (w, h, revision) => snapshot({
   persisted_yaml: { queue_workers: w, host_global_session_cap: h },
   next_start: { queue_workers: w, host_global_session_cap: h },
-  restart_pending: true,
+  active: { queue_workers: w, host_global_session_cap: h },
+  effective_admission_cap: h,
   revision,
 });
 
-const W_LABEL = 'Task session limit';
-const H_LABEL = 'Overall supervised-session limit';
-const pairText = (w, h) => `${W_LABEL} ${w}, ${H_LABEL} ${h}`;
-const UNKNOWN_COPY = 'HappyRanch could not confirm whether the save finished. Your edits are still here. Reconnect, then check the saved values before trying again.';
-const RECONCILE_FIRST = 'Review the latest saved values before saving again. Keep your edits using the latest version, or discard your edits and use the latest saved values.';
+const W_LABEL = 'Tasks at once';
+const H_LABEL = 'Total sessions';
+const pairText = (w, h) => `${W_LABEL} ${w} · ${H_LABEL} ${h}`;
+const UNKNOWN_COPY = 'Result unknown. Active and saved limits are unconfirmed. Check both before trying again.';
 const LEAVE_DIALOG = '[role="dialog"][aria-labelledby]';
 
 const countRequests = (method) => requestLog.filter((r) => r.method === method).length;
@@ -526,40 +539,27 @@ async function tabToFromStart(page, predicate) {
 const READ_EDITOR = () => {
   const text = document.body.innerText;
   const outcome = document.querySelector('#capacity-outcome');
-  const comparison = outcome
-    ? [...outcome.querySelectorAll(':scope > div')].find((d) => d.querySelector('dl')) ?? null
-    : null;
-  // `textContent`, not `innerText`: the <dt> labels are CSS-uppercased.
-  const dd = (label) => {
-    const dt = [...(comparison?.querySelectorAll('dt') ?? [])]
-      .find((x) => x.textContent.trim().toLowerCase() === label.toLowerCase());
-    return dt?.nextElementSibling?.textContent.replace(/\s+/g, ' ').trim() ?? null;
-  };
-  const para = (prefix) => [...(outcome?.querySelectorAll('p') ?? [])]
-    .map((p) => p.textContent.replace(/\s+/g, ' ').trim())
-    .find((t) => t.startsWith(prefix)) ?? null;
-  const button = (label) => [...document.querySelectorAll('button')]
-    .some((b) => b.textContent.trim() === label);
+  const value = (id, prefix) => document.getElementById(id)?.textContent.replace(prefix + ' · ', '') ?? null;
   return {
-    headline: comparison?.querySelector('p')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
-    acceptedBase: dd('Version you started from'),
-    yourDraft: dd('Your edits'),
-    currentlySaved: dd('Currently saved'),
-    submitted: para('Your last save attempt sent'),
-    newerDraft: para('You have since changed the fields to'),
+    headline: document.querySelector('#capacity-checked')?.textContent ?? null,
+    acceptedBase: value('capacity-base', 'When you started'),
+    yourDraft: value('capacity-draft', 'Your draft'),
+    currentlySaved: value('capacity-saved', 'Saved'),
+    submitted: value('capacity-submitted', 'Submitted'),
     alerts: [...(outcome?.querySelectorAll('p[role="alert"]') ?? [])].map((p) => p.textContent.trim()),
     refreshFailed: text.includes('Could not refresh'),
-    savedClaim: text.includes('Saved for the next start') || text.includes('Saved. These values already match'),
-    changedElsewhere: text.includes('Configuration changed elsewhere.'),
-    rebaseOffered: button('Keep my edits and use latest saved version'),
-    acceptOffered: button('Discard my edits and use latest saved version'),
-    checkOffered: button('Check saved values'),
-    dirty: text.includes('Unsaved changes.'),
+    savedClaim: text.includes('Applied and saved'),
+    changedElsewhere: text.includes('Someone else changed Capacity.'),
+    rebaseOffered: !!document.querySelector('#capacity-keep'),
+    acceptOffered: !!document.querySelector('#capacity-replace-draft'),
+    checkOffered: !!document.querySelector('#capacity-check'),
+    dirty: !!document.querySelector('#capacity-cancel'),
+    locked: document.querySelector('#capacity-apply')?.disabled === true,
     fields: {
       workers: document.querySelector('#capacity-workers')?.value ?? null,
       cap: document.querySelector('#capacity-cap')?.value ?? null,
-      reason: document.querySelector('#capacity-reason')?.value ?? null,
-      ack: document.querySelector('#capacity-override input[type=checkbox]')?.checked ?? null,
+      reason: document.querySelector('#capacity-reason')?.value ?? '',
+      ack: document.querySelector('#capacity-ack')?.checked ?? null,
     },
     focusedId: document.activeElement?.id || null,
     focusedTag: document.activeElement?.tagName ?? null,
@@ -569,7 +569,7 @@ const READ_EDITOR = () => {
 };
 
 /**
- * Accepted 10.x/11.x "Check saved values" after an ACTUAL uncertain PUT.
+ * Accepted 10.x/11.x "Check both limits" after an ACTUAL uncertain PUT.
  *
  * The scenario submitted 5/12 against REV_A, the PUT's outcome is unknown, and
  * the operator has since typed a NEWER draft 7/14. The check's reread returns
@@ -577,41 +577,52 @@ const READ_EDITOR = () => {
  * `checkUsableVerdict`, which the acceptance gate recomputes.
  */
 const CHECK_REASON = 'Raising task slots for the new team.';
-const CHECK_EXPECTED_HEADLINE = 'The currently saved values match your last save attempt (5 / 12). '
-  + 'This does not prove that the attempt caused the change.';
+const sanitized = (_key, value) => typeof value === 'string'
+  ? value.replaceAll(CHECK_REASON, '[verified fixture]').replaceAll('retained exact draft', '[leave fixture]')
+    .replaceAll('Fresh intent after accepting latest.', '[replacement fixture]')
+    .replaceAll('Queue delay grew after adding the second team.', '[edit fixture]')
+    .replaceAll('Checking the running state before saving.', '[refresh fixture]')
+    .replaceAll('attempting an unrepresentable value', '[invalid fixture]')
+  : value;
+const CHECK_EXPECTED_HEADLINE = 'These are the current values. They can’t confirm the outcome of the earlier request.';
+
+function probeDisabledApply(button) {
+  if (!button.disabled) throw new Error('expected disabled Apply');
+  button.form.requestSubmit();
+  // Reach the delegated handler independently of native disabled behavior.
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+}
 
 async function collectCheckEvidence(page) {
-  const hit = await tabToFromStart(page, { text: 'Check saved values' });
+  const hit = await tabToFromStart(page, { text: 'Check both limits' });
   if (!hit) return { reached: false };
   const start = requestLog.length;
   const getsBefore = countRequests('GET');
   await page.keyboard.press('Enter');
   await waitForRequests(page, 'GET', getsBefore);
   await page.waitForTimeout(600);
-  const ui = await page.evaluate(READ_EDITOR);
   const checkRequests = requestLog.slice(start);
-  // A SEPARATE, deliberate Save attempt while the outcome is still unresolved:
-  // it must be refused with the reconcile-first reason and send nothing.
+  // Verify both the real disabled control and the handler behind it.
   const saveStart = requestLog.length;
-  const save = await tabToFromStart(page, { text: 'Save for next start' });
-  let afterSave = null;
-  if (save) {
-    await page.keyboard.press('Enter');
-    await page.waitForTimeout(500);
-    afterSave = await page.evaluate(READ_EDITOR);
+  const save = page.locator('#capacity-apply');
+  const saveReached = await save.isVisible() && await save.isDisabled();
+  await save.evaluate(probeDisabledApply);
+  await page.waitForTimeout(180);
+  const afterSave = await page.evaluate(READ_EDITOR);
+  if (await page.isVisible('#capacity-review')) {
+    const review = await tabToFromStart(page, { id: 'capacity-review' });
+    if (review) await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
   }
+  const ui = JSON.parse(JSON.stringify(await page.evaluate(READ_EDITOR), sanitized));
   return {
-    reached: true,
-    checkRequests,
-    ui,
-    saveReached: Boolean(save),
-    afterSave,
+    reached: true, checkRequests, ui, saveReached, afterSave,
     saveAttemptRequests: requestLog.slice(saveStart),
   };
 }
 
 function checkUsableVerdict(ev) {
-  if (!ev?.reached) return { ok: false, fail: ['Check saved values was never reached'] };
+  if (!ev?.reached) return { ok: false, fail: ['Check both limits was never reached'] };
   const fail = [];
   const gets = (ev.checkRequests ?? []).filter((r) => r.method === 'GET');
   if ((ev.checkRequests ?? []).some((r) => r.method === 'PUT')) fail.push('Check sent a PUT');
@@ -623,22 +634,19 @@ function checkUsableVerdict(ev) {
   if (ui.currentlySaved !== pairText(5, 12)) fail.push(`currently saved ${JSON.stringify(ui.currentlySaved)}`);
   if (ui.acceptedBase !== pairText(3, 10)) fail.push(`accepted base moved: ${JSON.stringify(ui.acceptedBase)}`);
   if (ui.yourDraft !== pairText(7, 14)) fail.push(`draft cell ${JSON.stringify(ui.yourDraft)}`);
-  if (ui.submitted !== `Your last save attempt sent ${W_LABEL} 5 and ${H_LABEL} 12 using configuration version ${REV_A}.`) {
-    fail.push(`submitted record ${JSON.stringify(ui.submitted)}`);
-  }
-  if (!(ui.newerDraft ?? '').startsWith(`You have since changed the fields to ${pairText(7, 14)}. Those edits were not part of the last save attempt.`)) {
-    fail.push(`newer draft ${JSON.stringify(ui.newerDraft)}`);
+  if (ui.submitted !== pairText(5, 12) || ui.submitted === ui.yourDraft) {
+    fail.push('the original submission and newer draft are not distinct');
   }
   if (!(ui.alerts ?? []).includes(UNKNOWN_COPY)) fail.push('Check cleared the unknown outcome');
   if (ui.refreshFailed) fail.push('the reread is shown as failed');
   if (ui.savedClaim) fail.push('Check claimed a save');
   if (!ui.rebaseOffered || !ui.acceptOffered) fail.push('explicit choice (rebase / accept latest) not offered');
-  if (ui.fields?.workers !== '7' || ui.fields?.cap !== '14' || ui.fields?.reason !== CHECK_REASON) {
+  if (ui.fields?.workers !== '7' || ui.fields?.cap !== '14' || ui.fields?.reason !== '[verified fixture]') {
     fail.push(`newer draft fields not preserved: ${JSON.stringify(ui.fields)}`);
   }
   if (!ui.dirty) fail.push('navigation guard disarmed while unresolved');
   if (!ev.saveReached) fail.push('Save not reachable for the refusal check');
-  if (!(ev.afterSave?.alerts ?? []).includes(RECONCILE_FIRST)) fail.push('Save was not refused with the reconcile-first reason');
+  if (!ev.afterSave?.locked || !ev.afterSave.alerts.includes(UNKNOWN_COPY)) fail.push('Apply did not preserve the uncertainty lock');
   if ((ev.saveAttemptRequests ?? []).length !== 0) fail.push('the refused Save sent a request');
   return { ok: fail.length === 0, fail };
 }
@@ -650,46 +658,28 @@ const OPERATION_VERDICTS = {
 
 const KEYBOARD_SCENARIOS = [
   {
-    // The accepted 16.6 order on the ordinary form:
-    // W -> H -> reason -> Save -> Discard -> Refresh -> Capacity details.
+    // Both controls are always visible. Walk every stepper and operate one.
     name: 'ordinary',
     get: () => OK(snapshot()),
-    start: '#capacity-workers',
-    required: [
-      { key: 'workers', id: 'capacity-workers' },
-      { key: 'cap', id: 'capacity-cap' },
-      { key: 'reason', id: 'capacity-reason' },
-      { key: 'save', text: 'Save for next start' },
-      { key: 'discard', text: 'Discard draft' },
-      { key: 'refresh', text: 'Refresh capacity values' },
-      { key: 'details', text: 'Capacity details' },
-    ],
-    operate: async (page) => {
-      const hit = await tabTo(page, { text: 'Capacity details' });
-      if (!hit) return { op: 'details-open', ok: false, detail: 'never reached' };
-      const before = await page.evaluate(() => document.querySelector('details')?.open ?? null);
-      await page.keyboard.press('Enter');
-      await page.waitForTimeout(200);
-      const after = await page.evaluate(() => document.querySelector('details')?.open ?? null);
-      return {
-        op: 'details-open', before, after, ok: before === false && after === true,
-      };
+    prep: DIRTY_DRAFT,
+    start: '#capacity-workers-minus',
+    required: ['workers-minus', 'workers', 'workers-plus', 'cap-minus', 'cap', 'cap-plus',
+      'reason', 'refresh', 'cancel', 'apply'].map(key => ({ key, id: 'capacity-' + key })),
+    operate: async page => {
+      const hit = await tabToFromStart(page, { id: 'capacity-workers-plus' });
+      const before = await page.inputValue('#capacity-workers');
+      if (hit) await page.keyboard.press('Enter');
+      const after = await page.inputValue('#capacity-workers');
+      return { op: 'stepper-enter', before, after, ok: !!hit && before === '5' && after === '6'
+        && await page.inputValue('#capacity-cap') === '12' && !countRequests('PUT') };
     },
   },
   {
-    // The acknowledgment sits between the reason and Save in the accepted
-    // order, and only exists while the environment shadows a key.
-    name: 'override-ack',
-    get: () => OK(OVERRIDE_SNAPSHOT()),
-    // `saveDisabled` includes `(shadowed && !ack)` (4.1b), and a DISABLED
-    // control is not in the tab ring at all. So in this state Save genuinely
-    // does not exist for the keyboard until the acknowledgment is confirmed —
-    // that is correct product behaviour, not a gate defect. The accepted 16.6
-    // order is W -> H -> reason -> ack -> Save -> ..., so the acknowledgment
-    // must be KEYBOARD-operated first and the full order walked afterwards
-    // (`operateFirst`). The draft is typed the way an operator would, so Save
-    // is walked as a real enabled control rather than a re-enabled stub.
-    prep: DIRTY_DRAFT,
+    // Acknowledgement now protects an explicit pending decision. Overrides
+    // cannot be acknowledged into a live request.
+    name: 'pending-ack',
+    get: () => OK(PENDING_SNAPSHOT()),
+    prep: pendingDraft,
     operateFirst: true,
     start: '#capacity-workers',
     required: [
@@ -697,17 +687,17 @@ const KEYBOARD_SCENARIOS = [
       { key: 'cap', id: 'capacity-cap' },
       { key: 'reason', id: 'capacity-reason' },
       { key: 'ack', type: 'checkbox' },
-      { key: 'save', text: 'Save for next start' },
-      { key: 'discard', text: 'Discard draft' },
-      { key: 'refresh', text: 'Refresh capacity values' },
-      { key: 'details', text: 'Capacity details' },
+      { key: 'save', text: 'Apply changes' },
+      { key: 'discard', text: 'Cancel' },
+      { key: 'refresh', text: 'Refresh' },
+      { key: 'increase', id: 'capacity-cap-plus' },
     ],
     operate: async (page) => {
       const hit = await tabTo(page, { type: 'checkbox' });
       if (!hit) return { op: 'ack-enables-save', ok: false, detail: 'never reached' };
       const read = () => page.evaluate(() => ({
-        checked: document.querySelector('#capacity-override input[type=checkbox]')?.checked ?? null,
-        saveDisabled: document.querySelector('button[type="submit"]')?.disabled ?? null,
+        checked: document.querySelector('#capacity-ack')?.checked ?? null,
+        saveDisabled: document.querySelector('#capacity-apply')?.disabled ?? null,
       }));
       const before = await read();
       await page.keyboard.press('Space');
@@ -725,7 +715,7 @@ const KEYBOARD_SCENARIOS = [
     },
   },
   {
-    // "Check saved values" is only offered after a genuinely UNCERTAIN write
+    // "Check both limits" is only offered after a genuinely UNCERTAIN write
     // outcome, so it is reached through a real refused PUT, not a fixture. The
     // operator then types a NEWER draft, so the check has a submitted pair AND
     // a newer draft to keep apart (accepted 10.9 / 11.2 / 11.3 / 11.8 / 11.9).
@@ -738,17 +728,17 @@ const KEYBOARD_SCENARIOS = [
     put: (index) => (index === 0 ? FAIL(500, {}) : OK(SAVED_SNAPSHOT(7, 14, REV_C))),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=HappyRanch could not confirm whether the save finished.', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await page.waitForSelector('text=Result unknown.', { timeout: 15000 });
       await page.fill('#capacity-workers', '7');
       await page.fill('#capacity-cap', '14');
     },
     start: '#capacity-workers',
     required: [
       { key: 'workers', id: 'capacity-workers' },
-      { key: 'save', text: 'Save for next start' },
-      { key: 'refresh', text: 'Refresh capacity values' },
-      { key: 'check', text: 'Check saved values' },
+      { key: 'cap', id: 'capacity-cap' },
+      { key: 'refresh', text: 'Refresh' },
+      { key: 'check', text: 'Check both limits' },
     ],
     operate: async (page) => {
       const evidence = await collectCheckEvidence(page);
@@ -757,7 +747,7 @@ const KEYBOARD_SCENARIOS = [
       // The deliberate choice and the SEPARATE manual save accepted 11.9 /
       // 10.9 require: rebase keeps the NEWER draft, and only then does a
       // keyboard Save send it against the latest revision.
-      const rebase = await tabToFromStart(page, { text: 'Keep my edits and use latest saved version' });
+      const rebase = await tabToFromStart(page, { text: 'Keep my draft' });
       if (!rebase) {
         records.push({ op: 'check-rebase-manual-save', ok: false, detail: 'rebase never reached' });
         return records;
@@ -768,10 +758,10 @@ const KEYBOARD_SCENARIOS = [
       const afterChoice = await page.evaluate(READ_EDITOR);
       const putsAfterChoice = countRequests('PUT') - putsBefore;
       const start = requestLog.length;
-      const save = await tabToFromStart(page, { text: 'Save for next start' });
+      const save = await tabToFromStart(page, { text: 'Apply changes' });
       if (save) {
         await page.keyboard.press('Enter');
-        await page.waitForSelector('text=Saved for the next start. Limits in effect now have not changed.', { timeout: 15000 })
+        await page.waitForSelector('text=Applied and saved', { timeout: 15000 })
           .catch(() => {});
         await page.waitForTimeout(300);
       }
@@ -786,7 +776,7 @@ const KEYBOARD_SCENARIOS = [
         // reconcilable against everything that preceded it.
         requests: [...requestLog],
         final,
-        ok: afterChoice.focusedId === 'capacity-outcome'
+        ok: afterChoice.focusedId === 'capacity-workers'
           && putsAfterChoice === 0
           && afterChoice.fields.workers === '7' && afterChoice.fields.cap === '14'
           && afterChoice.fields.reason === CHECK_REASON
@@ -795,7 +785,10 @@ const KEYBOARD_SCENARIOS = [
           && put !== null && put.status === 200 && put.ifMatch === `"${REV_B}"`
           && JSON.stringify(put.body) === JSON.stringify({
             queue_workers: 7, host_global_session_cap: 14,
-            rationale: CHECK_REASON, confirm_environment_shadow: false,
+            apply_live: true,
+            expected_active: { queue_workers: 5, host_global_session_cap: 12 },
+            expected_saved: { queue_workers: 5, host_global_session_cap: 12 },
+            reasonMatches: true,
           })
           && final.savedClaim && !final.dirty && final.submitted === null
           && !final.alerts.includes(UNKNOWN_COPY)
@@ -809,7 +802,7 @@ const KEYBOARD_SCENARIOS = [
     // focus to land deterministically on the reconciled region once a choice
     // is made.
     name: 'conflict-rebase',
-    get: () => OK(snapshot()),
+    get: index => OK(index === 0 ? snapshot() : SAVED_SNAPSHOT(2, 9, REV_B)),
     put: () => FAIL(409, {
       detail: {
         code: 'stale_revision',
@@ -821,18 +814,17 @@ const KEYBOARD_SCENARIOS = [
     }),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=Keep my edits and use latest saved version', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await openReview(page);
     },
-    start: '#capacity-workers',
+    start: '#capacity-keep',
     required: [
-      { key: 'workers', id: 'capacity-workers' },
-      { key: 'save', text: 'Save for next start' },
-      { key: 'rebase', text: 'Keep my edits and use latest saved version' },
-      { key: 'accept', text: 'Discard my edits and use latest saved version' },
+      { key: 'close', ariaLabel: 'Close' },
+      { key: 'rebase', text: 'Keep my draft' },
+      { key: 'accept', text: 'Replace draft' },
     ],
     operate: async (page) => {
-      const hit = await tabTo(page, { text: 'Keep my edits and use latest saved version' });
+      const hit = await tabTo(page, { text: 'Keep my draft' });
       if (!hit) return { op: 'rebase', ok: false, detail: 'never reached' };
       const putsBefore = countRequests('PUT');
       await page.keyboard.press('Enter');
@@ -847,7 +839,7 @@ const KEYBOARD_SCENARIOS = [
         // and the choice actually clears the reconciliation offer. A rebase
         // PRESERVES the draft verbatim — values AND reason — and sends nothing;
         // saving it stays a separate, manual action.
-        ok: state.focusedId === 'capacity-outcome'
+        ok: state.focusedId === 'capacity-workers'
           && state.focusedTag !== 'BODY'
           && state.rebaseOffered === false
           && state.fields.workers === '5' && state.fields.cap === '12'
@@ -863,26 +855,25 @@ const KEYBOARD_SCENARIOS = [
     // makes a new deliberate edit whose manual save must carry the accepted
     // latest revision (10.8 / 11.10).
     name: 'conflict-accept',
-    get: (index) => (index === 0 ? OK(snapshot()) : OK(SAVED_SNAPSHOT(4, 9, REV_C))),
+    get: index => OK(index === 0 ? snapshot() : index === 1 ? SAVED_SNAPSHOT(2, 9, REV_B) : SAVED_SNAPSHOT(4, 9, REV_C)),
     put: (index) => (index === 0
       ? FAIL(409, { detail: { code: 'stale_revision', latest: SAVED_SNAPSHOT(2, 9, REV_B) } })
       : OK(SAVED_SNAPSHOT(4, 9, REV_C))),
     prep: async (page) => {
       await DIRTY_DRAFT(page);
-      await page.click('button[type="submit"]');
-      await page.waitForSelector('text=Discard my edits and use latest saved version', { timeout: 15000 });
+      await page.click('#capacity-apply');
+      await openReview(page);
     },
-    start: '#capacity-workers',
+    start: '#capacity-keep',
     required: [
-      { key: 'workers', id: 'capacity-workers' },
-      { key: 'save', text: 'Save for next start' },
-      { key: 'rebase', text: 'Keep my edits and use latest saved version' },
-      { key: 'accept', text: 'Discard my edits and use latest saved version' },
+      { key: 'close', ariaLabel: 'Close' },
+      { key: 'rebase', text: 'Keep my draft' },
+      { key: 'accept', text: 'Replace draft' },
     ],
     operate: async (page) => {
       const records = [];
       const conflictPut = requestLog.find((r) => r.method === 'PUT') ?? null;
-      const hit = await tabToFromStart(page, { text: 'Discard my edits and use latest saved version' });
+      const hit = await tabToFromStart(page, { text: 'Replace draft' });
       if (!hit) return [{ op: 'accept-latest', ok: false, detail: 'never reached' }];
       const putsBefore = countRequests('PUT');
       await page.keyboard.press('Enter');
@@ -903,7 +894,7 @@ const KEYBOARD_SCENARIOS = [
           && state.submitted === null && state.changedElsewhere === false
           && state.alerts.length === 0
           // 16.7: focus lands on the reconciled region, never on <body>.
-          && state.focusedId === 'capacity-outcome'
+          && state.focusedId === 'capacity-workers'
           // Clean: `dirty` is the exact boolean the navigation guard uses.
           && state.dirty === false
           // The choice itself sends nothing.
@@ -918,10 +909,10 @@ const KEYBOARD_SCENARIOS = [
       }
       const reason = await tabTo(page, { id: 'capacity-reason' });
       if (reason) await page.keyboard.type('Fresh intent after accepting latest.');
-      const save = await tabTo(page, { text: 'Save for next start' });
+      const save = await tabTo(page, { text: 'Apply changes' });
       if (save) {
         await page.keyboard.press('Enter');
-        await page.waitForSelector('text=Saved for the next start. Limits in effect now have not changed.', { timeout: 15000 })
+        await page.waitForSelector('text=Applied and saved', { timeout: 15000 })
           .catch(() => {});
         await page.waitForTimeout(300);
       }
@@ -953,7 +944,10 @@ const KEYBOARD_SCENARIOS = [
           && put.ifMatch === `"${REV_B}"`
           && JSON.stringify(put.body) === JSON.stringify({
             queue_workers: 4, host_global_session_cap: 9,
-            rationale: 'Fresh intent after accepting latest.', confirm_environment_shadow: false,
+            apply_live: true,
+            expected_active: { queue_workers: 2, host_global_session_cap: 9 },
+            expected_saved: { queue_workers: 2, host_global_session_cap: 9 },
+            reasonMatches: true,
           })
           && final.savedClaim && !final.dirty
           && departed && !dialogAfter,
@@ -968,12 +962,13 @@ const KEYBOARD_SCENARIOS = [
     // it: a real draft — values, reason AND a checked acknowledgment — then a
     // real keyboard activation of a real navigation control.
     name: 'leave-dialog',
-    get: () => OK(OVERRIDE_SNAPSHOT()),
+    get: () => OK(PENDING_SNAPSHOT()),
     prep: async (page) => {
       await page.fill('#capacity-workers', '5');
       await page.fill('#capacity-cap', '12');
       await page.fill('#capacity-reason', 'retained exact draft');
-      await page.check('#capacity-override input[type=checkbox]');
+      await page.click('#capacity-replace');
+      await page.check('#capacity-ack');
       const link = page.getByRole('link', { name: 'General', exact: true });
       await link.focus();
       await page.keyboard.press('Enter');
@@ -1006,8 +1001,8 @@ const KEYBOARD_SCENARIOS = [
           activeHref: document.activeElement?.getAttribute('href') ?? null,
           workers: document.querySelector('#capacity-workers')?.value ?? null,
           cap: document.querySelector('#capacity-cap')?.value ?? null,
-          reason: document.querySelector('#capacity-reason')?.value ?? null,
-          ack: document.querySelector('#capacity-override input[type=checkbox]')?.checked ?? null,
+          reason: document.querySelector('#capacity-reason')?.value ?? '',
+          ack: document.querySelector('#capacity-ack')?.checked ?? null,
           dialogOpen: document.querySelector('[role="dialog"][aria-labelledby]') !== null,
           url: location.href,
         }));
@@ -1062,8 +1057,8 @@ const KEYBOARD_SCENARIOS = [
  * its expectation too.
  */
 const REQUIRED_OPERATIONS = [
-  { scenario: 'ordinary', op: 'details-open' },
-  { scenario: 'override-ack', op: 'ack-enables-save' },
+  { scenario: 'ordinary', op: 'stepper-enter' },
+  { scenario: 'pending-ack', op: 'ack-enables-save' },
   { scenario: 'unknown-check', op: 'check-usable' },
   { scenario: 'unknown-check', op: 'check-rebase-manual-save' },
   { scenario: 'conflict-rebase', op: 'rebase' },
@@ -1074,7 +1069,7 @@ const REQUIRED_OPERATIONS = [
 ];
 /** Walks required at every viewport and theme — also independent of the scenario list. */
 const REQUIRED_WALKS = [
-  'ordinary', 'override-ack', 'unknown-check', 'conflict-rebase', 'conflict-accept', 'leave-dialog',
+  'ordinary', 'pending-ack', 'unknown-check', 'conflict-rebase', 'conflict-accept', 'leave-dialog',
 ];
 /**
  * Every scenario the inventories above require, derived from THEM — never from
@@ -1824,7 +1819,7 @@ const DECLARED_CONTRAST_EXEMPTIONS = [];
  *   - `transition-colors` animates the fill, so each phase settles before it
  *     is read — a mid-transition sample would report an interpolated colour;
  *   - the button is released OFF-target and the request log is compared before
- *     and after, so the probe cannot fire the form submit it is hovering.
+ *     and after, so the probe cannot activate the button it is hovering.
  */
 const TONE_SAMPLE = (selector) => {
   const channel = (v) => {
@@ -1905,7 +1900,7 @@ async function measurePrimaryActionTone(page, selector) {
   await page.waitForTimeout(TONE_SETTLE_MS);
   const active = await read('active');
   // Release AWAY from the control: a mouseup over the button would be a click,
-  // which on a submit button would fire a write this state never declared.
+  // which on Apply would fire a write this state never declared.
   await page.mouse.move(2, 2);
   await page.mouse.up();
   await page.waitForTimeout(TONE_SETTLE_MS);
@@ -2208,6 +2203,8 @@ function answer(res, spec) {
 }
 
 const api = [
+  { path: '/api/v1/metrics', method: 'GET', json: {} },
+  { path: `/api/v1/orgs/${SLUG}/identities`, method: 'GET', json: { identities: [] } },
   { path: '/api/v1/auth/bootstrap', json: { token: 'synthetic' } },
   { path: '/api/v1/orgs', json: { orgs: [{ slug: SLUG, root: '/synthetic' }] } },
   { path: `/api/v1/orgs/${SLUG}/settings`, json: () => SETTINGS },
@@ -2244,6 +2241,12 @@ const api = [
       });
       let body = null;
       try { body = JSON.parse(raw); } catch { body = raw; }
+      if (body && typeof body === 'object') {
+        const { rationale, ...fields } = body;
+        body = { ...fields, reasonMatches: rationale === (active.name === 'keyboard:conflict-accept' && putIndex === 1
+          ? 'Fresh intent after accepting latest.' : active.name === 'dirty-consequence'
+            ? 'Queue delay grew after adding the second team.' : CHECK_REASON) };
+      }
       const ifMatch = req.headers['if-match'] ?? null;
       const index = putIndex;
       putIndex += 1;
@@ -2295,12 +2298,6 @@ const root = findDist();
 const server = await createServer({ root, api });
 const origin = new URL(server.url).origin;
 
-// The inherited task TMPDIR is long enough to abort Chrome on its singleton
-// socket, so the browser profile gets a short task-owned one.
-const shortTmp = '/tmp/hr8553';
-mkdirSync(shortTmp, { recursive: true });
-process.env.TMPDIR = shortTmp;
-
 // Use the INSTALLED Chrome rather than a downloaded browser: this host's
 // playwright build and its browser cache are on different revisions, and
 // nothing here may install a dependency.
@@ -2336,7 +2333,7 @@ try {
       // loopback origin may be requested, by the app or by anything else.
       await context.route('**/*', (route) => {
         const url = route.request().url();
-        if (url.startsWith(origin)) return route.continue();
+        if (new URL(url).origin === origin) return route.continue();
         blockedExternal.push(url);
         return route.abort();
       });
@@ -2371,7 +2368,7 @@ try {
           // The GENUINE loading frame, proven present rather than waited out.
           await page.waitForSelector('text=Loading daemon capacity…', { timeout: 15000 });
         } else if (state.settle === 'denied') {
-          await page.waitForSelector('text=Could not load daemon capacity.', { timeout: 15000 });
+          await page.waitForSelector('text=View only.', { timeout: 15000 });
         } else {
           await page.waitForFunction(
             () => !document.body.textContent.includes('Loading daemon capacity'),
@@ -2402,7 +2399,7 @@ try {
         }
 
         const file = `capacity-${state.name}-${viewport.name}-${theme}.png`;
-        await page.screenshot({ path: join(outDir, file), fullPage: true });
+        await page.screenshot({ path: join(outDir, file), fullPage: true, mask: [page.locator('#capacity-reason')] });
 
         // Computed visibility + contrast receipts for the a11y cases, taken in
         // a REAL browser rather than from DOM presence.
@@ -2436,11 +2433,10 @@ try {
             liveRegions: document.querySelectorAll('[aria-live]').length,
             // Post-transition coherence: these three must never coexist with a
             // success banner (R8).
-            savedBanner: document.body.textContent.includes('Saved for the next start')
-              || document.body.textContent.includes('Saved. These values already match'),
-            unsavedChanges: document.body.textContent.includes('Unsaved changes.'),
-            changedElsewhere: document.body.textContent.includes('Configuration changed elsewhere.'),
-            submittedRecord: document.body.textContent.includes('You submitted'),
+            savedBanner: document.body.textContent.includes('Applied and saved'),
+            unsavedChanges: !!document.querySelector('#capacity-cancel'),
+            changedElsewhere: document.body.textContent.includes('Someone else changed Capacity.'),
+            submittedRecord: !!document.querySelector('#capacity-submitted'),
             // The reconciliation region's own text, so an incoherent
             // post-transition surface names itself instead of needing a
             // separate investigation.
@@ -2493,7 +2489,7 @@ try {
           deviceScaleFactor: 1,
           timezoneId: 'UTC',
         });
-        await kbContext.route('**/*', (route) => (route.request().url().startsWith(origin)
+        await kbContext.route('**/*', (route) => (new URL(route.request().url()).origin === origin
           ? route.continue()
           : (blockedExternal.push(route.request().url()), route.abort())));
         // The scenario's OWN allowed responses drive it into the state whose
@@ -2513,8 +2509,8 @@ try {
         await kbPage.waitForSelector('#capacity-workers');
         if (scenario.prep) await scenario.prep(kbPage);
         // Some controls in the accepted 16.6 order only ENTER the tab ring once
-        // an earlier control has been operated — `Save for next start` is
-        // `disabled` while a shadowed key is unacknowledged (4.1b), and a
+        // an earlier control has been operated — `Apply changes` is
+        // `disabled` while a pending decision is unacknowledged, and a
         // disabled control is not focusable. Those scenarios declare
         // `operateFirst`, so the keyboard operation runs BEFORE the walk and the
         // walk then sees the control set an operator would really have. The
@@ -2537,7 +2533,7 @@ try {
         if (scenario.name === 'ordinary' || scenario.screenshot) {
           await kbPage.screenshot({
             path: join(outDir, `capacity-keyboard-${scenario.name}-${viewport.name}-${theme}.png`),
-            fullPage: true,
+            fullPage: true, mask: [kbPage.locator('#capacity-reason')],
           });
         }
         tabOrders.push({
@@ -2585,10 +2581,10 @@ try {
         deviceScaleFactor: 1,
         timezoneId: 'UTC',
       });
-      await dlgContext.route('**/*', (route) => (route.request().url().startsWith(origin)
+      await dlgContext.route('**/*', (route) => (new URL(route.request().url()).origin === origin
         ? route.continue()
         : (blockedExternal.push(route.request().url()), route.abort())));
-      active = { name: 'dialog-measure', get: () => OK(OVERRIDE_SNAPSHOT()) };
+      active = { name: 'dialog-measure', get: () => OK(PENDING_SNAPSHOT()) };
       getIndex = 0;
       putIndex = 0;
       requestLog = [];
@@ -2602,7 +2598,8 @@ try {
       await dlgPage.fill('#capacity-workers', '5');
       await dlgPage.fill('#capacity-cap', '12');
       await dlgPage.fill('#capacity-reason', 'retained exact draft');
-      await dlgPage.check('#capacity-override input[type=checkbox]');
+      await dlgPage.click('#capacity-replace');
+      await dlgPage.check('#capacity-ack');
       const navLink = dlgPage.getByRole('link', { name: 'General', exact: true });
       await navLink.focus();
       await dlgPage.keyboard.press('Enter');
@@ -2632,7 +2629,7 @@ try {
     }
   }
 
-  // 11.x — the focused FAILED-REREAD negative control for "Check saved values".
+  // 11.x — the focused FAILED-REREAD negative control for "Check both limits".
   //
   // A refetch that fails still resolves carrying the previous cached values.
   // Cached values beside an error are not successful usable evidence, so the
@@ -2648,7 +2645,7 @@ try {
       deviceScaleFactor: 1,
       timezoneId: 'UTC',
     });
-    await ctlContext.route('**/*', (route) => (route.request().url().startsWith(origin)
+    await ctlContext.route('**/*', (route) => (new URL(route.request().url()).origin === origin
       ? route.continue()
       : (blockedExternal.push(route.request().url()), route.abort())));
     active = {
@@ -2667,8 +2664,8 @@ try {
     await ctlPage.goto(`${origin}/orgs/${SLUG}/settings/daemon-capacity`, { waitUntil: 'networkidle' });
     await ctlPage.waitForSelector('#capacity-workers');
     await DIRTY_DRAFT(ctlPage);
-    await ctlPage.click('button[type="submit"]');
-    await ctlPage.waitForSelector('text=HappyRanch could not confirm whether the save finished.', { timeout: 15000 });
+    await ctlPage.click('#capacity-apply');
+    await ctlPage.waitForSelector('text=Result unknown.', { timeout: 15000 });
     await ctlPage.fill('#capacity-workers', '7');
     await ctlPage.fill('#capacity-cap', '14');
     const evidence = await runOperate(collectCheckEvidence, ctlPage);
@@ -2708,7 +2705,7 @@ try {
   // still report visible.
   const clippingControls = await (async () => {
     const ctlContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-    await ctlContext.route('**/*', (route) => (route.request().url().startsWith(origin)
+    await ctlContext.route('**/*', (route) => (new URL(route.request().url()).origin === origin
       ? route.continue()
       : (blockedExternal.push(route.request().url()), route.abort())));
     const ctlPage = await ctlContext.newPage();
@@ -3009,7 +3006,7 @@ try {
     scenarios: SELECTED_SCENARIOS.map((sc) => sc.name),
   });
   manifest.gateFailures = gate.map(([label, findings]) => ({ label, count: findings.length }));
-  writeFileSync(join(outDir, 'MANIFEST.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  writeFileSync(join(outDir, 'MANIFEST.json'), `${JSON.stringify(manifest, sanitized, 2)}\n`);
 
   console.log(`captured ${hashes.length} PNGs -> ${outDir}`);
   console.log(`undeclared /api/ paths: ${undeclared.length}`);
@@ -3022,7 +3019,7 @@ try {
   if (gate.length > 0) {
     for (const [label, findings] of gate) {
       console.error(`FAIL: ${label}: ${findings.length}`);
-      console.error(JSON.stringify(findings.slice(0, 12), null, 2));
+      console.error(JSON.stringify(findings.slice(0, 12), sanitized, 2));
     }
     process.exitCode = 1;
   } else if (PARTIAL_RUN) {

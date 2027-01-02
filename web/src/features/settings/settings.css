@@ -74,3 +74,84 @@
   [data-settings-bar] { @apply min-h-11 gap-1 px-2.5 py-1.5; }
   [data-settings-bar] > div:last-child { @apply gap-1; }
 }
+
+/* Capacity stays inside the existing Settings scroll region. Keep validation,
+   impact and reason outside the two rows so editing never shifts a stepper. */
+.capacity-heading { @apply mb-2.25 flex flex-wrap items-center gap-x-3 gap-y-2; }
+.capacity-heading .settings-heading { @apply mb-0; line-height: 1.2; }
+.capacity-heading #settings-scope, .capacity-editor { line-height: 1.45; }
+.capacity-card { @apply bg-surface-raised border-border-default mt-3.75 rounded-md border; }
+.capacity-row { @apply mx-5 flex items-center justify-between gap-3.5 py-3.75; }
+.capacity-row + .capacity-row { @apply border-border-default border-t; }
+.capacity-label { @apply mb-0.75 flex items-baseline gap-x-3 gap-y-1; }
+.capacity-label label { @apply text-base font-semibold; line-height: 1.4; }
+.capacity-stepper { @apply border-border-strong bg-surface-raised flex min-h-10 w-43 shrink-0 items-stretch rounded-sm border; }
+.capacity-stepper input {
+  @apply bg-surface-sunken border-border-default h-auto min-w-0 flex-1 rounded-none border-x border-y-0 px-1 py-1.5 text-center text-lg font-semibold tabular-nums;
+  line-height: 1.35;
+}
+.capacity-stepper button { @apply text-accent-text w-9.75 shrink-0 p-0 text-sm; line-height: 1.35; }
+/* Fit all 16 supported digits without moving either button or the other row. */
+@container (width > 500px) {
+  .capacity-stepper[data-fit] input { @apply px-0 text-sm; }
+  .capacity-stepper[data-fit="compact"] input { @apply text-xs; }
+  .capacity-stepper[data-fit="full"] input { @apply text-overline tracking-tighter; }
+}
+#capacity-pending { @apply flex-nowrap px-3.5 pt-3 pb-1.75; }
+#capacity-pending button, #capacity-effect button {
+  @apply min-h-9.5 px-0 py-0 text-left whitespace-normal;
+  font-size: inherit;
+  line-height: 1.35;
+}
+#capacity-effect button { @apply -my-1.5 min-h-10 align-middle; }
+#capacity-reason-help, .capacity-editor label span, .capacity-label > span, #capacity-count { line-height: inherit; }
+.capacity-stepper button:hover:enabled { @apply bg-accent-soft; }
+.capacity-stepper :focus-visible { @apply bg-surface-raised relative z-10; }
+.capacity-stepper:has([aria-invalid=true]) { @apply border-danger; }
+.capacity-editor #capacity-effect { @apply border-border-default flex items-start gap-2.25 rounded-b-md border-t px-5 py-3; }
+.capacity-editor textarea { @apply border-border-strong placeholder:text-text-secondary my-1.5 block min-h-14.5 resize-y px-3 py-2.25 text-sm; line-height: inherit; }
+.capacity-actions { @apply mt-3.5 flex flex-wrap items-center justify-end gap-2; }
+.capacity-actions button { @apply min-h-9 px-4 py-2 text-sm; line-height: 1.35; }
+.capacity-actions #capacity-apply { @apply border-0; }
+.capacity-actions #capacity-refresh { @apply mr-auto gap-1.25 p-1.25 text-body-sm font-medium; }
+.capacity-actions #capacity-apply:disabled { @apply bg-border-default text-text-secondary opacity-100; }
+@container (width <= 500px) {
+  .capacity-card { @apply mt-3.5; }
+  .capacity-row { @apply mx-3.75 flex-col items-stretch gap-2.25 py-3.25; }
+  .capacity-label { @apply justify-between gap-x-1.5; }
+  .capacity-row p { font-size: var(--text-body-sm); }
+  .capacity-stepper { @apply min-h-11 w-full; }
+  .capacity-stepper[data-fit] input { font-size: var(--text-sm); }
+  #capacity-pending { @apply px-2.5 pt-2.5 pb-1.25; font-size: var(--text-body-sm); }
+  /* The two English choices stack. Keep the full button hit areas. */
+  #capacity-pending:lang(en) { @apply pb-0; }
+  .capacity-label { @apply flex-wrap; }
+  .capacity-stepper button { @apply w-11; }
+  .capacity-editor #capacity-effect { @apply px-3.75; }
+  .capacity-actions { @apply gap-1.5; }
+  .capacity-actions button { @apply min-h-10 px-3; }
+  .capacity-actions #capacity-refresh { @apply gap-1 p-0.75; }
+}
+@media (width < 600px) {
+  .settings-wrap:has(.capacity-heading) { @apply h-full; container-type: size; }
+  .settings-pane:has(.capacity-heading) { min-height: calc(100cqh + 4.5 * var(--spacing)); }
+}
+.capacity-compare[role="dialog"] {
+  @apply bg-surface-raised max-w-114 gap-3 p-5.5 text-sm leading-normal shadow-none;
+  width: calc(100% - 7 * var(--spacing));
+}
+.capacity-compare > button[aria-label] { @apply top-1.5 right-1.5 grid size-10 place-items-center; }
+/* The primitive's text-base and button spacing utilities survive class merging. */
+.capacity-compare h2 { @apply leading-tight; font-size: var(--text-h1); }
+.capacity-compare th { @apply px-1 py-2 font-medium first:pl-0; }
+.capacity-compare td { @apply px-1 py-2 font-semibold; }
+.capacity-compare-actions button { @apply min-h-10 px-3 text-sm whitespace-normal; line-height: 1.35; }
+.capacity-compare #capacity-keep:hover { @apply border-border-default bg-surface-canvas text-accent-text; }
+.capacity-compare #capacity-replace-draft {
+  color: color-mix(in oklch, var(--color-danger) 70%, var(--color-text-primary));
+}
+.capacity-compare #capacity-replace-draft:hover { @apply inset-ring-1 inset-ring-current; }
+@media (width <= 480px) {
+  .capacity-compare[role="dialog"] { @apply p-4.25; }
+  .capacity-compare-actions button { @apply flex-auto; }
+}

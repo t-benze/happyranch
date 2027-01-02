@@ -499,6 +499,8 @@ const API_ROUTES = {
   ['/api/v1/orgs/workflow-other/settings']: WH_SETTINGS,
   ['/api/v1/orgs/workflow-other/identities']: { identities: [] },
   [`/api/v1/orgs/${ORG}/settings/daemon-capacity`]: {
+    live_apply_supported: true, active: { queue_workers: 6, host_global_session_cap: 13 },
+    usage: null, safety_cap: null,
     running_at_daemon_start: { queue_workers: 6, host_global_session_cap: 13 },
     running_provenance: 'Resolved when the HappyRanch service started',
     persisted_yaml: { queue_workers: 6, host_global_session_cap: 13 },
@@ -511,7 +513,7 @@ const API_ROUTES = {
     warnings: [], revision: `sha256:${'a'.repeat(64)}`,
     restart_required: false, restart_pending: false,
     guidance: { queue_workers: 'Empirical worker guidance', host_global_session_cap: 'Empirical cap guidance', enforced: false },
-    authorization: 'Local operator; daemon bearer required.',
+    authorization: 'Local operator; daemon bearer required. Bearer authorization cannot be attributed to a verified person.',
   },
   [`/api/v1/orgs/${ORG}/agents`]: { agents: ROSTER },
   [`/api/v1/orgs/${ORG}/teams`]: { teams: [{ name: 'eng', manager: 'lead', workers: ['dev_agent', 'support_bot'] }] },

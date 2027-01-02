@@ -2,11 +2,11 @@
 
 > **Contained launch ordering (#1307, THR-433).** After the existing
 > ownership/integrity/prepare/cancel-register/ownership gates, task, thread,
-> wake, schedule and dream sessions on a real backend acquire provider
-> capacity and honor spacing before final validation, commitment and spawn.
+> wake, schedule and dream sessions on a real backend honor provider
+> spacing before final validation, commitment and spawn.
 > Threads also run `before_fifo()`. An attempt-scoped throttle binding
 > lets the executor communicate without repeating those gates
-> after spawn. Capacity spans backend cleanup and releases on abandon, veto,
+> after spawn. The host lease spans backend cleanup and releases on abandon, veto,
 > failure and success, before supervisor-owned 429 sleep/re-admission. A terminal
 > winner observed after admission or caller-owned commitment abandons pending
 > containment without launching. Commitment-to-bind races retain the existing
@@ -70,17 +70,20 @@
 
 ### THR-247 recovery addendum
 
-The ordinary 429 policy remains the supervisor's configured retry/release/
-sleep/re-admission sequence.  The THR-247 one-shot Codex completion-recovery
-caller alone may pass the default-preserving per-invocation
-`allow_retries=False` control.  That makes a recovery `RATE_LIMITED` outcome
-final after the normal finish, receipt, caller terminal hook, and lease
-release; it does not alter the global retry count, backoff schedule, admission
-policy, cancellation reason, or result diagnostics.  Ordinary task, thread,
-schedule, wake, and dream callers do not pass the control and retain the
-configured retry behavior.  Honest-passthrough recovery execution retains the
-existing empty executor-throttle backoff so one recovery invocation makes only
-one provider execution.
+Ordinary tasks, thread replies, schedules, wakes and dreams retain the
+configured retry policy for failed 429 attempts. The supervisor finishes
+the attempt and releases the lease before backoff, then reacquires with
+the original enqueue age and a fresh handle. Supervised passthrough keeps
+executor backoff empty to avoid a second retry loop.
+
+The task launcher sets `allow_retries=False` for THR-247 Codex completion
+recovery, sequential draft visits and custom adapter tasks with a model or
+reasoning-effort override. Subthread attempts also disable retries. Git
+repository preparation uses the same control separately from provider
+launches. A rate-limited recovery ends after normal finish, receipt,
+terminal hook and lease release, without backoff or readmission. These
+per-invocation choices preserve global settings, admission, spacing,
+cancellation reasons and diagnostics.
 
 One daemon-wide `HostSessionSupervisor` owns admission and containment for
 every top-level agent invocation. The backend contract is **capability-based**
@@ -93,15 +96,102 @@ hard limits); a future Windows backend uses Job Objects (job-wide limits,
 kill-on-close) without changing callers. Windows is **not implemented or
 advertised** in any current slice.
 
-The controlled capacity rollout uses restart-required daemon settings:
-`queue_workers=6` and `host_global_session_cap=13`. A healthy backend that
-guarantees enforcement exposes all 13 producer slots (6 task + 4 thread +
-dream + wake + schedule). The Linux shadow 11 remains non-binding; macOS and
-no-enforcement/degraded selection remain conservatively bound to 4. Reload
-never resizes the live worker pool or supervisor policy. Paired rollback is
-`queue_workers=4` plus `host_global_session_cap=11`, followed by a controlled
-restart; FIFO admission and terminal cleanup drain excess work without
-residue or stranded leases.
+## Live admission (THR-465 and #2314)
+
+Defaults remain six task workers and thirteen host sessions. The four thread
+workers and one each for dream, wake and schedule share that host budget.
+An explicit [Apply](../agent-guides/runtime-and-configuration.md) publishes
+one pair after durable verification. Ordinary legacy saves stage only.
+Fifteen is a valid configured total. The non-binding Linux shadow and the
+binding four-session fallback remain unchanged.
+
+`AdmissionController` serializes publication, actual queue removal and host
+grant under one condition. The pump takes the queue publication lock,
+controller condition and residue locks in that order. A host hold stops selection.
+An org hold leaves matching items pending. For an agent or session hold in
+the candidate's org, the pump borrows the warmed runner to read ordinary
+dispatch identity on the captured org. The org remains in use until the
+read returns, including during stop. Neither the loop nor the admission
+locks wait synchronously on this read. The pump walks pending references
+in order, skipping only matching known scopes. Each pass reads current
+rows, without a persisted hint or a guess from the queue key. A pending
+ordinary task uses the assigned agent or the same team manager resolution
+as dispatch. A rediscovered retry already owns an in-progress step with
+no block kind. The pump passes the queued metadata to
+`deferred_invocation(..., adopt=False)` inside the same read view. Only
+a due launchable retry with a matching original owner and any required
+generation proof supplies its agent and logical task ID. This allows both
+covered filtering and the confirmed turn below. Adoption revalidates the
+owner under the writer. Lookup cannot adopt, settle or change the journal.
+Sequential logical keys, passive owners, recovery and callback consumption
+retain their existing dispatch paths.
+
+A retry can be pending before `not_before`. Time passing alone does
+not wake a parked pump. When a bounded producer rediscovers a pending
+key, including on a periodic sweep or direct resume, the queue still
+returns false without invoking the publisher. It coalesces notifications
+into at most one outstanding rediscovery callback on the pump's loop.
+The event stays set across an in-flight read until the next selection.
+The first pass covers deliveries queued before startup. A reservation
+alone and a stopped queue produce no signal. The wake supplies no
+publication receipt, generation acknowledgment or authority to launch.
+The original tuple, position and count survive until removal.
+
+Selection checks the current coverage, available preparation mode, pair
+and queue item again at removal. Only the selected item ends pending
+suppression. If the identity cannot be established within a narrow scope,
+the delivery can use normal preparation but cannot take a confirmed turn.
+A dispatch read never authorizes a launch. The dispatcher and orchestrator
+still validate the actual current owner and cancellation. Host admission
+checks the real request against every current cause and the current pair.
+Host FIFO follows eligible ticket arrival, which can differ from dequeue
+and execution order.
+
+Every pop requires busy workers below the configured task limit. Let
+`L` be task leases, `H` unexpired and uncancelled task tickets currently
+blocked by a scoped cause, and `F` free effective host places after all
+leases (zero during overcommit). Speculative preparation still requires
+
+    busy < L + 6 + min(H, F, 6)
+
+If that allowance is exhausted, the pump can hand its warmed runner to
+one confirmed eligible delivery when `F > 0` and `busy - L = H`. For
+example, with three other leases at effective four and seven busy scoped
+waiters, a task for another uncovered agent can use the opening. All
+seven keep their tickets, age, attachments and busy slots. The exact
+delivery owns this turn until retirement. A later hold or uncertain
+submission cannot generate a second such turn. No host lease is reserved.
+Other producers compete normally.
+
+The speculative bound remains six positions plus at most six offsets.
+At a fixed effective cap from empty, ordinary pops reach at most the cap
+plus six busy and at most twelve ahead of task leases. The sole confirmed
+turn can use the pump's one warmed thread at exhaustion. A covered prefix
+of any length needs no runner per known covered delivery. Lookup time and
+the temporary reference snapshot scale with pending work. No pool is
+preallocated from configured limits. Releases or reductions can leave
+continuing owners above the new bound. Unresolved work, a turn itself
+caught by a late veto, backoff or uncertain custody can still require
+actual relief. Cause changes wake both queues. Host arrival under a hold,
+grant, release, retirement and Apply can also wake the pump.
+
+The single pump starts a private thread on demand with a no-op outside
+the locks. It rechecks admission before removing the oldest eligible item.
+If coverage or a limit changes meanwhile, the pump can retain one idle
+thread. A refused start leaves pending counts, metadata and order intact
+and retries after 100 ms. Even a late no-op cannot deliver work. Preparation,
+run and retirement reuse the same worker, leaving the default pool for
+replies.
+An uncertain dispatcher submission keeps its busy slot and native close
+barrier. It cannot be replayed or treated as a returned run.
+
+At every grant, including the first after dequeue and each retry, task
+leases must fit the current task budget as well as the effective host limit.
+The first eligible ticket can proceed past a blocked task. Publication wakes both
+queues. Reductions leave current owners alone until usage drops strictly
+below the applicable limit. No provider semaphore restricts a ready reply.
+Spacing, cancellation, admission holds and single-owner retries still apply.
+No throughput or process scheduling order is guaranteed.
 
 **Load-bearing ordering invariants** (enforced by the supervisor core, honored
 by every later wiring slice):

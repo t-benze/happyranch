@@ -214,21 +214,17 @@ def test_contained_task_admits_provider_before_each_spawn(
     from runtime.platform.session_backend import CapabilityReport, PendingHandle, Receipt, RunningHandle
 
     events = []
-    # Seed the previous launch at the same instant. Two slots let an erroneous
-    # nested admission surface as a second wait instead of hanging the test.
+    # Seed spacing so a nested admission surfaces as a second wait.
     throttle = ProviderThrottle(ceiling_default=2, spacing_seconds=1.5, backoff_seconds=(5,),
                                 monotonic=lambda: 0.0, sleep=events.append)
     throttle.run('claude', lambda: None)
-    slot = throttle._semaphore_for('claude')
-    acquire = slot.acquire
+    gate = throttle._spacing_gate
 
-    def observe_acquire(*args: Any, **kwargs: Any) -> bool:
-        acquired = acquire(*args, **kwargs)
-        if acquired:
-            events.append('slot')
-        return acquired
+    def observe_spacing(key: str) -> None:
+        events.append(('spacing', key))
+        gate(key)
 
-    monkeypatch.setattr(slot, 'acquire', observe_acquire)
+    monkeypatch.setattr(throttle, '_spacing_gate', observe_spacing)
     monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle', lambda: throttle)
     monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
     monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
@@ -278,8 +274,8 @@ def test_contained_task_admits_provider_before_each_spawn(
 
     assert result.success, result.error
     assert events == [
-        'slot', 1.5, 'launch', ('started', 101), ('stdin', 101, 'synthetic prompt'), 'finish',
-        'slot', 1.5, 'launch', ('started', 102), ('stdin', 102, 'synthetic prompt'), 'finish',
+        ('spacing', 'claude'), 1.5, 'launch', ('started', 101), ('stdin', 101, 'synthetic prompt'), 'finish',
+        ('spacing', 'claude'), 1.5, 'launch', ('started', 102), ('stdin', 102, 'synthetic prompt'), 'finish',
     ]
 
 
@@ -375,9 +371,8 @@ def test_contained_task_refuses_adapter_changed_during_spacing(
     assert events == [*first, 'ready', 'wait', 'abandon']
     assert not result.success and result.error == 'session failure before launch'
     assert launcher._host_supervisor.active_count() == 0
-    slot = throttle._semaphore_for('synthetic')
-    assert slot.acquire(blocking=False)
-    slot.release()
+    assert throttle._contained_provider.get() is None
+    assert not throttle._spacing_lock_for('synthetic').locked()
 
 
 @pytest.mark.parametrize('kind', ['wake', 'schedule', 'dream'])
@@ -393,7 +388,8 @@ def test_contained_producer_admission(
     from runtime.daemon import dream_runner, schedule_runner, wake_runner
     from runtime.models import DreamRecord, ScheduleRecord, WorkHourRecord
     from runtime.orchestrator import executor_registry, executors
-    from runtime.orchestrator.producer_move import ProducerMoveAdmission
+    from runtime.infrastructure.team_move_store import TeamMoveStore
+    from runtime.orchestrator.team_move import TeamMoveCoordinator
     from runtime.orchestrator.throttle import ProviderThrottle
     from runtime.org_secrets import output
     from runtime.org_secrets.matching import Snapshot
@@ -421,9 +417,10 @@ def test_contained_producer_admission(
         field, source, read = 'dream_id', 'DREAM-001', db.get_dream
         db.insert_dream(DreamRecord(id=source, agent_name='worker', local_date='2026-12-15',
                                     scheduled_for=now, window_end=now))
-    move = SimpleNamespace(store=SimpleNamespace(db=db, org_slug=org.slug), gate=threading.RLock(),
-                           _teams_reader=lambda: SimpleNamespace(all_agents=lambda: {'worker'}))
-    owner = None if case == 'adapter-plain' else ProducerMoveAdmission(move).reserve(kind, source)
+    # Schedule settlement rechecks this same live reservation by DB identity.
+    move = TeamMoveCoordinator(TeamMoveStore(db, org.slug))
+    move._teams_reader = lambda: SimpleNamespace(all_agents=lambda: {'worker'})
+    owner = None if case == 'adapter-plain' else move.producers.reserve(kind, source)
 
     custom = case.startswith('adapter')
     provider = 'synthetic' if custom else 'claude'
@@ -438,12 +435,12 @@ def test_contained_producer_admission(
         binding = dict(executable=str(child), hash=hashlib.sha256(child.read_bytes()).hexdigest(),
                        version='1', contract_version=1)
         monkeypatch.setattr(executor_registry.ExecutorRegistry, '_resolve_custom_adapter_eligibility', lambda _: binding)
-    agent = SimpleNamespace(executor=provider.title(), model=None, reasoning_effort=None,
+    agent = SimpleNamespace(executor=provider.title(), model=None, reasoning_effort=None, model_provider=None,
                             role='worker', team='engineering', system_prompt='')
     monkeypatch.setattr(module, 'load_agent', lambda *_: agent)
     monkeypatch.setattr(module, 'refresh_session_instructions', lambda *a, **kw: None)
     monkeypatch.setattr(module, 'materialize_workspace_skills', lambda *a, **kw: [])
-    monkeypatch.setattr(module, 'refresh_workspace_repos_async', AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, 'refresh_workspace_repos_async', AsyncMock(return_value={}))
     monkeypatch.setattr(module, f'build_{kind}_prompt', lambda **kw: 'synthetic prompt')
     monkeypatch.setattr(executors, '_resolve_binary', lambda _: 'synthetic')
     monkeypatch.setattr(executors, '_callee_env', lambda **kw: {})
@@ -458,19 +455,16 @@ def test_contained_producer_admission(
         elif custom and (case == 'adapter-plain' or events.count(seconds) == 2):
             child.write_bytes(b'changed')
 
-    # Seed spacing. A second slot makes a nested wait observable without hanging.
+    # Seed spacing so a nested admission surfaces as a second wait.
     throttle = ProviderThrottle(ceiling_default=2, spacing_seconds=1.5, monotonic=lambda: 0.0, sleep=spacing)
     throttle.run(provider, lambda: None)
-    slot = throttle._semaphore_for(provider)
-    acquire = slot.acquire
+    gate = throttle._spacing_gate
 
-    def observe_acquire(*args: Any, **kwargs: Any) -> bool:
-        acquired = acquire(*args, **kwargs)
-        if acquired:
-            events.append('slot')
-        return acquired
+    def observe_spacing(key: str) -> None:
+        events.append(('spacing', key))
+        gate(key)
 
-    monkeypatch.setattr(slot, 'acquire', observe_acquire)
+    monkeypatch.setattr(throttle, '_spacing_gate', observe_spacing)
     monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle', lambda: throttle)
 
     class Process:
@@ -512,7 +506,7 @@ def test_contained_producer_admission(
     supervisor = build_default_host_supervisor(backend=backend, max_retry_attempts=1, backoff_seconds=(0,))
     asyncio.run(runner(org_state=org, settings=settings, host_supervisor=supervisor, _move_owner=owner,
                        **{field: source}))
-    admission = ['validate', 'prepare', 'slot', 1.5]
+    admission = ['validate', 'prepare', ('spacing', provider), 1.5]
     expected = ['validate']  # initial workspace materialization
     if case in ('claude-retry', 'adapter-after-429'):
         expected += [*admission, 'launch', ('stdin', 101, 'synthetic prompt'), 'finish']
@@ -522,9 +516,9 @@ def test_contained_producer_admission(
         expected += [*admission, 'abandon']
     assert events == expected
     assert supervisor.active_count() == 0
-    assert acquire(blocking=False) and acquire(blocking=False)
-    slot.release()
-    slot.release()
+    assert throttle._contained_provider.get() is None
+    assert not throttle._spacing_lock_for(provider).locked()
+    assert supervisor._admission.released_total() == expected.count('prepare')
     if owner is not None:
         assert owner.state.boundary == 'host'
         assert len(owner.state.attempts) == expected.count('launch')

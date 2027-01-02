@@ -1303,12 +1303,13 @@ push clears it, so the next identical summary is sent again; there is no timer
 retry. The payload carries no page, org, computer, owner id, draft or error text
 and is never logged.
 
-Save admission: `useConfigOwner().track()` (and `sendable()`, which Agents detail,
-Capacity and the agent system prompt editor await after their own `begin()`) sends a registered save only after
-native acknowledged (`"{}"`) the summary showing it pending. A refused, lost or
-unanswered (5 s) push holds the save: nothing is sent and the ticket settles
-`failed`, so the existing C3 failed copy shows (Capacity shows the same sentence
-in its banner; the system prompt editor shows it under the editor).
+Capacity uses `useConfigOwner().track()` for save admission. Agents detail and
+the agent system prompt editor await `sendable()` after their own `begin()`.
+Each sends a registered save only after native acknowledges (`"{}"`) the
+summary showing it pending. A refused, lost or unanswered (5 s) receipt
+settles the ticket as `failed`. Capacity says nothing was sent, retains the
+draft and allows a deliberate retry without an unknown-result hold. The
+system prompt editor shows the failure under the editor.
 Receipt admission counts as pending. `track()` is single-flight per owner: a
 synchronous latch is set before the receipt wait and held through the request,
 and released when the save settles (held, saved, failed or unknown). While it
@@ -3619,135 +3620,141 @@ focuses the heading with repeated scope, and Shift+Tab returns to the selected r
 
 Panel behavior follows below.
 
-- **Capacity** — stages the paired daemon-wide `queue_workers` and
-  `host_global_session_cap` values for a future operator-controlled restart.
-  Saving never applies live and the page cannot restart the daemon: the running
-  readouts are observations and are unchanged by a save. The panel holds `base`
-  (accepted only from a usable read or a usable success), the operator's
-  `draft`, `latest` observations and an immutable `submission` record
-  separately; a later read never silently rebases a dirty or unresolved draft,
-  and only an explicit rebase / accept-latest moves `base`. Concurrency is the
-  daemon's quoted strong `If-Match` revision. Numeric input is validated as
-  canonical positive-decimal TEXT before any `Number` conversion, so an
-  operator value outside the exactly-representable range is refused with the
-  entered text preserved rather than silently rounded; that bound is an EDITOR
-  representation limit and is not an API maximum. A server numeric that did not
-  survive `JSON.parse` as a safe integer is withheld rather than displayed
-  rounded — see the capacity note in `runtime-and-configuration.md` for the
-  residual limitation this does NOT close. "Usable" means the same thing at
-  every entry point: one capacity-local classifier decides it, and the provider
-  applies it before a read observation is called usable or a write result
-  enters the capacity cache, so a response the editor rejects can never become
-  accepted cached data.
-  THR-387 S9-FIX: the unsaved-edit/owner state counts edited text, a changed
-  number pair, a typed reason or an unresolved outcome. Key presence alone does
-  not: on a config where either key is absent, the seeded defaults plus "a
-  save writes both keys" no longer make an untouched page dirty or prompt on
-  leave (Save stays available and still writes both keys explicitly). The two
-  fixed "Suggested starting range" guidance lines are product copy rendered
-  from the en/zh-CN catalog in the current locale, so they switch live; their
-  range numbers are read from the daemon's `guidance` prose, which is shown
-  verbatim if it carries no recognizable range or is no longer marked
-  unenforced.
-  Three refusals are load-bearing and are enforced at the request handler, not
-  only on the control. A refresh that FAILED leaves the last usable values on
-  screen under a `Last known` label with the receipt of the response that
-  actually produced them — the retained values carry their own receipt even when
-  a later request succeeds with an unusable body (that response still advances
-  the separate provider receipt, but never relabels the retained values), and a
-  byte-identical successful response still dates those retained values with its
-  OWN receipt even though React Query structurally shares the value object —
-  keeps the draft, reason and acknowledgment, and
-  blocks the write until a genuinely successful, usable read recovers — a
-  refetch result that merely carries cached data beside an error is not a
-  success. An unresolved publication outcome (typed `config_publication_uncertain`,
-  or a lost response / unclassified failure) is held as its own state: repeated
-  refused Save clicks and an ordinary Discard change the banner and reset the
-  editor but never resolve it, because neither establishes what the daemon
-  persisted. And `latest` observations are ordered by the order this editor
-  accepted them, so a newer verified read supersedes an older 409 body for both
-  rebase and accept-latest; an accepted write then clears the reconciliation
-  state its own response made obsolete and finishes in a coherent clean state.
-  The SUBMITTING editor recognises its own write by the exact request: the
-  capacity mutation slot (`CapacityMutationLike.settlementOf`; the shared
-  `MutationLike` is not widened) reports which provider settlement that request
-  object produced, recorded before the cache write, so the editor skips exactly
-  that one observation whenever its render is flushed — never a window in
-  which the request happened to be in flight and never the revision it
-  accepted. A revision is a content hash, so another editor saving or restoring
-  the same bytes is a different settlement and is observed normally. A
-  receipt of the editor's own base revision is ordinarily a no-op (no notice,
-  no target), but equality to the base is not proof that nothing happened
-  since: when a pending reconciliation target names another revision, a later
-  observation restoring the base bytes supersedes that target like any later
-  observation, so rebase and accept-latest act on the restored revision
-  rather than on an obsolete one, and the explicit choice is still required. Every
-  observation that is not this editor's own settlement — including another
-  editor's write that lands while this editor's request is still pending — is
-  handled at once by the ordinary rules: adopted when clean, recorded for an
-  explicit choice when dirty or unresolved. Nothing is held back awaiting the
-  outcome, so a rejected, unknown or unusable own result leaves that external
-  write available and still requires an explicit rebase / accept-latest before
-  any further PUT. An accepted own write fences only observations that settled
-  BEFORE its own settlement; one that settled after it is adopted by the
-  now-clean editor instead of being cleared. Any other editor mounted on the
-  SAME client therefore treats a write it did not settle as the external change
-  it is, rather than staying stale on an older base and revision; its next
-  deliberate save carries the adopted (or explicitly chosen) revision.
-  Draft consequence arithmetic uses the RESOLVED per-key next-start values, so
-  an environment-shadowed key contributes the environment's value rather than
-  the draft the environment will shadow.
-  Leaving the panel with an unsaved draft — or with an unresolved publication
-  outcome — is intercepted by a confirmation dialog. **Stay on page** keeps the
-  route, keeps the values, reason and acknowledgment byte-identical, and
-  returns focus to the control that had it before the dialog opened;
-  **Discard and continue** completes the navigation. The panel carries its own
-  focus-ring and primary-action tone treatment, selected from existing tokens at
-  the call site rather than by changing a shared primitive or token definition,
-  because the shared ring token is translucent enough to fall below the accepted
-  3:1 ring threshold on this screen's surfaces. That treatment covers the
-  confirmation dialog too, including the dialog Close control the shared
-  primitive renders: the dialog is PORTALLED, so it inherits nothing from the
-  panel wrapper and is styled and measured explicitly.
-  `scripts/screenshot-harness/capacity-states.mjs` gates both, at both desktop
-  widths in both themes. It declares the finite set of keyboard OPERATIONS it
-  requires — the details disclosure; the acknowledgment that enables Save;
-  Check saved values after a real uncertain write, with its deliberate rebase
-  and the separate manual save that follows; conflict rebase; conflict
-  accept-latest and the separate manual save that follows it; the leave
-  dialog's Stay and its confirmed departure — independently of what any run
-  records, so a required operation that is missing fails the run exactly like
-  one that failed. An unfiltered run is judged against that complete inventory
-  at every viewport and theme whatever scenario list it executed, so deleting a
-  scenario — its definition, its callback or its records — fails the run rather
-  than deleting its expectation; only an explicitly filtered run narrows, and it
-  is labelled partial and never reported as acceptance. Where
-  an operation has a pure verdict (Check semantics, the C1 receipt sequence)
-  the gate recomputes it from the recorded evidence rather than trusting a
-  recorded pass, and a focused failed-reread control proves that cached values
-  beside an error are not a successful Check. While the real portalled dialog
-  is open — in its own isolated context, so a measurement can never confirm a
-  departure — every dialog string is contrast-sampled and the enabled
-  `Discard and continue` is measured through real rest / hover / active pointer
-  phases; a missing sample, a missing phase or a failed one fails the run. It
-  measures every focus ring after cumulative opacity, and self-tests its own
-  computed-visibility predicate against positive and negative clipping
-  controls. `--gate-selftest <MANIFEST.json>` runs that same acceptance gate
-  over a recorded manifest and over finite corruptions of it — missing
-  operations, a removed scenario callback, a deleted scenario passed to the
-  gate exactly as the run would then pass it, a full-run caller narrowing
-  viewports or themes, a failed operation, a weakened Check
-  assertion, a missing walk, missing dialog samples, a C1 receipt that went
-  backwards — and fails unless every one of them is fatal and the unchanged
-  manifest passes. Because the shell scrolls internally, a state whose evidence
-  is a top-of-panel banner — the retained-receipt / unverified-read /
-  unrepresentable-value notices — declares that banner as its capture subject,
-  and a subject that is not inside the captured frame fails the run. Two states
-  drive the receipt rule end to end under a pinned browser clock: a usable
-  read, a BYTE-IDENTICAL successful 200 (proved identical by the served body
-  hash, not by unchanged values), then a failed read whose retained values must
-  still carry the identical response's OWN receipt, and finally a usable
-  recovery that advances it.
+- **Capacity** applies `queue_workers` and `host_global_session_cap` together
+  for all organizations. The addressed organization owns the change record.
+  **Tasks at once** and **Total sessions** are always visible to the local
+  editor. Both steppers and direct entry change only a draft. A nonblank reason
+  of at most 1,000 code points and an explicit **Apply changes** are required.
+  Enter in either limit field, including during input method composition,
+  never applies the draft. Only activating the Apply button starts a write.
+  Holding Enter across focus changes cannot choose a comparison action or
+  activate Apply.
+  **Keep my draft** returns focus to **Tasks at once**. Release Enter and
+  activate Apply separately when ready. Enter in the reason adds a new line.
+  Cancel sends nothing. The browser neither increases the total implicitly
+  nor restarts the service. Running work can finish when a limit is lowered.
+
+  The authenticated Capacity GET and successful PUT report `active` separately
+  from the immutable `running_at_daemon_start`, raw `persisted_yaml` (null means
+  absent), and resolved `next_start`. A live request needs the complete current
+  shape, `live_apply_supported`, local operator authority and no environment
+  override. Remote access retains its existing unavailable page. Older servers,
+  partial payloads and overrides cannot enable live Apply. No staging fallback.
+  Both inputs use canonical positive decimal text and a safe-integer check
+  before conversion. This is an editor representation limit. Thirteen is
+  guidance and 15 is valid. Unsafe operating counts block editing. The
+  diagnostic `producer_envelope` can exceed the safe range at the seven
+  largest supported task counts because it includes seven other producers.
+  It is neither shown nor used to compute fit. The active count, individual
+  components and all operating limits must still be exactly representable.
+  As before, the shared JSON decoder cannot detect a fractional raw token
+  already rounded to a safe integer.
+
+  For a fresh usage sample, other occupancy is `total_sessions - task_sessions`.
+  Busy task workers can be waiting for a lease or in backoff. Fit uses available
+  session capacity alongside the task limit. Apply the reported safety ceiling
+  to drafts as well as the current effective admission cap where it binds.
+  At 8/13, five other sessions leave room for eight tasks and seven leave six.
+  Choosing 15 is explicit. Waiting for other sessions is offered only when
+  their release could make the requested number fit. Lowering the limit from
+  12 running sessions to 10 leaves the host full at 10 and opens one slot at 9.
+  Six tasks lowered to four continue, with room for
+  another task at three if the host has space. No prediction during unresolved,
+  failed or stale reads, after the app's 30-second freshness window or with
+  unknown usage. Refresh reads again without applying the draft.
+
+  Apply sends one pair with `rationale`, a quoted strong `If-Match`,
+  `apply_live: true`, and the reviewed `expected_active` and `expected_saved`
+  (resolved next-start) pairs. A difference between the pairs requires an
+  explicit `pending_action` (activate the saved pair or replace it) plus
+  `confirm_pending: true`, even for a total-only change. Editing either field
+  or the reason invalidates acknowledgment. The version can stay unchanged
+  during activation of a complete file. Missing keys are shown separately
+  from their resolved next-start values. Success requires both explicit file
+  values even for activation. Review compares both pairs, raw presence,
+  effective and safety limits, and revision. The editor retains the existing
+  owner ticket, native admission receipt, remote restrictions and leave guard.
+
+  The Capacity provider orders reads by issue and fences older or overlapping
+  reads at write settlement. It records the exact mutation object before
+  publishing a matching usable reply. Every successful read, including an
+  identical response, has its own browser receipt. A failed or unusable
+  refresh retains the last usable values with their original receipt only
+  for the same verified editing context. It blocks Apply and offers retry.
+  A 401 observed by the shared client, including on an unrelated metrics
+  read, immediately withdraws the previous editor and its dialogs. Withdrawal
+  cancels an open leave decision without navigating or discarding the draft.
+  A new attempt to leave while access is unavailable goes through the shared
+  warning or hold, even if the next Capacity read fails. The 401 signal
+  contains no request or response data. No read begun before that
+  refusal can restore the editor. Require a new usable Capacity read and
+  match the owner before showing a retained draft. Restore no consent.
+  A different verified context cannot adopt the old draft.
+
+  A successful PUT and separate authorized GET must
+  agree on the submitted active, persisted and resolved values and revision
+  before confirmation. No automatic mutation retry, including after a 401.
+  A conflict, lost result, partial publication or failed readback requires a
+  GET issued after settlement and explicit review. An overlapping GET cannot
+  authorize Keep. A matching read alone establishes current state only.
+  No rollback is inferred. Keep preserves explicitly edited fields, including
+  edits back to the starting value, and the reason. Only untouched limits
+  rebase. Replace copies the resolved pair and clears the reason. Neither
+  choice submits anything. Both rejected and successful replies are checked
+  against the editing context. A denied read hides the editor while its
+  pending or unknown ticket stays registered. Losing the editing context
+  after sending a write cannot prove refusal or success. A lost response,
+  uncertain publication or unverified success keeps the original owner’s
+  hold. A fresh read by a different owner can show that owner’s current
+  limits only, with editing disabled. Only the original owner’s fresh
+  authorized read after settlement and deliberate review can resolve the
+  hold. Neither recovery nor navigation resends the write.
+
+  Same-tab recovery stores unresolved text, the numeric base and which fields
+  were edited in session storage. A new authorized read must match the existing
+  authenticated context, target, organization, Capacity owner and navigation
+  entry before disclosure.
+  The non-authorizing context digest is local. No credentials, raw errors,
+  acknowledgment, replayable request or refused sensitive reason belong in
+  recovery. A sensitive refusal removes the matching reason even after
+  teardown, leaving newer ordinary input alone. Reload requires review and
+  fresh consent. Explicit discard, replacement or verified resolution without
+  newer edits clears recovery. A failed storage update attempts to remove
+  the obsolete entry. Keep the latest draft in memory and warn before loss
+  when storage is unavailable. The reload warning lasts for the dirty
+  draft even if a later storage attempt succeeds. Keep status, refusals
+  and warnings below both limit rows without scrolling on update. Edits
+  clear previous success. A refusal remains until retry or discard.
+  Stay preserves the draft and returns focus.
+  The request includes a reason. The addressed organization's audit uses
+  bearer attribution. Both initial and terminal logging can fail.
+
+  `web/scripts/screenshot-harness/capacity-live.mjs` exercises the built client
+  with private synthetic responses in both languages and themes at 390×844
+  and 1440×900. From active 6/13 it checks both rows through the eight-to-nine
+  digit transition in both directions. All six controls stay in place during
+  entry and two taps at one point. This includes both signs after audit,
+  validation and write failures, storage loss and recovery at the scroll
+  limit. The fixture exercises an unrelated metrics 401 through bootstrap,
+  failed reads and fresh comparison, with and without an open leave prompt.
+  It also changes owner during a sent PUT, checks the navigation hold across
+  lost, uncertain and late replies, and verifies release after review.
+  It tracks keyboard focus and both browser and HTTP request counts through
+  Enter repeat and release after reload and reply loss, then checks a
+  separate keyboard Apply and confirmed readback. In both limits it compares
+  Enter during Chromium composition with committing first and sending only
+  raw keys. A separate keyboard or pointer activation must send one paired
+  change and confirm it with a fresh read.
+  It checks the full safe integer in each field without horizontal
+  scrolling. When usage is unavailable the
+  refresh action sits beside the explanation.
+  `capacity-states.mjs` retains the receipt, visibility, contrast,
+  keyboard, dialog and operation inventory gates at both desktop widths.
+  Keyboard checks cover the steppers, pending acknowledgment, Check and
+  review, separate manual Apply, Stay and confirmed departure. Filtered runs
+  are diagnostic only. The gate self-test recomputes the required evidence
+  and rejects missing operations, failed rereads and altered receipts.
+  These fixtures do not establish actual admission, persistence or audit.
 - **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`), and **Storage** (THR-417: the `shared_artifacts.automatic_cleanup` toggle, sent only when changed — every Organization save sends only the sections the user changed (session timeout, dreaming, threads, shared_artifacts), never unchanged ones — plus read-only effective status and legacy inventory/deadline visibility; see the [Shared Artifacts contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)).
 - **Executors** — effective machine executor registry, custom CLI lifecycle, and recovery.
 
@@ -6157,6 +6164,76 @@ changing locale and toggling the sidebar preserve the mounted composer, draft,
 attachments and selection without submitting a message. The transcript and
 composer share continuous side padding between 14px and 28px. Leaving detail
 still follows the existing inbox scroll and per-thread draft rules.
+
+The private Sub threads components in `features/threads/SubThreads.tsx`
+are not mounted on the ordinary route. `DiscussionPanes` keeps the conversation
+and properties mounted. On a phone, Thread details scrolls the properties into
+view and Back to conversation returns focus to the original composer. If
+the composer cannot take focus during a pending send or while attachments
+are frozen, focus returns to the Thread details button in the conversation.
+Place `SubThreads` after Participants and before Linked Tasks. Without a
+verified `setup` source the launch control is absent. Each row opens a
+separate discussion. Hide and Escape return focus to that row even if
+it moved. If a focused or open row disappears, focus returns to the
+section heading. The list and properties
+scroll only as needed to reveal focus, preserving the conversation's position.
+A reader at the end follows new replies. A reader who scrolled up
+keeps that position on reopening the same discussion.
+Stop can appear or disappear independently of a reply. If the header
+wraps differently, keep the latest reply in view for a reader at the end.
+For a reader farther up, preserve the scroll offset in the unchanged
+transcript as long as that offset still fits.
+
+Supply only currently verified, detached inspections from one continuous
+scope. Reply counts exclude the question and summary. Details lists the lead,
+invitees and cited reply numbers in the lead's order. A stopped discussion
+shows its partial transcript. A failed summary leaves the replies readable.
+The section drops removed rows and their reading positions. The source must
+withhold denied or unverified rows, reject late responses and unmount the
+section on a scope change. A version orders updates to a present row only.
+It cannot establish access or authorize a return.
+
+Stop requires a separate entry in the private `stops` map for that child
+and the exact integer version on display. Keep the same control object for
+one uninterrupted offer. Withdraw it on loss and supply a fresh object on
+reauthorization. Inspections alone and terminal rows never offer Stop.
+A press on Stop opens confirmation only if the same offer remains
+available through release. If the version changes, the control is
+replaced or the offer disappears, release cannot open a confirmation
+for a new offer, even on the same discussion at the same version.
+
+Keep discussing, Close and Escape dismiss only the confirmation and return
+focus to Stop. Moving the row or ignoring an older or duplicate inspection
+keeps the choice open. A newer version, replacement control or loss of Stop
+discards the choice and focuses Hide without losing the reader's place.
+A deliberate confirmation consumes that offer once and passes its child
+and version to the local recipient. The viewer waits for verified facts
+to show a stopped prefix, with no summary. The issuer remains responsible
+for continuous authorization, admission and receipt.
+
+The optional private launcher opens a blank question and unchecked
+invitees. Only a sole eligible lead is preselected. Choose a lead by
+permanent ID to review the permitted text and select from the invitees
+shared with that lead. Changing the lead clears the selection and preview
+but keeps the question. An incomplete review, invalid question or empty
+audience keeps Start disabled. The presentation issues no Start or Stop
+command.
+
+The producer owns the cutoff at opening, continuous access and immediate
+withdrawal. Supply immutable verified inputs. Bind each preparation and
+each selected read before delivering its result. A read must have one
+issuer, linked pages, ordered speakers and text, correct UTF-8 byte
+offsets and an explicit end. The projection checks completeness only.
+Never fill gaps from it or the main transcript. New main messages can
+trigger a notice without changing the open review.
+
+An opening consumes its prepared input. When none is available, the next
+click requests a fresh one. Dismissal retires pending callbacks and keeps
+an already verified unused offer in the same scope. Remove setup on loss
+and unmount the section on scope change, even if the IDs return unchanged.
+Reauthorize the neighboring discussions separately. Closing setup returns
+focus to its launcher or, if removed, to the section heading. The parent
+must restore focus to a visible control if it removes the whole section.
 
 Only the inner transcript follows messages and reply activity. It opens at
 the latest message even as a restored draft grows. Scrolling up pauses
