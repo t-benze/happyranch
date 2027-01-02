@@ -23,6 +23,24 @@ final class NativeCopyTests: XCTestCase {
         let file = AppPreferenceFile(directory: root, name: "locale")
         // Independent literal expectations for every newly localized native key.
         let cases: [(NativeCopy, String, String)] = [
+            (.accountSignIn, "Account sign-in…", "账户登录…"),
+            (.accountSignInScope, "Use your HappyRanch account.", "使用你的 HappyRanch 账户。"),
+            (.signIn, "Sign in", "登录"),
+            (.signOut, "Sign out", "退出登录"),
+            (.accountSignedOut, "Signed out", "已退出登录"),
+            (.accountSigningIn, "Signing in…", "正在登录…"),
+            (.accountWaiting, "Browser opened. Complete sign-in there, then return here.", "浏览器已打开。请在浏览器中完成登录，然后返回此处。"),
+            (.accountSignedIn, "Signed in", "已登录"),
+            (.accountSigningOut, "Signing out…", "正在退出登录…"),
+            (.authorizationUnavailable, "authorization unavailable", "authorization unavailable"),
+            (.accountSignInAgain, "Sign in again", "请重新登录"),
+            (.accountRateLimited, "Too many attempts. Try again later.", "尝试次数过多，请稍后再试。"),
+            (.accountSessionLimit, "Sign out of another session, then sign in again.", "请先退出另一个会话，然后重新登录。"),
+            (.accountKeychainDenied, "Sign-in wasn't saved. Allow login Keychain access and try again.", "登录信息未保存。请允许访问登录钥匙串，然后重试。"),
+            (.accountKeychainIdentity, "Sign-in needs Keychain permission after this update. Unlock/Allow and try again.", "此次更新后，登录信息需要钥匙串许可。请解锁 / 允许并重试。"),
+            (.accountNotSaved, "Sign-in wasn't saved. Check login Keychain access and try again.", "登录信息未保存。请检查登录钥匙串访问权限，然后重试。"),
+            (.accountDeletionFailed, "Local sign-out is incomplete. Check login Keychain access and retry Sign out.", "本地退出登录尚未完成。请检查登录钥匙串访问权限，然后重试退出登录。"),
+            (.accountCancelled, "Sign-in cancelled", "已取消登录"),
             (.runtimeReachable, "Runtime reachable.", "运行时可连接。"),
             (.observingAccess, "Observing access; Ctrl-C disconnects.", "正在检查访问权限；按 Ctrl-C 断开连接。"),
             (.diagnostics, "Diagnostics", "诊断"),
@@ -200,6 +218,19 @@ final class NativeCopyTests: XCTestCase {
                                "next launch adopts the confirmed choice: \(copy)")
             }
         }
+    }
+
+    func testNativeSignInFailureCopyMapping() {
+        let cases: [(NativeSignInFailure, NativeCopy)] = [
+            (.authorizationUnavailable, .authorizationUnavailable), (.invalidResponse, .authorizationUnavailable),
+            (.signInAgain, .accountSignInAgain), (.rateLimited, .accountRateLimited),
+            (.sessionLimit, .accountSessionLimit), (.locked, .unlockKeychain),
+            (.denied, .accountKeychainDenied), (.identityChanged, .accountKeychainIdentity),
+            (.cancelled, .accountCancelled), (.notSaved, .accountNotSaved),
+            (.deletionFailed, .accountDeletionFailed),
+        ]
+        for (failure, copy) in cases { XCTAssertEqual(NativeCopy.signInFailure(failure), copy) }
+        XCTAssertEqual(NativeCopy.authorizationUnavailable.rawValue, "authorization unavailable")
     }
 
     @MainActor
