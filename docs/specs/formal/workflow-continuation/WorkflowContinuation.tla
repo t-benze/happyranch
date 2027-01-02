@@ -127,7 +127,7 @@ Mixed == [allocated |-> <<"cancel","worker","exhausted">>,
           spawn |-> <<>>, receipt |-> <<>>, passive |-> <<>>,
           native |-> <<>>, accepted |-> <<>>, corrections |-> <<>>,
           peer |-> <<>>, nested |-> <<>>, resume |-> <<>>, closed |-> <<>>,
-          disposition |-> <<>>, retrySlot |-> <<>>, losses |-> <<>>, worker |-> <<>>,
+          disposition |-> <<>>, retrySlot |-> <<>>, losses |-> <<>>, worker |-> <<>>, diagnostic |-> <<>>,
           admission |-> "matched", physical |-> FALSE]
 FailedManager == [Mixed EXCEPT !.allocated = <<"pipeline","manager">>,
                   !.spawned = <<"pipeline","manager">>, !.joined = <<"pipeline","manager">>,
@@ -248,6 +248,16 @@ ThreeLosses == [TwoLosses EXCEPT !.losses = <<"A","A","A">>, !.resumes = <<>>,
 SelfStatic == [ClosedPrefix EXCEPT !.worker = <<"worker","static","W","rollback">>]
 SelfLegacy == [SelfStatic EXCEPT !.worker[2] = "v1"]
 SelfAdmitted == [SelfStatic EXCEPT !.worker = <<"worker","v2","W","wake">>]
+\* A is the displayed wait, B is the silent launch. The start owns
+\* the executor. The end dates B but cannot corroborate a status code.
+CurrentExit == [LegExit EXCEPT !.diagnostic = <<"B","codex","status","status">>]
+OldExit == [CurrentExit EXCEPT !.diagnostic[3] = "legacy", !.diagnostic[4] = "legacy"]
+OtherExit == [OldExit EXCEPT !.diagnostic[2] = "other"]
+\* One consumed recovery parks Q. The subsequent terminal writer
+\* spends three distinct refusals against Q without another launch.
+SpentPark == [ThreeLosses EXCEPT !.parks = <<"Q-ok">>, !.residue = "Q-ok",
+              !.losses = <<"Q","Q","Q">>, !.disposition[1] = "Q",
+              !.resume = <<"Q","Q","Q","park",<<"Q">>,"">>]
 BatchIDs(p,i) == {p.later[i][n] : n \in DOMAIN p.later[i]}
 Prior(k,a) ==
     IF a = "provedPrior" /\ k \in {"soleStop","directFeedback","final"}
@@ -296,6 +306,10 @@ Prior(k,a) ==
           PeerStop, [PeerStop EXCEPT !.disposition[1] = "A"], [PeerStop EXCEPT !.peer[3] = "B"],
           FailedSlot, [FailedSlot EXCEPT !.retrySlot[2] = "B"], [FailedSlot EXCEPT !.retrySlot[4] = "pending"],
           [FailedSlot EXCEPT !.retrySlot[5] = "notFailed"],
+          CurrentExit, OldExit, OtherExit, [CurrentExit EXCEPT !.diagnostic[1] = "A"],
+          [CurrentExit EXCEPT !.diagnostic[2] = "other"], [CurrentExit EXCEPT !.diagnostic[4] = "legacy"],
+          SpentPark, [SpentPark EXCEPT !.losses[2] = "A"], [SpentPark EXCEPT !.resumes = <<"Q-ok">>],
+          [SpentPark EXCEPT !.resume[5] = <<"Q","Q">>],
           TwoLosses, ThreeLosses, [TwoLosses EXCEPT !.resumes = <<>>],
           [ThreeLosses EXCEPT !.losses[2] = "pending"], [ThreeLosses EXCEPT !.retired = FALSE],
           [ThreeLosses EXCEPT !.disposition[3] = "contended"],
@@ -342,10 +356,16 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
               /\ p.reported \in p.cuts
               /\ (p.invalid # <<>> => p.reported = Head(p.invalid))
               /\ IF Len(p.losses) = 3
-                 THEN /\ p.losses = <<"A","A","A">> /\ p.parks = <<p.residue>> /\ p.residue = "A-ok"
-                      /\ p.resumes = <<>> /\ p.disposition = <<"A","failed","won","reread">>
+                 THEN LET sid == IF p.resume = <<>> THEN "A" ELSE p.resume[1] IN
+                      /\ p.losses = <<sid,sid,sid>> /\ p.parks = <<p.residue>>
+                      /\ p.residue = (IF sid = "A" THEN "A-ok" ELSE "Q-ok")
+                      /\ p.resumes = <<>> /\ p.disposition = <<sid,"failed","won","reread">>
                  ELSE /\ p.parks = p.resumes
                       /\ (p.losses # <<>> => p.losses = <<"A","A">> /\ p.parks = <<"A-ok">>)
+              /\ (p.diagnostic # <<>> =>
+                  LET d == p.diagnostic IN
+                  /\ d[1] = p.peer[2] /\ d[3] = d[4]
+                  /\ d[3] = "legacy" \/ (d[2] = "codex" /\ d[3] = "status"))
               /\ (p.peer # <<>> /\ p.disposition # <<>> =>
                     /\ p.disposition[1] = p.peer[2]
                     /\ IF p.disposition[2] = "exit"
@@ -376,7 +396,9 @@ PriorOK(p) == /\ p.allocated = p.spawned /\ p.spawned = p.joined /\ p.retired /\
                     LET r == p.resume IN
                     /\ r[1] = r[2] /\ r[1] = r[3]
                     /\ IF r[4] = "park"
-                       THEN r[5] = <<r[1],r[6]>> /\ r[6] = "B" /\ r[1] # r[6]
+                       THEN IF Len(p.losses) = 3
+                            THEN r[5] = <<r[1]>> /\ r[6] = "" /\ r[1] = "Q"
+                            ELSE r[5] = <<r[1],r[6]>> /\ r[6] = "B" /\ r[1] # r[6]
                        ELSE r[5] = <<r[1]>> /\ r[6] = "" /\ p.failure = <<"W","exit",0>>)
               /\ (p.native # <<>> =>
                     LET n == p.native IN
@@ -446,6 +468,7 @@ CompleteWitness == handoff.binding \in {"valid","provedPrior"}
                                          PlannedMiss, Advance, Stopped, Rejected(ClearedWorker), Rejected(Advance),
                                          PeerExit, LaterPeer, Nested, InnerNested, ResumedRefusal,
                                          RecoveredPark, ClosedPrefix,
+                                         CurrentExit, OldExit, OtherExit, SpentPark,
                                          LegExit, PeerStop, FailedSlot, TwoLosses, ThreeLosses,
                                          SelfStatic, SelfLegacy, SelfAdmitted,
                                          NoLaunch, Consumed, Preclaim, Correction, Prefix,
@@ -458,7 +481,8 @@ JoinInit ==
     handoff \in {
     [kind |-> k, phase |-> "select", busy |-> b, current |-> TRUE, prior |-> p,
      binding |-> a, original |-> FALSE, advanced |-> 0, claims |-> 0, stale |-> FALSE,
-     sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired" ELSE "live",
+     sibling |-> s, producer |-> IF k \in PaidKinds THEN "retired"
+                   ELSE IF Len(p.losses) = 3 THEN "publishing" ELSE "live",
      validation |-> "pending", wired |-> FALSE, drained |-> FALSE,
      ticks |-> {}, paid |-> k \in PaidKinds, cleared |-> FALSE, feedback |-> "none",
      pending |-> FALSE, taken |-> FALSE, puts |-> 0, selected |-> 0,
@@ -529,9 +553,12 @@ ReadyToWake(fence) ==
 \* The original consumer keeps its take through the last producer's
 \* close, release and native return, in either order with subscription.
 Retirement ==
-    /\ handoff.original /\ handoff.producer \in {"live","closed","released"}
+    /\ handoff.original /\ handoff.producer \in {"live","closed","released","publishing","returned"}
     /\ LET next == CASE handoff.producer = "live" -> "closed"
                      [] handoff.producer = "closed" -> "released"
+                     \* No invocation exists on this path. Only the exact
+                     \* publishing lifetime can return and then retire.
+                     [] handoff.producer = "publishing" -> "returned"
                      [] OTHER -> "retired"
        IN \E result \in {next,"unsafe"} :
               handoff' = [handoff EXCEPT !.producer = result]

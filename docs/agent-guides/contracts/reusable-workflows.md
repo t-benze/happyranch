@@ -4481,6 +4481,16 @@ and the carrier's rejection separately. Date a retry of the passive
 slot by its batch, leg, terminal review and join, without requiring a
 session on the slot. Rebuild this evidence for each fresh admission.
 
+A consumed recovery can own the one accepted job wait. If its resume
+exhausts the allowance, match the three distinct refusal identities,
+the exact wait, terminal jobs, winning failure and positive reread.
+Keep the parked owner separate from the earlier launch. There is no
+new session, report or resume. The original publication can precede
+the publisher's retirement. Follow the
+[queue retirement rules](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening)
+before admitting it. A plain cancelled child and a stopped chain have
+different delivery paths even when their terminal evidence agrees.
+
 After a resume the last list can be cleared or retained by different writer versions.
 Neither state replaces evidence of earlier waits or current eligibility.
 For a fanout, bind the ordered spawn to the retained children and check

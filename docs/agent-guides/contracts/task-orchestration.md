@@ -1438,6 +1438,31 @@ chain even with no later legs. Its untagged take binds the sole member,
 verdict or cancellation control, policy and payments. With neither an
 expectation nor later legs, require a tagged return for the current worker.
 
+A completed worker may still leave the chain without a usable terminal
+report. Check the exact stored row with the terminal reader's rules.
+A manager working as a worker can supply only a reserved assessment.
+With a null decision column, the legacy summary can instead request
+another delegation. Neither establishes chain success. Check the final
+leaf, unchanged expectation, absence of an advance, the failed carrier
+when present and the applicable review. Preserve the original wake.
+A pure refusal still costs one debit but cannot buy this wake a retry.
+
+For a silent failure, bind the start to the session, actor, purpose and
+applicable policy, then check the ordered end and surviving result,
+review, carrier and join copies. Only a start recording Codex permits
+its exact current failure messages. Keep each historical diagnostic
+check for older Codex sessions and other executors. A roster edit
+cannot change a past launch. The end contains no session ID, status
+code or provider reason. A consistent substitution across all copies
+of a possible status cannot be detected from that end.
+
+For retry feedback, distinguish a target still running at the action
+from a worker whose rejected review already followed its end before
+the action. An end alone cannot date the rejection. An independent
+manager can fail after storing one unapplied proposal or with no POST.
+Check the full row count before matching its session. The saved proposal
+does not establish consumption, a review or a retry right.
+
 In both selectors, a terminal child's current session start before the
 decision proves earlier insertion. Without a start, identify the
 allocating manager decision even when a control exists. For a fanout,

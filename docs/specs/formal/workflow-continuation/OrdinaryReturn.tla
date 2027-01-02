@@ -130,7 +130,7 @@ Intervene == /\ account.sampled /\ Available /\ ~account.unrelated
 Observed == account.shape # "retiredChild" \/ account.sampled
 \* A charge on a cancelled child never seeds its parent's allowance.
 SingleDelivery == {"originalOnly","managerFailure","legacyDenial","cancelledLeg","carrierAdmission",
-                   "directFeedback","carrierFeedback","soleMismatch","retiredChild"}
+                   "directFeedback","carrierFeedback","soleMismatch","retiredChild","reservedOnly","legacyAction"}
 Successful == {"then","fanout","soleMatch"}
 Repeatable == account.shape \in Successful
 Serviceable == Repeatable /\ Available /\ account.custody = "released" /\ ~account.sticky
@@ -185,6 +185,13 @@ Resume == /\ account.held
                           !.generation = @+1, !.debt = account.generation+1]
 \* Selection can see a pending generic item left by an independent sweep.
 \* A reservation or a withdrawn attempt cannot supply an effect receipt.
+\* Scope pins can change after selection and before release credit.
+\* A disjoint read preserves the tuple. A same-key read withholds
+\* clearance in this view even if the pending observation matched.
+ScopeRead == /\ account.shape = "soleMatch" /\ Available /\ ~account.unrelated
+             /\ account.phase \in {"publishing","pending"}
+             /\ \/ account' = [account EXCEPT !.unrelated = TRUE]
+                \/ account' = [account EXCEPT !.evidence = "sameKey"]
 BeginPublish == /\ account.phase = "paid" /\ Serviceable
                 /\ \E existing \in {account.pending, account.generation+1} :
                        account' = [account EXCEPT !.phase = "publishing", !.pending = existing]
@@ -208,7 +215,7 @@ Fail == /\ account.phase = "fail" /\ Observed /\ ~account.held /\ (Owns \/ ~Fina
         /\ account' = [account EXCEPT !.phase = "failed", !.sampled = FALSE, !.wrong = ~Owns]
 RefusalNext(fenced) == Fault \/ Change \/ Admit \/ Claim \/ Debit \/ Duplicate \/ Retire
                        \/ Inspect \/ Intervene
-                       \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ BeginPublish \/ Withdraw \/ Publish \/ Ack
+                       \/ PriceRival \/ LoseDebit \/ Pause \/ Resume \/ BeginPublish \/ Withdraw \/ ScopeRead \/ Publish \/ Ack
                        \/ Retake(fenced) \/ Fail
 AccountInit == \E shape \in Successful \cup SingleDelivery : Initial(shape)
 AccountFair == /\ WF_account(Fault) /\ WF_account(Debit) /\ WF_account(Claim) /\ WF_account(Fail)

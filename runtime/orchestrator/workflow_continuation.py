@@ -265,7 +265,7 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                                 return False, None
                     elif invocation.commit_entered or refusal_check:
                         return False, None
-                    else:
+                    elif not invocation.join_pending:
                         invocation.join_owner = evidence
                 else:
                     if 'event_owner' not in value:
@@ -291,6 +291,13 @@ def delegated_entry(orch: Any, task: Any, *, ordinary_return: bool, admission: b
                 invocation.return_reason = 'producer'
                 return False, None
             invocation.return_custody = custody
+            if invocation.join_pending:
+                # An overlapping original take may identify an older
+                # lifetime to await. Never return eligible on that proof.
+                if (not joining and invocation.join_overlap and source.get('join')
+                        and invocation.selecting_original and not invocation.event_owner):
+                    invocation.join_owner = evidence
+                return False, None
         event = (value['pending'] and value['disposition'] == 'pending' and task.task_type == 'task'
                  and task.status == 'in_progress' and task.block_kind == 'delegated'
                  and task.cancelled_at is None)

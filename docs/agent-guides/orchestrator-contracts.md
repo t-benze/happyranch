@@ -4508,6 +4508,14 @@ review and the terminal control separately. Only the worker launches
 inside a passive slot. Date its owner's failure from the actual batch,
 failed leg, review and join when checking a later retry.
 
+Use the same launch evidence for a current failure, prior worker,
+stored proposal and dated retry target. Match an exact Codex reason
+only against the executor in that view's charged start. Keep the
+historical comparisons. Failure text alone establishes no owner.
+A completed worker with only a reserved assessment or a legacy
+delegation in its summary can still fail the chain's terminal check.
+Preserve the original wake without granting paid delivery.
+
 Check the exact parked owner on resume refusals. A winning terminal
 failure can leave a final park without a resume. Authenticate a manager
 doing worker work by its own policy binding and worker purpose.

@@ -388,3 +388,23 @@ and checks whether a park was spent or retained after refusal. It also
 separates a manager's worker purpose from the outcome of a planned
 advance. The native cases check the exact bindings, actual rollback
 or wake and release of the worker.
+
+## Failure provenance, producer retirement and scope reads
+
+TLC 2.19 (5a47802) ran on OpenJDK 21.0.13.1 with the pinned jar,
+one worker, fingerprint 0, seed 1, a 512 MiB heap and separate
+metadirs. The join checks started from 2,988 distinct states and
+the refusal checks from 42.
+
+| Module and configuration | Exit | Generated | Distinct | Depth | Observation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| WorkflowContinuation join | 0 | 797,026 | 342,812 | 20 | JoinOwner, JoinPublication, KeepTake and JoinProgress hold |
+| WorkflowContinuation negative-join | 12 | 156,569 | 67,270 | 5 | A stale paid chain violates JoinOwner |
+| OrdinaryReturn refusal | 0 | 56,535 | 40,419 | 32 | Ownership, bounded debit, delivery, receipt and progress checks hold |
+| OrdinaryReturn negative-debit | 12 | 2,456 | 2,314 | 5 | Failure under a different owner violates OnlyOwner |
+| OrdinaryReturn negative-spent | 12 | 36,865 | 27,703 | 23 | A fourth charge after resume violates BoundedDebit |
+
+Both positive searches exhausted the queue. These finite models
+assume the stated fairness conditions. Native checks separately
+exercise the stored copies, launch identity, queue removal and
+release. A session end alone cannot establish the exit status.

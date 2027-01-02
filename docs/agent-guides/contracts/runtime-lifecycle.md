@@ -1795,6 +1795,29 @@ native registries and the attachment before inserting a reserved generic
 item or confirming a pending one. Release credit requires a separate
 fresh check in the matching root writer.
 
+When a cancellation wins during worker execution, the tagged put can
+bind the stop before the end exists. Admission still needs the end,
+no result for that launch and positive retirement. A plain take refused
+while the worker is live is spent. Only the existing plain discovery
+path can repair it after settlement.
+
+An original untagged take can instead identify the one older producer
+from the allocation, launch, stop, attachment and both registrations.
+Keep that take while waiting. This selection grants no price or claim.
+Require the same invocation's disposition and release. A third refusal
+before reservation has no invocation. Bind the actual inserted tuple
+to the publishing work, require the winning failure and reread, then
+require that work's successful return. In either case join the last
+heartbeat and require removal from both registries. Rebuild the proof
+before pricing, at preparation and in the claim transaction.
+
+A pending scope read pins both registries for close and metering.
+It occupies no delivery place. Recheck coverage and room at removal.
+A stale selection cannot decrement the pending count or change the
+stamp. A disjoint pinned read can coexist with a pending match. A
+same-key or unaccounted registration withholds release credit even
+if an earlier observation matched.
+
 An original join waiting for producers holds neither a native lock
 nor an executor slot. The queue keeps the captured attachment through
 the producer's real return, heartbeat teardown and owner retirement.

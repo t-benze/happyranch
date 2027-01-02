@@ -246,6 +246,22 @@ claim. Progress assumes valid allocation and selection, successful
 validation, safe retirement, fair service and a current owner.
 Removing the receipt fence violates `JoinOwner`.
 
+The join witnesses distinguish a displayed wait from the later
+silent launch. `CurrentExit` binds the diagnostic to that launch's
+executor and a dependent copy. `OldExit` and `OtherExit` keep legacy
+messages. `SpentPark` binds three refusals to the consumed recovery
+and one accepted wait. The publishing path requires return and
+retirement without assuming an invocation. The model abstracts each
+refusal identity as a separate position and the exact publishing
+work as one producer. Native checks establish both identities.
+
+In the refusal model, reserved-only and legacy delegation outcomes
+keep a single delivery even after a debit. `ScopeRead` can intervene
+before publication or acknowledgment of a successful sole join.
+A disjoint pin leaves the obligation intact. A same-key pin ends the
+clear interval. The native cases check the tuple, actual queue removal,
+both registrations, coverage changes and release credit.
+
 Use the pinned jar/Java command documented in
 [task lifecycle](../task-lifecycle/README.md#run-tlc), replacing the module with
 `WorkflowContinuation` and config with `current.cfg` or `negative-return.cfg` / `negative-sum.cfg`,

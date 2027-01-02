@@ -70,6 +70,7 @@ class _NativeWork:
     overlap: tuple = field(default=(), repr=False)
     invocation: Any = field(default=None, repr=False)
     released: tuple | None = None
+    publication: _QueueItem | None = field(default=None, repr=False)
     tick_returned: bool = True
     selected: Any = field(default=None, repr=False)
 
@@ -656,7 +657,16 @@ class TaskQueue:
                 # pending-count lock. Never perform a DB read here.
                 if not delivery.custody.current(self):
                     return
-            self._queue.put_nowait((slug, task_id, metadata))
+            item = (slug, task_id, metadata)
+            self._queue.put_nowait(item)
+            if metadata is None:
+                from runtime.orchestrator.task_pause import _queue_work
+                publisher = _queue_work.get()
+                if (publisher is not None and publisher.invocation is None and publisher.item[0] == slug
+                        and publisher.item[1] != task_id and publisher in self._native_work):
+                    # A pre-reservation failure has no invocation release.
+                    # Keep the actual untagged put on its publishing lifetime.
+                    publisher.publication = item
             self._pending_counts[(slug, task_id)] += 1
             if metadata is None or delivery is not None:
                 marker = delivery.pending_key if delivery is not None else None
@@ -1007,11 +1017,17 @@ class TaskQueue:
                         if not work.selected.join_owner:
                             return
                         pending = work.selected.join_pending
-                        for producer, _ in pending:
+                        for producer, release in pending:
+                            if release is None and producer.publication is not work.item:
+                                return
                             # Await only older deliveries. No thread or native
                             # lock is held, including on the last free slot.
                             await self._join_native(work, producer.task)
-                        if any(producer.failures or producer.released != release
+                        if any(producer.failures or producer.released != release or not producer.tick_returned
+                               or producer.attachment is not work.attachment
+                               or release is None and (producer.publication is not work.item
+                                   or producer.invocation is not None or producer.run is None
+                                   or not producer.run.done() or producer.run.cancelled() or producer.run.exception())
                                or producer in self._native_work or producer in work.attachment._native_task_users
                                for producer, release in pending):
                             raise RuntimeError("native_join_retirement_unconfirmed")

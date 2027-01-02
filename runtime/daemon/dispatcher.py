@@ -139,8 +139,9 @@ class Dispatcher:
             return None
         # A failed original proof must not fall through and try again as
         # a different take if the conflicting owner disappears meanwhile.
-        if not allowed:
+        if not allowed and not (candidate.join_pending and candidate.join_owner):
             candidate.join_owner = None
+            candidate.join_pending = ()
         return candidate
 
     def worker_started(self, slug: str, task_id: str, *, attachment: OrgState | None = None) -> object:

@@ -1153,6 +1153,24 @@ Check these additional histories on the same two original paths.
   insertion at the writer. Check the same closed prefix at the next
   return. Contrast a displaced link in `retry-advance` and the
   attribute feedback in `w-archive`.
+* In the silent-worker and retry cases, capture the dispatched synthetic
+  provider, handle, session and outcome. Compare historical and current
+  writers, mapped reasons, signed, missing and zero status, another
+  provider and a later roster change. Keep the first loss distinct
+  from a fixture assertion. Check stored copies and the next input.
+  Contrast zero POST, one unapplied proposal and a dated rejection.
+* For a cancelled plain child, distinguish a pending tag, a held take
+  and a refused take followed by settled discovery. For a stopped
+  chain or passive leg, follow the same original take across producer
+  retirement. For an exhausted recovered park, check the publishing
+  work itself. Check the live bound claim before POST, application,
+  release and idle reopen. Retained audit uncertainty stays visible.
+* In the scope cases, hold the pending read across a coverage change,
+  then check actual removal and both registrations. Compare disjoint
+  and same-key pins at pending match and release. In the capacity
+  cases, lose the receipt after accepted dispatch. Check the completed
+  future, retained capacity and a separate healthy retirement.
+
 * Compare `leg-wait`, `leg-empty` and `leg-silent` for the leg and
   carrier reviews. In `peer-stop-wait` and `peer-stop`, check the
   founder's cancellation and actual release before the sibling ends.
